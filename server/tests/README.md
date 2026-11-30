@@ -26,10 +26,13 @@ TEST_DATABASE_URL=postgresql+psycopg://<用户>:<口令>@127.0.0.1:<端口>/<测
 ```python
 from .conftest import assert_cross_user_404
 
+
 def test_trip_isolation(user_a, user_b):
     trip = user_a.client.post("/api/trips", json={...}).json()
     for method in ("GET", "PUT", "DELETE"):
-        assert_cross_user_404(user_b.client, method, f"/api/trips/{trip['id']}", json={...} if method == "PUT" else None)
+        assert_cross_user_404(
+            user_b.client, method, f"/api/trips/{trip['id']}", json={...} if method == "PUT" else None
+        )
     # 甲自己照常能访问，且乙的操作没有改动甲的数据
     assert user_a.client.get(f"/api/trips/{trip['id']}").status_code == 200
 ```
