@@ -89,6 +89,15 @@ def _public_origin(monkeypatch):
     monkeypatch.delenv("ALLOW_DEV_ORIGINS", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def files_dir(monkeypatch, tmp_path):
+    """附件目录：每个测试一个空的临时目录（FILES_DIR）。"""
+    d = tmp_path / "files"
+    d.mkdir()
+    monkeypatch.setenv("FILES_DIR", str(d))
+    return d
+
+
 def new_client() -> TestClient:
     from app.main import app
 

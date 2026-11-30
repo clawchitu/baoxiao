@@ -1,0 +1,234 @@
+"""附件：上传到某笔记账、切换发票 / 其他凭证、删除、带鉴权查看（plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节）。
+
+上传（REVIEW.md 12.3 第 5 条、第 8 条）：
+- 请求体就是文件本身（不走 multipart），边收边写进 FILES_DIR/tmp 的临时文件，同时算 sha256，不整个读进内存；
+- 单个上限 15 MB：Content-Length 超了直接 413，没带长度的边收边数，超了也 413；
+- 类型只按文件头判断（JPEG、PNG、WebP、PDF），扩展名和 Content-Type 都不信；
+- 存储位置由服务端生成（u/<user_id>/<yyyy>/<mm>/<uuid>.<ext>），不由文件名拼出；
+- 先落盘再写库；写库失败就删掉刚落盘的文件。附件 id 由客户端生成：同一个 id 重传返回已有的那条，不会多一张。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import uuid
+from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy.dialects.postgresql import insert
+from starlette.requests import ClientDisconnect
+
+from .. import clock, db, ledger, storage
+from ..auth.sessions import Me
+from ..errors import ApiError, not_found
+from ..storage.sniff import HEAD_BYTES, sniff
+
+router = APIRouter()
+a, e = db.attachments, db.entries
+
+MAX_SIZE = 15 * 1024 * 1024
+NAME_MAX = 100
+EXT_OF_MIME = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf"}
+
+
+def too_large() -> ApiError:
+    return ApiError(413, "too_large", "文件太大了，单个不能超过 15 MB")
+
+
+def bad_type() -> ApiError:
+    return ApiError(415, "bad_type", "只能传 JPEG、PNG、WebP 图片或 PDF")
+
+
+def _clean_name(raw: str) -> str:
+    """原文件名只用来显示和下载时的建议文件名：去掉路径、控制字符，限长。"""
+    name = re.split(r"[\\/]", raw or "")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    return name[:NAME_MAX]
+
+
+def _precheck(user_id: uuid.UUID, entry_id: uuid.UUID, att_id: uuid.UUID) -> dict | None:
+    """记账必须是自己的（否则 404）；同一个附件 id 已经传过就直接返回那条（不再收文件）。"""
+    with db.tx() as conn:
+        if conn.execute(sa.select(e.c.id).where(e.c.user_id == user_id, e.c.id == entry_id)).first() is None:
+            raise not_found()
+        # 判重按 (user_id, id)：别人的附件 id 在这里查不到，落到写库时的主键冲突上返回 409
+        existing = conn.execute(sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id)).first()
+    if existing is None:
+        return None
+    if existing.entry_id != entry_id:
+        raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
+    return ledger.attachment_json(existing)
+
+
+async def _receive(request: Request, dst: Path) -> tuple[int, str, bytes]:
+    """把请求体流式写进 dst，返回 (字节数, sha256, 文件头)。超过上限抛 413。"""
+    size = 0
+    digest = hashlib.sha256()
+    head = b""
+    with open(dst, "wb") as f:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > MAX_SIZE:
+                raise too_large()
+            if len(head) < HEAD_BYTES:
+                head += chunk[: HEAD_BYTES - len(head)]
+            digest.update(chunk)
+            f.write(chunk)
+        f.flush()
+        os.fsync(f.fileno())
+    return size, digest.hexdigest(), head
+
+
+def _insert(values: dict) -> tuple[sa.Row | None, bool]:
+    try:
+        with db.tx() as conn:
+            row = conn.execute(
+                insert(a).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(a)
+            ).first()
+            if row is not None:
+                return row, True
+            # 主键已被占：只认自己的（并发的同一次重传）；别人的返回 None，由调用方报 409
+            mine = conn.execute(sa.select(a).where(a.c.user_id == values["user_id"], a.c.id == values["id"])).first()
+            return mine, False
+    except sa.exc.IntegrityError:
+        # 收文件期间这笔记账被删了（组合外键挂不上）
+        raise not_found() from None
+
+
+@router.post("/api/entries/{entry_id}/attachments", status_code=201)
+async def upload(
+    entry_id: str,
+    request: Request,
+    response: Response,
+    user: Me,
+    id: str,  # noqa: A002 —— 客户端生成的附件 id
+    kind: Literal["invoice", "other"] = "invoice",
+    name: str = "",
+) -> dict:
+    eid = ledger.parse_id(entry_id)
+    try:
+        att_id = uuid.UUID(id)
+    except ValueError:
+        raise ApiError(422, "invalid", "附件编号不对", fields=["id"]) from None
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_SIZE:
+        raise too_large()
+    existing = await run_in_threadpool(_precheck, user.id, eid, att_id)
+    if existing is not None:
+        response.status_code = 200
+        return existing
+
+    st = storage.storage()
+    tmp = st.temp_path()
+    key = None
+    try:
+        try:
+            size, sha256, head = await _receive(request, tmp)
+        except ClientDisconnect:
+            raise ApiError(400, "disconnected", "上传中断了，请重试") from None
+        if size == 0:
+            raise ApiError(400, "empty", "文件是空的")
+        detected = sniff(head)
+        if detected is None:
+            raise bad_type()
+        mime, ext = detected
+        key = storage.new_key(user.id, clock.now(), ext)
+        await run_in_threadpool(st.put, key, tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    values = {
+        "id": att_id,
+        "user_id": user.id,
+        "entry_id": eid,
+        "kind": kind,
+        "orig_name": _clean_name(name),
+        "mime": mime,
+        "size": size,
+        "sha256": sha256,
+        "storage_key": key,
+        "created_at": clock.now(),
+    }
+    try:
+        row, created = await run_in_threadpool(_insert, values)
+    except BaseException:
+        st.delete(key)
+        raise
+    if not created:
+        # 同一个附件 id 的两次上传同时到了：留先到的那份，删掉这份
+        st.delete(key)
+        if row is None or row.entry_id != eid:
+            raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
+        response.status_code = 200
+    return ledger.attachment_json(row)
+
+
+def _get(conn: sa.Connection, user_id: uuid.UUID, att_id: uuid.UUID, *, lock: bool = False):
+    q = sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id)
+    if lock:
+        q = q.with_for_update()
+    row = conn.execute(q).first()
+    if row is None:
+        raise not_found()
+    return row
+
+
+class KindIn(BaseModel):
+    kind: Literal["invoice", "other"]
+
+
+@router.patch("/api/attachments/{att_id}")
+def set_kind(att_id: str, body: KindIn, user: Me) -> dict:
+    """发票 ⇄ 其他凭证（design.md 第 8 节第 14 条）。导航截图（挂车补的）不能切。"""
+    aid = ledger.parse_id(att_id)
+    with db.tx() as conn:
+        row = _get(conn, user.id, aid, lock=True)
+        if row.entry_id is None:
+            raise ApiError(409, "not_entry_attachment", "导航截图不能改成发票或凭证")
+        row = conn.execute(
+            sa.update(a).where(a.c.user_id == user.id, a.c.id == aid).values(kind=body.kind).returning(a)
+        ).one()
+    return ledger.attachment_json(row)
+
+
+@router.delete("/api/attachments/{att_id}", status_code=204)
+def delete_attachment(att_id: str, user: Me) -> None:
+    aid = ledger.parse_id(att_id)
+    with db.tx() as conn:
+        row = _get(conn, user.id, aid, lock=True)
+        conn.execute(sa.delete(a).where(a.c.user_id == user.id, a.c.id == aid))
+    storage.remove_files([row.storage_key])
+
+
+@router.get("/api/attachments/{att_id}/file")
+def view_file(att_id: str, user: Me) -> FileResponse:
+    """带鉴权查看：Content-Type 用上传时按文件头认出的类型，inline（PDF 也在浏览器里打开），nosniff。"""
+    aid = ledger.parse_id(att_id)
+    with db.tx() as conn:
+        row = _get(conn, user.id, aid)
+    try:
+        path = storage.storage().get(row.storage_key)
+    except FileNotFoundError:
+        raise ApiError(404, "file_missing", "文件不见了") from None
+    ext = EXT_OF_MIME[row.mime]
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", row.orig_name) or "附件"
+    disposition = f"inline; filename=\"attachment.{ext}\"; filename*=UTF-8''{quote(f'{base}.{ext}', safe='')}"
+    return FileResponse(
+        path,
+        media_type=row.mime,
+        headers={
+            "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )

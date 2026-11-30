@@ -1,0 +1,277 @@
+"""记账相关的公共函数：金额解析和格式、行程和记账转 JSON、附件计数、为规则核心取数。
+
+金额一律 Decimal（CLAUDE.md）：前端提交字符串（"450.50"），这里校验后存 numeric(12,2)，返回也是字符串。
+补贴、过夜、归属月一律调 `app.rules`（PR3），不另写一套。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+import uuid
+from collections.abc import Iterable
+from decimal import Decimal
+
+import sqlalchemy as sa
+
+from . import db, rules
+from .errors import ApiError, not_found
+
+ZERO = Decimal("0")
+AMOUNT_FIELDS = ("amt_transport", "amt_lodging", "amt_entertain", "amt_office")
+AMOUNT_LABELS = {"amt_transport": "交通费", "amt_lodging": "住宿费", "amt_entertain": "招待费", "amt_office": "办公费"}
+# 只认 ASCII 数字（Python 的 \d 会匹配全角和别的文字的数字），最多两位小数；单项上限 1 亿以内
+_AMOUNT_RE = re.compile(r"^[0-9]{1,8}(\.[0-9]{1,2})?$")
+_MONTH_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+DATE_MIN = dt.date(2000, 1, 1)
+DATE_MAX = dt.date(2099, 12, 31)
+REGION_MAX = 50
+CLIENT_MAX = 50
+DESCRIPTION_MAX = 100
+
+
+def parse_id(raw: str) -> uuid.UUID:
+    """路径里的资源 id：不是合法 uuid 一律 404（和不存在、不是自己的一样）。"""
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        raise not_found() from None
+
+
+def parse_amount(field: str, raw: str) -> Decimal:
+    """一个金额框：空串算 0；只收不带符号的十进制数，最多两位小数（多了拒绝，plan.md PR7 验收）。"""
+    s = raw.strip()
+    if s == "":
+        return ZERO
+    label = AMOUNT_LABELS[field]
+    if not _AMOUNT_RE.fullmatch(s):
+        if re.fullmatch(r"[0-9]+\.[0-9]{3,}", s):
+            msg = f"{label}最多两位小数"
+        elif s.startswith("-"):
+            msg = f"{label}不能是负数"
+        elif re.fullmatch(r"[0-9]{9,}(\.[0-9]*)?", s):
+            msg = f"{label}太大了"
+        else:
+            msg = f"{label}要填数字"
+        raise ApiError(422, "invalid", msg, fields=[field])
+    return Decimal(s)
+
+
+def money_str(v: Decimal) -> str:
+    return str(rules.money(Decimal(v)))
+
+
+def parse_month(raw: str | None, today: dt.date) -> str:
+    if raw is None or raw == "":
+        return rules.month_of(today)
+    if not _MONTH_RE.fullmatch(raw):
+        raise ApiError(422, "invalid", "月份格式应为 YYYY-MM", fields=["month"])
+    return raw
+
+
+def month_bounds(month: str) -> tuple[dt.date, dt.date]:
+    """[月初, 下月初)"""
+    y, m = int(month[:4]), int(month[5:7])
+    start = dt.date(y, m, 1)
+    end = dt.date(y + (m == 12), m % 12 + 1, 1)
+    return start, end
+
+
+def check_date(field: str, label: str, v: dt.date) -> dt.date:
+    if not DATE_MIN <= v <= DATE_MAX:
+        raise ApiError(422, "invalid", f"{label}不对", fields=[field])
+    return v
+
+
+def clean_text(field: str, label: str, raw: str, limit: int, *, required: bool) -> str:
+    v = raw.strip()
+    if required and not v:
+        raise ApiError(422, "invalid", f"请填{label}", fields=[field])
+    if len(v) > limit:
+        raise ApiError(422, "invalid", f"{label}最多 {limit} 个字", fields=[field])
+    return v
+
+
+# ---------------------------------------------------------------------------
+# 行程
+
+
+def to_rule_trip(t) -> rules.Trip:
+    return rules.Trip(
+        id=str(t.id), region=t.region, start_date=t.start_date, end_date=t.end_date, created_at=t.created_at
+    )
+
+
+def subsidy_info(start: dt.date, end: dt.date) -> dict:
+    """过夜、补贴、归属月：全部用 PR3 的规则函数。"""
+    t = rules.Trip(id="-", region="-", start_date=start, end_date=end, created_at=dt.datetime.min)
+    month = rules.subsidy_month(t)
+    return {
+        "nights": rules.nights(start, end),
+        "subsidy": money_str(rules.subsidy(t)),
+        "subsidy_month": month,
+        "cross_month": rules.month_of(start) != month,
+    }
+
+
+def trip_json(t) -> dict:
+    return {
+        "id": str(t.id),
+        "region": t.region,
+        "start_date": t.start_date.isoformat(),
+        "end_date": t.end_date.isoformat(),
+        **subsidy_info(t.start_date, t.end_date),
+        "created_at": t.created_at.isoformat(),
+        "updated_at": t.updated_at.isoformat(),
+    }
+
+
+def get_trip(conn: sa.Connection, user_id: uuid.UUID, trip_id: uuid.UUID, *, lock: bool = False):
+    q = sa.select(db.trips).where(db.trips.c.user_id == user_id, db.trips.c.id == trip_id)
+    if lock:
+        q = q.with_for_update()
+    row = conn.execute(q).first()
+    if row is None:
+        raise ApiError(404, "not_found", "行程不存在")
+    return row
+
+
+# ---------------------------------------------------------------------------
+# 记账
+
+
+def entry_total(e) -> Decimal:
+    return sum((getattr(e, f) for f in AMOUNT_FIELDS), ZERO)
+
+
+def attachment_counts(conn: sa.Connection, user_id: uuid.UUID, entry_ids: Iterable[uuid.UUID]) -> dict:
+    """{entry_id: (发票张数, 其他凭证张数)}"""
+    ids = list(entry_ids)
+    if not ids:
+        return {}
+    a = db.attachments
+    rows = conn.execute(
+        sa.select(
+            a.c.entry_id,
+            sa.func.count().filter(a.c.kind == "invoice").label("invoices"),
+            sa.func.count().filter(a.c.kind == "other").label("others"),
+        )
+        .where(a.c.user_id == user_id, a.c.entry_id.in_(ids))
+        .group_by(a.c.entry_id)
+    ).all()
+    return {r.entry_id: (r.invoices, r.others) for r in rows}
+
+
+def trip_brief(t) -> dict:
+    return {
+        "id": str(t.id),
+        "region": t.region,
+        "start_date": t.start_date.isoformat(),
+        "end_date": t.end_date.isoformat(),
+    }
+
+
+def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
+    return {
+        "id": str(e.id),
+        "mode": e.mode,
+        "trip_id": str(e.trip_id) if e.trip_id else None,
+        "trip": trip_brief(trip) if trip is not None else None,
+        "client": e.client,
+        "date": e.date.isoformat(),
+        **{f: money_str(getattr(e, f)) for f in AMOUNT_FIELDS},
+        "total": money_str(entry_total(e)),
+        "description": e.description,
+        "car_trip_id": str(e.car_trip_id) if e.car_trip_id else None,
+        "invoice_count": counts[0],
+        "other_count": counts[1],
+        "created_at": e.created_at.isoformat(),
+        "updated_at": e.updated_at.isoformat(),
+    }
+
+
+def totals_json(entries: Iterable, counts: dict) -> dict:
+    """一组记账的四类小计、费用合计、发票和凭证张数（Decimal 累加）。"""
+    sums = dict.fromkeys(AMOUNT_FIELDS, ZERO)
+    inv = oth = 0
+    for e in entries:
+        for f in AMOUNT_FIELDS:
+            sums[f] += getattr(e, f)
+        c = counts.get(e.id, (0, 0))
+        inv += c[0]
+        oth += c[1]
+    return {
+        **{f: money_str(v) for f, v in sums.items()},
+        "expense": money_str(sum(sums.values(), ZERO)),
+        "invoice_count": inv,
+        "other_count": oth,
+    }
+
+
+def to_rule_entry(e) -> rules.Entry:
+    return rules.Entry(
+        id=str(e.id),
+        mode=e.mode,
+        date=e.date,
+        created_at=e.created_at,
+        trip_id=str(e.trip_id) if e.trip_id else None,
+        client=e.client,
+        amt_transport=e.amt_transport,
+        amt_lodging=e.amt_lodging,
+        amt_entertain=e.amt_entertain,
+        amt_office=e.amt_office,
+        description=e.description,
+    )
+
+
+def month_rows(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[rules.Row]:
+    """结算月 `month` 的主报销单行：取数后交给 PR3 的 `build_rows`（policy 用生产默认 boss）。"""
+    start, end = month_bounds(month)
+    e, t, a = db.entries, db.trips, db.attachments
+    ents = conn.execute(sa.select(e).where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end)).all()
+    trip_ids = {x.trip_id for x in ents if x.trip_id is not None}
+    trip_rows = conn.execute(
+        sa.select(t).where(
+            t.c.user_id == user_id,
+            sa.or_(t.c.id.in_(trip_ids), sa.and_(t.c.end_date >= start, t.c.end_date < end)),
+        )
+    ).all()
+    atts = (
+        conn.execute(
+            sa.select(a.c.id, a.c.kind, a.c.entry_id).where(
+                a.c.user_id == user_id, a.c.entry_id.in_([x.id for x in ents])
+            )
+        ).all()
+        if ents
+        else []
+    )
+    return rules.build_rows(
+        month,
+        [to_rule_trip(x) for x in trip_rows],
+        [to_rule_entry(x) for x in ents],
+        [rules.Attachment(id=str(x.id), kind=x.kind, entry_id=str(x.entry_id)) for x in atts],
+        policy="boss",
+    )
+
+
+def attachment_keys_for_entries(conn: sa.Connection, user_id: uuid.UUID, where) -> list[str]:
+    a, e = db.attachments, db.entries
+    return list(
+        conn.execute(
+            sa.select(a.c.storage_key)
+            .select_from(a.join(e, sa.and_(e.c.user_id == a.c.user_id, e.c.id == a.c.entry_id)))
+            .where(a.c.user_id == user_id, where)
+        ).scalars()
+    )
+
+
+def attachment_json(x) -> dict:
+    return {
+        "id": str(x.id),
+        "entry_id": str(x.entry_id) if x.entry_id else None,
+        "kind": x.kind,
+        "mime": x.mime,
+        "size": x.size,
+        "orig_name": x.orig_name,
+        "created_at": x.created_at.isoformat(),
+    }
