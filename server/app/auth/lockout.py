@@ -6,6 +6,8 @@
 - 第 5 次错就锁，这一次直接返回 429 和解锁时间；锁定期间不管密码对不对都返回 429，也不再累计、不延长锁定。
 - 锁定到期后的下一次登录从 0 重新计；登录成功清零。
 - 同一手机号的并发登录用行锁串行，计数不会少算。
+- 「我的 → 修改密码」里原密码输错也记在同一个计数上（拿到别人没退出的手机也不能借改密码无限试原密码）；
+  锁定期间改密码同样 429。
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ import datetime as dt
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
-from .. import db
+from .. import clock, db
+from ..errors import ApiError
 
 MAX_FAILURES = 5
 LOCK_FOR = dt.timedelta(minutes=15)
@@ -46,3 +49,15 @@ def record_failure(conn: sa.Connection, row: sa.Row, now: dt.datetime) -> dt.dat
 
 def clear(conn: sa.Connection, phone: str) -> None:
     conn.execute(sa.delete(t).where(t.c.phone == phone))
+
+
+def locked_error(until: dt.datetime) -> ApiError:
+    local = until.astimezone(clock.TZ)
+    retry = max(1, int((until - clock.now()).total_seconds()))
+    return ApiError(
+        429,
+        "locked",
+        f"已锁定，{local:%H:%M} 后再试",
+        headers={"Retry-After": str(retry)},
+        locked_until=local.isoformat(),
+    )

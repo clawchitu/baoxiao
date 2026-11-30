@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -276,6 +277,7 @@ download_links = sa.Table(
 # 连接
 
 _engine: sa.Engine | None = None
+_engine_lock = threading.Lock()
 
 
 def sa_url(url: str) -> str:
@@ -288,19 +290,29 @@ def sa_url(url: str) -> str:
 def engine() -> sa.Engine:
     global _engine
     if _engine is None:
-        # 连接池最多 5 个（plan.md 内存账）：常驻 3 个，高峰多开 2 个
-        _engine = sa.create_engine(
-            sa_url(config.database_url()), pool_size=3, max_overflow=2, pool_pre_ping=True, pool_recycle=1800
-        )
+        # 加锁：冷启动时并发的第一批请求（线程池里的同步接口）只建一个连接池，连接总数才守得住 ≤ 5
+        with _engine_lock:
+            if _engine is None:
+                # 连接池最多 5 个（plan.md 内存账）：常驻 3 个，高峰多开 2 个。
+                # hide_parameters：出错时日志里不带 SQL 参数（口令哈希、令牌哈希、表头内容）
+                _engine = sa.create_engine(
+                    sa_url(config.database_url()),
+                    pool_size=3,
+                    max_overflow=2,
+                    pool_pre_ping=True,
+                    pool_recycle=1800,
+                    hide_parameters=True,
+                )
     return _engine
 
 
 def reset_engine() -> None:
     """测试用：换库后丢掉旧连接池。"""
     global _engine
-    if _engine is not None:
-        _engine.dispose()
-    _engine = None
+    with _engine_lock:
+        if _engine is not None:
+            _engine.dispose()
+        _engine = None
 
 
 @contextmanager

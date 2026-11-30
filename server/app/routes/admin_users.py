@@ -9,13 +9,14 @@ import uuid
 
 import sqlalchemy as sa
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 
 from .. import clock, db
 from ..auth import links, sessions
 from ..auth.sessions import Admin
 from ..errors import ApiError, not_found
+from ..schemas import Str
 from ..users import HEADER_LIMITS, admin_user_json, normalize_phone
 
 router = APIRouter(prefix="/api/admin/users")
@@ -41,8 +42,8 @@ def list_users(_: Admin) -> dict:
 
 
 class CreateIn(BaseModel):
-    phone: str = Field(max_length=32)
-    name: str = Field(max_length=200)
+    phone: Str(32)
+    name: Str(200)
     is_admin: bool = False
 
 

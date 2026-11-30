@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .. import clock, db
 from ..auth import lockout, passwords, sessions
 from ..auth.tokens import token_hash
 from ..errors import ApiError
+from ..schemas import Str
 from ..users import me_json, normalize_phone
 
 router = APIRouter(prefix="/api/auth")
@@ -18,20 +19,8 @@ BAD_CREDENTIALS = "手机号或密码不对"
 
 
 class LoginIn(BaseModel):
-    phone: str = Field(max_length=32)
-    password: str = Field(max_length=passwords.MAX_LENGTH)
-
-
-def _locked(until) -> ApiError:
-    local = until.astimezone(clock.TZ)
-    retry = max(1, int((until - clock.now()).total_seconds()))
-    return ApiError(
-        429,
-        "locked",
-        f"已锁定，{local:%H:%M} 后再试",
-        headers={"Retry-After": str(retry)},
-        locked_until=local.isoformat(),
-    )
+    phone: Str(32)
+    password: Str(passwords.MAX_LENGTH)
 
 
 @router.post("/login")
@@ -46,7 +35,7 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
     with db.tx() as conn:
         counter = lockout.lock_row(conn, phone, now)
         if counter.locked_until is not None:
-            outcome = _locked(counter.locked_until)
+            outcome = lockout.locked_error(counter.locked_until)
         else:
             user = conn.execute(sa.select(u).where(u.c.phone == phone)).first()
             ok = passwords.verify_password(user.password_hash if user else None, body.password)
@@ -59,7 +48,7 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
                 outcome = ApiError(403, "disabled", "账号已停用，请联系管理员")
             else:
                 until = lockout.record_failure(conn, counter, now)
-                outcome = _locked(until) if until else ApiError(401, "bad_credentials", BAD_CREDENTIALS)
+                outcome = lockout.locked_error(until) if until else ApiError(401, "bad_credentials", BAD_CREDENTIALS)
     if outcome is not None:
         raise outcome
     sessions.set_cookie(response, token)

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .. import clock, db
 from ..auth import links, lockout, passwords, sessions
 from ..errors import ApiError
+from ..schemas import Str
 from ..users import HEADER_LIMITS, me_json
 
 router = APIRouter(prefix="/api/password-links")
@@ -32,9 +33,9 @@ def check_link(token: str) -> dict:
 
 
 class SetPasswordIn(BaseModel):
-    password: str = Field(max_length=passwords.MAX_LENGTH)
-    name: str | None = Field(default=None, max_length=200)
-    dept: str | None = Field(default=None, max_length=200)
+    password: Str(passwords.MAX_LENGTH)
+    name: Str(200) | None = None
+    dept: Str(200) | None = None
 
 
 @router.post("/{token}")

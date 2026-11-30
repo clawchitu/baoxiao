@@ -65,3 +65,39 @@ def test_me_endpoints_require_login(client):
         client.put("/api/me/header", json={"name": "", "dept": "", "title": "", "phone_display": ""}).status_code == 401
     )
     assert client.post("/api/me/password", json={"old_password": "a", "new_password": NEW_PW}).status_code == 401
+
+
+def test_wrong_old_password_counts_toward_lockout(user_a):
+    for _ in range(4):
+        r = user_a.client.post("/api/me/password", json={"old_password": "wrong-one", "new_password": NEW_PW})
+        assert r.status_code == 400
+    r = user_a.client.post("/api/me/password", json={"old_password": "wrong-one", "new_password": NEW_PW})
+    assert r.status_code == 429 and r.json()["error"] == "locked"
+    # 锁定期间原密码对也改不了，登录也锁着
+    r = user_a.client.post("/api/me/password", json={"old_password": PASSWORD, "new_password": NEW_PW})
+    assert r.status_code == 429
+    assert login(new_client(), user_a.phone).status_code == 429
+
+
+def test_change_password_success_clears_counter(user_a, fake_clock):
+    for _ in range(3):
+        user_a.client.post("/api/me/password", json={"old_password": "wrong-one", "new_password": NEW_PW})
+    assert (
+        user_a.client.post("/api/me/password", json={"old_password": PASSWORD, "new_password": NEW_PW}).status_code
+        == 204
+    )
+    for _ in range(4):
+        assert login(new_client(), user_a.phone, "wrong-password").status_code == 401
+
+
+def test_change_password_revokes_unused_links(user_a):
+    from app import db
+    from app.auth import links
+
+    with db.tx() as conn:
+        token = links.issue(conn, user_a.id, "reset", None)
+    assert (
+        user_a.client.post("/api/me/password", json={"old_password": PASSWORD, "new_password": NEW_PW}).status_code
+        == 204
+    )
+    assert new_client().get(f"/api/password-links/{token}").status_code == 404
