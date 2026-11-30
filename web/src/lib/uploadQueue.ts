@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { errorMessage, isApiError } from '@/api/client'
-import { invalidateLedger, newId, uploadAttachment, type AttachmentKind } from '@/api/ledger'
+import { deleteAttachment, invalidateLedger, newId, setAttachmentKind, uploadAttachment, type Attachment, type AttachmentKind } from '@/api/ledger'
 import { shrinkImage } from '@/lib/shrink'
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -23,6 +23,15 @@ export interface PendingFile {
   /** 换成别的格式也传不了（类型不对、太大），重试没用 */
   fatal?: boolean
   preview?: string
+}
+
+/** 服务端返回的附件类型和用户最后选的不一样（上次其实存上了、之后又切过类型）时，改成用户选的 */
+export async function ensureKind(
+  att: Pick<Attachment, 'id' | 'kind'>,
+  wanted: AttachmentKind,
+  patchKind: (id: string, kind: AttachmentKind) => Promise<unknown> = setAttachmentKind,
+): Promise<void> {
+  if (att.kind !== wanted) await patchKind(att.id, wanted)
 }
 
 /** 待传的文件和上传动作。run(entryId) 逐个传，返回还没传上的张数。
@@ -82,6 +91,29 @@ export function useUploadQueue() {
 
   const setKind = useCallback((key: string, kind: AttachmentKind) => patch(key, { kind }), [patch])
 
+  /**
+   * 去掉一张待传的。没传上的那张可能其实已经存到服务端了（响应丢了）：先按它的附件 id 删一次（404 也算删掉），
+   * 删成功才从列表里拿掉；网络不通删不掉就留着并提示，免得用户以为去掉了、实际还计在单据张数里。
+   */
+  const discard = useCallback(
+    async (key: string) => {
+      const it = ref.current.find((x) => x.key === key)
+      if (!it || it.status === 'uploading') return
+      if (it.status === 'failed' && !it.fatal) {
+        patch(key, { error: '正在删除…' })
+        try {
+          await deleteAttachment(it.attId)
+          invalidateLedger(qc)
+        } catch (e) {
+          patch(key, { error: `删不掉：${errorMessage(e)}` })
+          return
+        }
+      }
+      remove(key)
+    },
+    [patch, remove, qc],
+  )
+
   const failedCount = () => ref.current.filter((x) => x.status === 'failed').length
 
   const run = useCallback(
@@ -97,12 +129,14 @@ export function useUploadQueue() {
             const prepared = next.prepared ?? (await shrinkImage(next.file))
             patch(key, { prepared })
             if (prepared.size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件太大了，单个不能超过 15 MB'), { fatal: true })
-            await uploadAttachment(entryId, prepared, {
+            const att = await uploadAttachment(entryId, prepared, {
               id: next.attId,
               kind: ref.current.find((x) => x.key === key)?.kind ?? next.kind,
               name: prepared.name || next.file.name,
               onProgress: (r) => patch(key, { progress: r }),
             })
+            // 核对服务端实际存下的类型：上次其实存上了、之后用户又切过类型时，以用户最后选的为准
+            await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
             remove(key)
             invalidateLedger(qc)
           } catch (e) {
@@ -129,7 +163,7 @@ export function useUploadQueue() {
     [update],
   )
 
-  return { items, add, remove, setKind, run, requeueFailed }
+  return { items, add, remove, discard, setKind, run, requeueFailed }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>

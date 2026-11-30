@@ -10,8 +10,9 @@ import uuid
 from decimal import Decimal
 
 import sqlalchemy as sa
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel
+from sqlalchemy.dialects.postgresql import insert
 
 from .. import clock, db, ledger, storage
 from ..auth.sessions import Me
@@ -74,15 +75,33 @@ def list_trips(user: Me) -> dict:
         return {"trips": _with_totals(conn, user.id, rows)}
 
 
+class TripCreate(TripIn):
+    # 客户端生成的 id：响应丢了再点一次「保存」不会多出一个行程（多出来的同月过夜行程会多算一份补贴）
+    id: uuid.UUID
+
+
 @router.post("", status_code=201)
-def create_trip(body: TripIn, user: Me) -> dict:
+def create_trip(body: TripCreate, user: Me, response: Response) -> dict:
+    """判重按 (user_id, id)，和记账一样：自己重复提交返回已有那条（内容以已有的为准，前端发现不一样再 PUT）；
+    id 被别人的行程占着返回 409，不读、不改、不回显那一行。"""
     values = _clean(body)
     now = clock.now()
     with db.tx() as conn:
-        row = conn.execute(
-            sa.insert(t).values(id=uuid.uuid4(), user_id=user.id, created_at=now, updated_at=now, **values).returning(t)
-        ).one()
-    return ledger.trip_json(row)
+        mine = conn.execute(sa.select(t).where(t.c.user_id == user.id, t.c.id == body.id)).first()
+        if mine is None:
+            row = conn.execute(
+                insert(t)
+                .values(id=body.id, user_id=user.id, created_at=now, updated_at=now, **values)
+                .on_conflict_do_nothing(index_elements=["id"])
+                .returning(t)
+            ).first()
+            if row is not None:
+                return ledger.trip_json(row)
+            mine = conn.execute(sa.select(t).where(t.c.user_id == user.id, t.c.id == body.id)).first()
+            if mine is None:
+                raise ApiError(409, "id_conflict", "行程编号冲突，请刷新页面后重建")
+    response.status_code = 200
+    return ledger.trip_json(mine)
 
 
 @router.get("/{trip_id}")

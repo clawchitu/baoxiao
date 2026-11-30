@@ -54,18 +54,28 @@ def _clean_name(raw: str) -> str:
     return name[:NAME_MAX]
 
 
-def _precheck(user_id: uuid.UUID, entry_id: uuid.UUID, att_id: uuid.UUID) -> dict | None:
-    """记账必须是自己的（否则 404）；同一个附件 id 已经传过就直接返回那条（不再收文件）。"""
+def _take_existing(conn: sa.Connection, existing, entry_id: uuid.UUID, kind: str):
+    """同一个附件 id 重传（上次其实存上了、只是没收到响应）：挂的记账必须一样；类型以这次请求为准
+    （用户可能在「没传上」的缩略图上把发票切成了凭证，不能悄悄留着旧类型）。"""
+    if existing.entry_id != entry_id:
+        raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
+    if existing.kind != kind:
+        existing = conn.execute(
+            sa.update(a).where(a.c.user_id == existing.user_id, a.c.id == existing.id).values(kind=kind).returning(a)
+        ).one()
+    return existing
+
+
+def _precheck(user_id: uuid.UUID, entry_id: uuid.UUID, att_id: uuid.UUID, kind: str) -> dict | None:
+    """记账必须是自己的（否则 404）；同一个附件 id 已经传过就直接返回那条（不再收文件，类型按这次的）。"""
     with db.tx() as conn:
         if conn.execute(sa.select(e.c.id).where(e.c.user_id == user_id, e.c.id == entry_id)).first() is None:
             raise not_found()
         # 判重按 (user_id, id)：别人的附件 id 在这里查不到，落到写库时的主键冲突上返回 409
-        existing = conn.execute(sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id)).first()
-    if existing is None:
-        return None
-    if existing.entry_id != entry_id:
-        raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
-    return ledger.attachment_json(existing)
+        existing = conn.execute(sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id).with_for_update()).first()
+        if existing is None:
+            return None
+        return ledger.attachment_json(_take_existing(conn, existing, entry_id, kind))
 
 
 WRITE_BATCH = 1024 * 1024
@@ -122,7 +132,11 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
             if row is not None:
                 return row, True
             # 主键已被占：只认自己的（并发的同一次重传）；别人的返回 None，由调用方报 409
-            mine = conn.execute(sa.select(a).where(a.c.user_id == values["user_id"], a.c.id == values["id"])).first()
+            mine = conn.execute(
+                sa.select(a).where(a.c.user_id == values["user_id"], a.c.id == values["id"]).with_for_update()
+            ).first()
+            if mine is not None and mine.entry_id == values["entry_id"]:
+                mine = _take_existing(conn, mine, values["entry_id"], values["kind"])
             return mine, False
     except sa.exc.IntegrityError:
         # 收文件期间这笔记账被删了（组合外键挂不上）
@@ -147,7 +161,7 @@ async def upload(
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_SIZE:
         raise too_large()
-    existing = await run_in_threadpool(_precheck, user.id, eid, att_id)
+    existing = await run_in_threadpool(_precheck, user.id, eid, att_id, kind)
     if existing is not None:
         response.status_code = 200
         return existing

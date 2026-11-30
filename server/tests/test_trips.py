@@ -22,15 +22,24 @@ def test_design_8_1_trip_needs_region_and_start_end_defaults_and_order(user_a):
     assert trip["region"] == "贵阳保利香槟花园"
     assert trip["start_date"] == trip["end_date"] == "2026-11-10"
 
-    r = c.post("/api/trips", json={"region": "南京", "start_date": "2026-11-10", "end_date": "2026-11-09"})
+    r = c.post(
+        "/api/trips",
+        json={"id": str(uuid.uuid4()), "region": "南京", "start_date": "2026-11-10", "end_date": "2026-11-09"},
+    )
     assert r.status_code == 422
     assert r.json()["message"] == "返回日期不能早于出发日期" and r.json()["fields"] == ["end_date"]
 
-    r = c.post("/api/trips", json={"region": "   ", "start_date": "2026-11-10"})
+    r = c.post("/api/trips", json={"id": str(uuid.uuid4()), "region": "   ", "start_date": "2026-11-10"})
     assert r.status_code == 422 and r.json()["fields"] == ["region"]
-    assert c.post("/api/trips", json={"region": "南京"}).status_code == 422  # 出发日必填
-    assert c.post("/api/trips", json={"region": "x" * 51, "start_date": "2026-11-10"}).status_code == 422
-    assert c.post("/api/trips", json={"region": "南京", "start_date": "1999-12-31"}).status_code == 422
+    assert c.post("/api/trips", json={"id": str(uuid.uuid4()), "region": "南京"}).status_code == 422  # 出发日必填
+    assert (
+        c.post("/api/trips", json={"id": str(uuid.uuid4()), "region": "x" * 51, "start_date": "2026-11-10"}).status_code
+        == 422
+    )
+    assert (
+        c.post("/api/trips", json={"id": str(uuid.uuid4()), "region": "南京", "start_date": "1999-12-31"}).status_code
+        == 422
+    )
 
 
 def test_design_8_2_nights_and_subsidy_by_dates_only(user_a):
@@ -49,7 +58,9 @@ def test_design_8_2_nights_and_subsidy_by_dates_only(user_a):
         True,
     )
     # 多给一个「要过夜」之类的字段也没有用：只看日期
-    r = c.post("/api/trips", json={"region": "南京", "start_date": "2026-11-05", "overnight": True})
+    r = c.post(
+        "/api/trips", json={"id": str(uuid.uuid4()), "region": "南京", "start_date": "2026-11-05", "overnight": True}
+    )
     assert r.status_code == 201 and r.json()["nights"] == 0
 
 
@@ -166,3 +177,27 @@ def test_trip_files_survive_when_other_trip_deleted(user_a, files_dir):
     att_b = uploaded(c, eb["id"])
     c.delete(f"/api/trips/{a_['id']}")
     assert c.get(f"/api/attachments/{att_b['id']}/file").content == JPEG
+
+
+def test_same_trip_id_twice_creates_one_trip(user_a):
+    """新建行程用客户端 id：响应丢了再点一次「保存」只有一个行程，补贴不会算两份（PR #6 Opus 建议 1）。"""
+    c = user_a.client
+    body = {"id": str(uuid.uuid4()), "region": "常州", "start_date": "2026-11-20", "end_date": "2026-11-22"}
+    r1 = c.post("/api/trips", json=body)
+    r2 = c.post("/api/trips", json=body)
+    r3 = c.post("/api/trips", json={**body, "region": "常州武进"})
+    assert (r1.status_code, r2.status_code, r3.status_code) == (201, 200, 200)
+    assert r1.json()["id"] == r2.json()["id"] == r3.json()["id"] == body["id"]
+    assert r3.json()["region"] == "常州"  # 已有的为准，前端发现不一样再 PUT
+    assert len(c.get("/api/trips").json()["trips"]) == 1
+    # 同月过夜、没有记账的行程只出一行补贴
+    assert c.get("/api/summary", params={"month": "2026-11"}).json()["subsidy"] == "160.00"
+
+
+def test_trip_id_of_other_user_conflicts_without_leaking(user_a, user_b):
+    mine = new_trip(user_a.client, region="甲的地点")
+    r = user_b.client.post("/api/trips", json={"id": mine["id"], "region": "乙", "start_date": "2026-11-01"})
+    assert r.status_code == 409 and set(r.json()) == {"error", "message"} and "甲的地点" not in r.text
+    assert user_a.client.get(f"/api/trips/{mine['id']}").json()["trip"]["region"] == "甲的地点"
+    assert user_b.client.get("/api/trips").json()["trips"] == []
+    assert user_a.client.post("/api/trips", json={"region": "无 id", "start_date": "2026-11-01"}).status_code == 422

@@ -14,6 +14,7 @@ import {
   AMOUNT_FIELDS,
   AMOUNT_LABELS,
   newId,
+  sameInputs,
   useDeleteEntry,
   useEntry,
   useSaveEntry,
@@ -104,6 +105,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [draft, setDraft] = useState<Draft>(initial)
   const [errors, setErrors] = useState<Errors>({})
   const [afterSave, setAfterSave] = useState<string | null>(null)
+  // 上一次存进服务端的内容：附件没传完时表单还能改，离开或重试前和它比，改过就先存
+  const [savedInput, setSavedInput] = useState<EntryInput | null>(null)
   const [delOpen, setDelOpen] = useState(false)
   const save = useSaveEntry(entryId, saved)
   const queue = useUploadQueue()
@@ -155,6 +158,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     save.mutate(input, {
       onSuccess: async (entry) => {
         setSaved(true)
+        setSavedInput(input)
         const failed = await queue.run(entry.id)
         if (failed === 0) finish(snapshot)
         else setAfterSave(destination(snapshot))
@@ -166,6 +170,35 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         }
       },
     })
+  }
+
+  /** 附件没传完时离开或重试之前：表单改过就先存（存不上就停在这里，不提示「已保存」） */
+  const persistEdits = async (): Promise<EntryInput | null> => {
+    const input = validate()
+    if (!input) return null
+    if (savedInput && sameInputs(input, savedInput)) return input
+    try {
+      await save.mutateAsync(input)
+    } catch (e) {
+      if (isApiError(e, 422) && e.fields.length) setErrors({ [e.fields.length > 1 ? 'amounts' : (e.fields[0] as keyof Errors)]: e.message })
+      return null
+    }
+    setSavedInput(input)
+    return input
+  }
+
+  const leaveAfterSave = async (retry: boolean) => {
+    if (!(await persistEdits())) return
+    if (retry) {
+      queue.requeueFailed()
+      if ((await queue.run(entryId)) > 0) return
+      finish(draft)
+      return
+    }
+    const failed = queue.items.filter((x) => x.status === 'failed').length
+    if (failed) toast.warning(`记账已保存，${failed} 张附件没传上，可以进这一笔再补传`)
+    else toast.success('已保存')
+    nav(afterSave ?? destination(draft), { replace: true })
   }
 
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
@@ -237,7 +270,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         </fieldset>
 
         <Label>附件</Label>
-        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} />
+        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} />
         {!existing && <CardHint className="mt-2">保存时先存这笔账，再逐张上传附件。</CardHint>}
 
         <div className="h-4" />
@@ -247,21 +280,23 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           </p>
         )}
         {afterSave ? (
-          <div className="grid grid-cols-2 gap-2.5">
-            <Button variant="ghost" onClick={() => nav(afterSave, { replace: true })}>
-              先不传了
-            </Button>
-            <Button
-              onClick={async () => {
-                queue.requeueFailed()
-                const failed = await queue.run(entryId)
-                if (failed === 0) finish(draft)
-              }}
-              disabled={busy}
-            >
-              重试上传
-            </Button>
-          </div>
+          <>
+            <CardHint className="mb-2">记账已经存上了。这里改过的内容，点下面的按钮时会一起保存。</CardHint>
+            {queue.items.some((x) => x.status === 'failed') ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <Button variant="ghost" onClick={() => void leaveAfterSave(false)} disabled={busy}>
+                  先不传了
+                </Button>
+                <Button onClick={() => void leaveAfterSave(true)} disabled={busy}>
+                  重试上传
+                </Button>
+              </div>
+            ) : (
+              <Button block onClick={() => void leaveAfterSave(false)} disabled={busy}>
+                完成
+              </Button>
+            )}
+          </>
         ) : (
           !readOnly && (
             <Button type="submit" block disabled={busy} data-testid="save-entry">

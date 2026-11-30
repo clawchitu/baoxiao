@@ -244,11 +244,24 @@ export function useDeletePreview(id: string, enabled: boolean) {
   })
 }
 
-export function useSaveTrip(id?: string) {
+/** 服务端返回的行程和要存的内容是否一样 */
+export function sameTrip(t: Pick<Trip, 'region' | 'start_date' | 'end_date'>, body: TripInput): boolean {
+  return t.region === body.region.trim() && t.start_date === body.start_date && t.end_date === (body.end_date || body.start_date)
+}
+
+/**
+ * 存行程。新建（existing=false）用客户端 id：响应丢了再点「保存」不会多出一个行程（同月过夜的行程会多算一份补贴）；
+ * POST 拿回的是之前存下的旧内容时，再 PUT 一次存成现在的。
+ */
+export function useSaveTrip(id: string, existing = true) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: TripInput) =>
-      id ? api<Trip>(`/trips/${encodeURIComponent(id)}`, { method: 'PUT', body }) : api<Trip>('/trips', { method: 'POST', body }),
+    mutationFn: async (body: TripInput) => {
+      const put = () => api<Trip>(`/trips/${encodeURIComponent(id)}`, { method: 'PUT', body })
+      if (existing) return put()
+      const created = await api<Trip>('/trips', { method: 'POST', body: { ...body, id } })
+      return sameTrip(created, body) ? created : put()
+    },
     onSuccess: () => invalidateLedger(qc),
     meta: { inline: true },
   })
@@ -263,6 +276,19 @@ export function useDeleteTrip(id: string) {
       invalidateLedger(qc)
     },
   })
+}
+
+/** 两份要存的内容是否一样（保存后又改过没有） */
+export function sameInputs(a: EntryInput, b: EntryInput): boolean {
+  const norm = (x: EntryInput) => ({
+    mode: x.mode,
+    trip_id: x.mode === 'trip' ? x.trip_id : null,
+    client: x.mode === 'local' ? (x.client ?? '').trim() : null,
+    date: x.date,
+    ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x[f] === '' ? '0.00' : x[f]])),
+    description: x.description.trim(),
+  })
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
 
 /** 服务端返回的这一笔和要存的内容是否一样（金额按两位小数比） */
@@ -322,6 +348,19 @@ export function useDeleteAttachment() {
     mutationFn: (id: string) => api<void>(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => invalidateLedger(qc),
   })
+}
+
+/** 删一个附件；本来就不在（404）也算删掉了 */
+export async function deleteAttachment(id: string): Promise<void> {
+  try {
+    await api<void>(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e
+  }
+}
+
+export function setAttachmentKind(id: string, kind: AttachmentKind): Promise<Attachment> {
+  return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kind } })
 }
 
 export function fileUrl(id: string): string {

@@ -18,7 +18,7 @@ PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 
 
 def new_trip(c: TestClient, region="南京江宁", start="2026-11-10", end: str | None = "2026-11-13") -> dict:
-    body = {"region": region, "start_date": start}
+    body = {"id": str(uuid.uuid4()), "region": region, "start_date": start}
     if end is not None:
         body["end_date"] = end
     r = c.post("/api/trips", json=body)

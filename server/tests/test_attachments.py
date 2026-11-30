@@ -294,3 +294,33 @@ def test_stale_part_files_cleaned(tmp_path):
     fresh.write_bytes(b"in progress")
     st.temp_path()
     assert not old.exists() and fresh.exists()
+
+
+def test_retry_same_att_id_with_new_kind(user_a, fake_clock):
+    """上次其实存上了（响应丢了），用户在「没传上」的缩略图上把发票切成凭证再重试。
+
+    类型以这次为准（PR #6 两路必须修）。"""
+    c = user_a.client
+    e = local_entry(c, date="2026-11-05")
+    aid = str(uuid.uuid4())
+    assert upload(c, e["id"], JPEG, kind="invoice", att_id=aid).status_code == 201
+    r2 = upload(c, e["id"], JPEG, kind="other", att_id=aid)
+    assert r2.status_code == 200 and r2.json()["kind"] == "other"
+    got = c.get(f"/api/entries/{e['id']}").json()
+    assert (got["invoice_count"], got["other_count"]) == (0, 1)
+    assert c.get("/api/summary", params={"month": "2026-11"}).json()["invoice_count"] == 0
+    assert count(db.attachments) == 1
+
+
+def test_concurrent_duplicate_upload_takes_latest_kind(user_a, files_dir, monkeypatch):
+    """同一个附件 id 的两次上传都过了预检、在写库时撞上：后到的也按自己的类型改，并删掉自己那份文件。"""
+    from app.routes import attachments as mod
+
+    c = user_a.client
+    e = local_entry(c, date="2026-11-05")
+    aid = str(uuid.uuid4())
+    monkeypatch.setattr(mod, "_precheck", lambda *a, **k: None)  # 模拟两次都在对方写库前过了预检
+    assert upload(c, e["id"], JPEG, kind="invoice", att_id=aid).status_code == 201
+    r = upload(c, e["id"], PNG, kind="other", att_id=aid)
+    assert r.status_code == 200 and r.json()["kind"] == "other" and r.json()["mime"] == "image/jpeg"
+    assert count(db.attachments) == 1 and len(stored_files(files_dir)) == 1

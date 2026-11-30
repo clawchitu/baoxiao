@@ -134,7 +134,9 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await page.route('**/api/entries/*/attachments?*', async (route) => {
     if (failOnce) {
       failOnce = false
-      await route.fetch()
+      // 由测试把同一个请求（同一个附件 id）发到服务端再让浏览器那次失败；WebKit 拦截 XHR 拿不到 Blob 请求体，不能用 route.fetch()
+      const r = await page.request.post(route.request().url(), { data: PNG, headers: { 'X-Requested-With': 'baoxiao', 'Content-Type': 'image/png' } })
+      expect(r.status()).toBe(201)
       return route.abort('internetdisconnected')
     }
     return route.continue()

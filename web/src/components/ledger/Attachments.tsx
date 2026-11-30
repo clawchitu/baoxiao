@@ -26,6 +26,7 @@ export function AttachmentPanel({
   attachments,
   entryId,
   onAdded,
+  inlineRetry = true,
 }: {
   queue: UploadQueue
   /** 已经传上去的（编辑一笔时） */
@@ -33,6 +34,8 @@ export function AttachmentPanel({
   /** 记账已经存过（编辑时）：选了文件马上传；新记一笔时为 undefined，等保存后再传 */
   entryId?: string
   onAdded?: () => void
+  /** 页面自己放了「重试上传」按钮（要先存改动）时为 false，这里只报数不放重试 */
+  inlineRetry?: boolean
 }) {
   const inputs = {
     camInvoice: useRef<HTMLInputElement>(null),
@@ -139,7 +142,7 @@ export function AttachmentPanel({
               kind={p.kind}
               pending={p}
               onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-              onRemove={p.status === 'uploading' ? undefined : () => queue.remove(p.key)}
+              onRemove={p.status === 'uploading' ? undefined : () => void queue.discard(p.key)}
             />
           ))}
         </div>
@@ -148,7 +151,7 @@ export function AttachmentPanel({
       {failed.length > 0 && (
         <div role="alert" className="mt-3 rounded-xl bg-[#fef3c7] px-3 py-2.5 text-[14px] leading-relaxed text-[#78350f]" data-testid="upload-failed">
           {failed.length} 张没传上
-          {retryable.length > 0 && entryId && (
+          {retryable.length > 0 && entryId && inlineRetry && (
             <>
               ，
               <button
