@@ -18,14 +18,14 @@ for a in "$@"; do
   esac
 done
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "用法：$0 <40 位提交号> [--execute] [--allow-branch]" >&2; exit 2; }
+HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$ALLOW_BRANCH" = 0 ]; then
-  git fetch -q origin main
-  git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA 不在 origin/main 上；验证分支要加 --allow-branch" >&2; exit 2; }
+  git -C "$HERE/.." fetch -q origin main
+  git -C "$HERE/.." merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA 不在 origin/main 上；验证分支要加 --allow-branch" >&2; exit 2; }
 fi
 REPO=clawchitu/baoxiao
 ECS="${ECS_HOST:-huang-shop}"
 BUCKET="${BX_OSS_BUCKET:-baoxiao-backup}"
-HERE=$(cd "$(dirname "$0")" && pwd)
 NAME="baoxiao-image-$SHA.tar.gz"
 
 run_id=$(gh run list -R "$REPO" --workflow image.yml --commit "$SHA" --status success --json databaseId,event \
@@ -41,11 +41,15 @@ fi
 # 直接调 ossutil 本体（不经 aliyun 包装：包装会带上默认 profile 的地域和账号），HOME 指向临时目录，读不到别的配置。
 OSSUTIL="${OSSUTIL:-$(command -v ossutil || echo "$HOME/.aliyun/ossutil")}"
 [ -x "$OSSUTIL" ] || { echo "找不到 ossutil（aliyun ossutil 装一次就有 ~/.aliyun/ossutil）" >&2; exit 2; }
+# 先取到变量里并检查非空：取不到就停，不写空密钥（否则后面关传输加速也会失败，误报「没关掉」）
+AK_ID=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-id -w 2>/dev/null || true)
+AK_SECRET=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-secret -w 2>/dev/null || true)
+[ -n "$AK_ID" ] && [ -n "$AK_SECRET" ] || { echo "钥匙串里取不到阿里云密钥（tomo-credential-broker / aliyun-huang-ak-id、aliyun-huang-ak-secret）" >&2; exit 2; }
 WORK=$(mktemp -d)
 ( umask 077
   printf '[default]\naccessKeyID = %s\naccessKeySecret = %s\nregion = cn-shanghai\n' \
-    "$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-id -w)" \
-    "$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-secret -w)" > "$WORK/ossutil.conf" )
+    "$AK_ID" "$AK_SECRET" > "$WORK/ossutil.conf" )
+unset AK_ID AK_SECRET
 oss() { env -i HOME="$WORK" PATH=/usr/bin:/bin "$OSSUTIL" -c "$WORK/ossutil.conf" "$@"; }
 accel_on=0
 cleanup() {
@@ -74,7 +78,6 @@ url=$(oss presign "oss://$BUCKET/tmp/$NAME" --expires-duration 10m -e oss-cn-sha
 [ -n "$url" ] || { echo "生成签名链接失败" >&2; exit 1; }
 
 ssh "$ECS" 'mkdir -p /opt/baoxiao/incoming && chmod 700 /opt/baoxiao'
-# 签名链接走 stdin 传过去，不出现在 ECS 的进程列表和 shell 历史里
 # 签名链接经 stdin 交给 curl 的配置（-K -），不上 ECS 的命令行和 shell 历史（PR2 Codex 必须修 1 同类位置）
 printf 'url = "%s"\n' "$url" | ssh "$ECS" "curl -fsS --retry 3 -K - -o /opt/baoxiao/incoming/$NAME"
 (cd "$WORK" && cat "$NAME.sha256") | ssh "$ECS" "cd /opt/baoxiao/incoming && sha256sum -c -"
