@@ -64,6 +64,9 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   await page.goto('/settle')
   await expect(page).toHaveURL(new RegExp(`/settle/${month}$`))
   await expect(page.getByTestId('settle-total')).toHaveText('¥688.50')
+  // 标题一行（390 宽下右上角的「统计」只留图标，PR #9 Opus 建议 1）
+  const title = (await page.getByRole('heading', { level: 1 }).boundingBox())!
+  expect(title.height).toBeLessThan(40)
   await expect(page.getByTestId('invoice-count')).toContainText('1 张')
   if (isMobile) await expect(page.getByTestId('preview-row')).toHaveCount(2)
   else await expect(page.getByTestId('preview-wide').locator('tbody tr')).toHaveCount(3)

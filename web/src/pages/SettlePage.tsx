@@ -52,9 +52,16 @@ function SettleMonth({ month }: { month: string }) {
         title={`${monthLabel(month)}结算`}
         right={
           <div className="flex">
-            <Link to={`/stats/${month.slice(0, 4)}`} className="flex h-11 items-center gap-1 px-1.5 text-[15px] font-semibold text-primary" data-testid="stats-entry">
-              <Icon name="chart" size={18} />
-              统计
+            {/* 手机上只留图标：带字时 390 宽下标题会挤成两行（PR #9 Opus 建议 1） */}
+            <Link
+              to={`/stats/${month.slice(0, 4)}`}
+              aria-label="统计"
+              title="统计"
+              className="flex h-11 min-w-11 items-center justify-center gap-1 px-1.5 text-[15px] font-semibold text-primary"
+              data-testid="stats-entry"
+            >
+              <Icon name="chart" size={20} />
+              <span className="hidden lg:inline">统计</span>
             </Link>
             <Link to="/settle/history" className="flex h-11 items-center gap-1 px-1 text-[15px] font-semibold text-primary">
               <Icon name="arch" size={18} />

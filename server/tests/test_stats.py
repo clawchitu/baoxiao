@@ -15,6 +15,7 @@ import uuid
 from decimal import Decimal
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from app import db, rules, settlement, stats
@@ -307,3 +308,37 @@ def test_snapshot_is_read_only_consistent(user_a):
     y = year_of(c, 2026)
     assert y["totals"]["office"] == "3.03"
     assert [m["office"] for m in y["months"] if m["office"] != "0.00"] == ["1.01", "2.02"]
+
+
+@pytest.mark.parametrize("seed", [20261130, 7, 42, 99])
+def test_random_stats_match_generated_archives(user_a, seed):
+    """统计 == 结算导出（PR #9 Opus 建议 3，负责人要求「和结算导出一致」）：每个能生成的月真生成一版存档，
+    统计的四类、补贴、车补、公里、主报销单合计和「合计 + 车补」都等于存档 settlements.totals 里的数。"""
+    c = user_a.client
+    r = c.put(
+        "/api/me/header", json={"name": "测试甲", "dept": "测试部", "title": "工程师", "phone_display": "13800000001"}
+    )
+    assert r.status_code == 200, r.text
+    random_data(c, random.Random(seed))
+    generated = 0
+    for year in (2025, 2026, 2027):
+        for month in months(year):
+            if not c.get(f"/api/settle/{month}/preview").json()["can_generate"]:
+                continue
+            g = c.post(f"/api/settle/{month}/generate", json={"id": str(uuid.uuid4()), "remark": ""})
+            assert g.status_code == 201, g.text
+            with db.tx() as conn:
+                archived = conn.execute(
+                    sa.select(db.settlements.c.totals).where(
+                        db.settlements.c.user_id == user_a.id, db.settlements.c.id == uuid.UUID(g.json()["id"])
+                    )
+                ).scalar_one()
+            s = month_of(c, month)
+            for k in (*CATS, "subsidy", "car_amount"):
+                assert Decimal(s[k]) == Decimal(archived[k]), (month, k, s[k], archived[k])
+            assert Decimal(s["main_total"]) == Decimal(archived["total"]), month
+            assert Decimal(s["car_km"]) == Decimal(archived["km_total"]), month
+            assert Decimal(s["total"]) == Decimal(archived["total"]) + Decimal(archived["car_amount"]), month
+            assert s["archive"] is not None, month
+            generated += 1
+    assert generated >= 3  # 随机数据至少覆盖几个月，不是空比

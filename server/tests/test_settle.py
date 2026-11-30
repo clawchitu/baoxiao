@@ -525,7 +525,7 @@ def test_commit_error_after_server_committed_keeps_files(user_a, monkeypatch, fi
     set_header(c)
     e = local_entry(c)
     uploaded(c, e["id"])
-    real = settlement._snapshot_tx
+    real = settlement.snapshot_tx
 
     @contextlib.contextmanager
     def commit_then_lose_connection():
@@ -533,11 +533,11 @@ def test_commit_error_after_server_committed_keeps_files(user_a, monkeypatch, fi
             yield conn
         raise sa.exc.OperationalError("COMMIT", {}, Exception("server closed the connection unexpectedly"))
 
-    monkeypatch.setattr(settlement, "_snapshot_tx", commit_then_lose_connection)
+    monkeypatch.setattr(settlement, "snapshot_tx", commit_then_lose_connection)
     raw = TestClient(app, base_url=ORIGIN, headers=CSRF, raise_server_exceptions=False, cookies=c.cookies)
     sid = str(uuid.uuid4())
     assert gen(raw, sid=sid).status_code == 500
-    monkeypatch.setattr(settlement, "_snapshot_tx", real)
+    monkeypatch.setattr(settlement, "snapshot_tx", real)
     assert len(_artifacts(files_dir)) == 2  # xlsx、zip 都还在
     again = gen(c, sid=sid)
     assert again.status_code == 200 and again.json()["version"] == 1

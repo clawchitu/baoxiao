@@ -90,7 +90,9 @@ test('统计：年度柱状图（390 宽 12 根都看得见）→ 点 11 月 →
     expect(b.width).toBeGreaterThan(20)
   }
   await expect(bars.nth(10)).toHaveAccessibleName('11 月合计 ¥1,318.50，看这个月的统计')
-  await expect(bars.nth(10)).toContainText('0.1万')
+  // 手机柱上写两位有效数字（1,318.50 → 1.3千），电脑写整数元（PR #9 Opus 建议 2）
+  await expect(bars.nth(10)).toContainText(isMobile ? '1.3千' : '1,319', { useInnerText: true })
+  await expect(bars.nth(10)).not.toContainText(isMobile ? '1,319' : '1.3千', { useInnerText: true })
   await expect(bars.nth(0)).toHaveAccessibleName('1 月合计 ¥0.00，看这个月的统计')
   await page.screenshot({ path: `${shots}-stats-year.png`, fullPage: true })
 

@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
 import { isMonth, monthLabel, todayShanghai } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
-import { barHeights, barLabel, isYear } from '@/lib/stats'
+import { barHeights, barLabel, barLabelWide, isYear } from '@/lib/stats'
 import { cn } from '@/lib/utils'
 
 const CATS = [
@@ -81,7 +81,9 @@ function YearBody({ y }: { y: YearStats }) {
         <CardTitle className="mb-1 px-1.5">每月合计</CardTitle>
         <Legend />
         <BarChart months={y.months} />
-        <CardHint className="mt-2 px-1.5">柱上数字单位是元，「1.2万」= 1.2 万元。点柱子看那个月的统计。</CardHint>
+        <CardHint className="mt-2 px-1.5">
+          柱上数字单位是元<span className="lg:hidden">，「1.3千」= 1300 元，「1.2万」= 1.2 万元</span>。点柱子看那个月的统计。
+        </CardHint>
       </Card>
       <Card data-testid="year-totals">
         <div className="text-sm text-muted-foreground">{y.year} 年合计（含车补）</div>
@@ -144,7 +146,8 @@ function BarChart({ months }: { months: MonthStats[] }) {
                 {h > 0 ? (
                   <>
                     <span className="absolute -inset-x-1 text-center text-[11px] leading-none font-semibold tracking-tighter whitespace-nowrap tabular-nums" style={{ bottom: `calc(${h}% + 4px)` }}>
-                      {barLabel(m.total)}
+                      <span className="lg:hidden">{barLabel(m.total)}</span>
+                      <span className="hidden lg:inline">{barLabelWide(m.total)}</span>
                     </span>
                     <span className="absolute bottom-0 left-1/2 w-[62%] max-w-9 -translate-x-1/2 rounded-t-[4px] bg-primary" style={{ height: `${h}%` }} />
                   </>
@@ -152,7 +155,11 @@ function BarChart({ months }: { months: MonthStats[] }) {
                   <span className="absolute bottom-0 left-1/2 h-1.5 w-[62%] max-w-9 -translate-x-1/2 rounded-t-[3px] bg-[#e4e4e7]" />
                 )}
               </span>
-              <span className={cn('flex h-8 items-center text-[12px] text-muted-foreground', m.month === current && 'font-bold text-primary')}>{n}月</span>
+              {/* 手机上只写数字（「10月11月12月」在 27px 宽里挤在一起，PR #9 Opus 细节 1），电脑上带「月」 */}
+              <span className={cn('flex h-8 items-center text-[12px] text-muted-foreground tabular-nums', m.month === current && 'font-bold text-primary')}>
+                {n}
+                <span className="hidden lg:inline">月</span>
+              </span>
             </Link>
           </li>
         )

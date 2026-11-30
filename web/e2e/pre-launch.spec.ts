@@ -33,7 +33,7 @@ async function localEntry(page: Page, date: string, amount = '200') {
 }
 
 function phoneFor(project: string, n: number): string {
-  return `138000${project.startsWith('mobile') ? '009' : '010'}${60 + n}`
+  return `138000${project.startsWith('mobile') ? '009' : '010'}${80 + n}`
 }
 
 test('我的 → 使用说明：登录、加到主屏、微信下载、记账、补贴、车补口径都在', async ({ page }, info) => {
