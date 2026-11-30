@@ -16,12 +16,15 @@ COPY server/pyproject.toml server/uv.lock server/.python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 FROM python:3.12-slim
+# MALLOC_*：大块内存（argon2 每次 19 MiB）总是 mmap、用完立刻还给系统，arena 最多 2 个，容器内存不会只涨不落
 ENV TZ=Asia/Shanghai PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
     PATH=/app/venv/bin:$PATH WEB_DIST=/app/web TEMPLATES_DIR=/app/templates
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && echo Asia/Shanghai > /etc/timezone \
     && groupadd -g 1000 app && useradd -u 1000 -g app -M -d /app -s /usr/sbin/nologin app
 COPY --from=py /app/venv /app/venv
 COPY server/app /app/server/app
+COPY server/migrations /app/server/migrations
 COPY templates /app/templates
 COPY --from=web /src/web/dist /app/web
 WORKDIR /app/server

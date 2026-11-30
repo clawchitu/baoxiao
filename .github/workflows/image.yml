@@ -56,6 +56,50 @@ jobs:
           sys.exit(0 if mb < 120 else 1)
           PY
           docker rm -f bx
+      - name: 登录压测：40 并发、400 次登录（不存在的手机号），容器内存峰值 < 200 MB
+        run: |
+          IMG=local/baoxiao/app:${{ github.sha }}
+          docker network create bxload >/dev/null
+          docker run -d --name pg --network bxload -e POSTGRES_USER=baoxiao -e POSTGRES_PASSWORD=baoxiao -e POSTGRES_DB=baoxiao_load postgres:16 >/dev/null
+          DB=postgresql+psycopg://baoxiao:baoxiao@pg:5432/baoxiao_load
+          ok=
+          for i in $(seq 1 30); do
+            if docker run --rm --network bxload -e DATABASE_URL=$DB $IMG python -m app.cli migrate; then ok=1; break; fi
+            sleep 2
+          done
+          test -n "$ok"
+          docker run -d --name bxl --network bxload -p 8001:8000 --memory 256m --memory-swap 256m \
+            -e DATABASE_URL=$DB -e PUBLIC_ORIGIN=http://127.0.0.1:8001 $IMG >/dev/null
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8001/healthz >/dev/null && break; sleep 1; done
+          # 压测期间每秒记一次 docker stats，另外读容器 cgroup 的 memory.peak（有的话以它为准）
+          ( while true; do docker stats --no-stream --format '{{.MemUsage}}' bxl | awk '{print $1}'; sleep 1; done ) > /tmp/mem.log 2>/dev/null &
+          SAMPLER=$!
+          rc=0; python3 scripts/login-load.py http://127.0.0.1:8001 40 400 || rc=$?
+          kill $SAMPLER
+          if [ "$rc" != 0 ]; then
+            docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' bxl
+            docker logs --tail 50 bxl
+            exit 1
+          fi
+          docker stats --no-stream bxl
+          peak=$(docker exec bxl cat /sys/fs/cgroup/memory.peak 2>/dev/null || true)
+          python3 - "$peak" /tmp/mem.log <<'PY'
+          import re, sys
+          def mb(s):
+              m = re.match(r'([\d.]+)([KMG]i?B)', s.strip())
+              if not m:
+                  return None
+              v, u = float(m.group(1)), m.group(2)
+              return v / 1024 if u.startswith('K') else v * 1024 if u.startswith('G') else v
+          samples = [x for x in (mb(l) for l in open(sys.argv[2])) if x is not None]
+          sampled = max(samples) if samples else 0.0
+          peak = int(sys.argv[1]) / 1024 / 1024 if sys.argv[1].strip().isdigit() else None
+          print(f'docker stats 采样最高 {sampled:.1f} MB（{len(samples)} 次）；cgroup memory.peak {peak and round(peak, 1)} MB')
+          worst = peak if peak is not None else sampled
+          sys.exit(0 if worst < 200 else 1)
+          PY
+          docker logs --tail 20 bxl
+          docker rm -f bxl pg >/dev/null
       - name: 打包 tar
         if: github.event_name != 'pull_request'
         run: |

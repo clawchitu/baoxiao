@@ -10,9 +10,15 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import errors, logredact
+from .auth.csrf import csrf_guard
+from .routes import admin_users, auth, me, password_links
+
 WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).resolve().parents[2] / "web" / "dist"))
 
 app = FastAPI(title="baoxiao", docs_url=None, redoc_url=None, openapi_url=None)
+errors.install(app)
+logredact.install()
 
 # 安全响应头由应用自己给（Caddy 那边只加 HSTS，见 deploy/README.md），以后改 CSP 不用动元辉仓库。
 # img-src 带 blob:/data:：附件预览和手机端压缩用；frame-src/object-src 带 blob:：PDF 预览。
@@ -30,6 +36,10 @@ SECURITY_HEADERS = {
 }
 
 
+# 写操作防跨站（先注册的在里层：403 也会带上安全响应头）
+app.middleware("http")(csrf_guard)
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     response = await call_next(request)
@@ -43,6 +53,11 @@ def healthz() -> dict:
     return {"ok": True}
 
 
+for r in (auth.router, me.router, password_links.router, admin_users.router):
+    app.include_router(r)
+
+
+# 必须在所有 /api 路由之后注册
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def api_not_found(rest: str) -> JSONResponse:
     # 没有匹配到的 /api 路径一律 404 JSON，不回落到前端页面

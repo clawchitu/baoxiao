@@ -24,6 +24,8 @@ x-app-env: &app-env
   TZ: Asia/Shanghai
   # 口令只许字母数字（openssl rand -hex 24），原样拼进连接串；remote-deploy.sh 发布前检查
   DATABASE_URL: postgresql+psycopg://baoxiao:${DB_PASSWORD:?}@postgres:5432/baoxiao
+  # 设置密码链接用它拼（migrate 服务里跑 create-admin 也要）；也是写操作 Origin 校验的唯一放行值
+  PUBLIC_ORIGIN: https://baoxiao.yuanhuishop.cn
 
 services:
   app:
@@ -37,7 +39,6 @@ services:
       <<: *app-env
       FILES_DIR: /data/files
       SESSION_SECRET: ${SESSION_SECRET:?}
-      PUBLIC_ORIGIN: https://baoxiao.yuanhuishop.cn
       AMAP_KEY: ${AMAP_KEY:-}
     volumes:
       # 宿主目录由 remote-deploy.sh 建好并 chown 1000:1000（镜像里 app 用户）

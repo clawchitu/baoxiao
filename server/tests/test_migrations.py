@@ -1,0 +1,272 @@
+"""迁移：能重复执行（第二次「没有新的迁移」）、能回滚、和 app/db.py 的表定义没有偏差；关键约束和级联。"""
+
+import datetime as dt
+import uuid
+from decimal import Decimal
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+
+from app import cli, db
+from app.cli import alembic_config
+
+from .conftest import make_user, truncate_all
+
+ALL_TABLES = {
+    "users",
+    "password_links",
+    "sessions",
+    "login_failures",
+    "trips",
+    "entries",
+    "car_trips",
+    "attachments",
+    "settings",
+    "settlements",
+    "download_links",
+}
+
+
+def _tables() -> set[str]:
+    with db.engine().connect() as conn:
+        return set(sa.inspect(conn).get_table_names()) - {"alembic_version"}
+
+
+def test_migrate_twice_then_no_new(db_url, capsys):
+    # 先回到空库，cli migrate 跑两遍：第一次升级，第二次「没有新的迁移」（REVIEW.md 12.3 第 6 条）
+    command.downgrade(alembic_config(), "base")
+    assert _tables() == set()
+    assert cli.main(["migrate"]) == 0
+    assert "升级到 0001" in capsys.readouterr().out
+    assert _tables() == ALL_TABLES
+    assert cli.main(["migrate"]) == 0
+    assert "没有新的迁移" in capsys.readouterr().out
+    truncate_all()
+
+
+def test_downgrade_and_upgrade_again(db_url):
+    command.downgrade(alembic_config(), "base")
+    assert _tables() == set()
+    command.upgrade(alembic_config(), "head")
+    assert _tables() == ALL_TABLES
+    truncate_all()
+
+
+def test_schema_matches_table_definitions(db_url):
+    with db.engine().connect() as conn:
+        diff = compare_metadata(MigrationContext.configure(conn), db.metadata)
+    assert diff == []
+
+
+def test_no_ocr_no_source_no_toll_columns(db_url):
+    insp = sa.inspect(db.engine())
+    cols = {t: {c["name"] for c in insp.get_columns(t)} for t in ALL_TABLES}
+    assert "ocr_enabled" not in cols["users"]
+    assert "source" not in cols["entries"]
+    assert not {"toll_amount", "toll_client"} & cols["car_trips"]
+    assert "ocr_results" not in _tables()
+    # 金额 numeric(12,2)、公里 numeric(8,1)、时间 timestamptz
+    types = {c["name"]: c["type"] for c in insp.get_columns("entries")}
+    for k in ("amt_transport", "amt_lodging", "amt_entertain", "amt_office"):
+        assert (types[k].precision, types[k].scale) == (12, 2)
+    km = {c["name"]: c["type"] for c in insp.get_columns("car_trips")}
+    assert (km["km"].precision, km["km"].scale) == (8, 1)
+    assert (km["amap_oneway_km"].precision, km["amap_oneway_km"].scale) == (8, 1)
+    for t in ALL_TABLES:
+        for c in insp.get_columns(t):
+            if isinstance(c["type"], sa.DateTime):
+                assert c["type"].timezone, f"{t}.{c['name']} 不是 timestamptz"
+    # 所有业务表带 user_id
+    for t in ALL_TABLES - {"users", "login_failures", "settings"}:
+        assert "user_id" in cols[t], t
+
+
+def test_settings_seed(clean_db):
+    with db.tx() as conn:
+        assert (
+            conn.execute(sa.select(db.settings.c.value).where(db.settings.c.key == "car_rate_per_km")).scalar() == "1.5"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 约束和级联（后面 PR 的接口靠它们兜底）
+
+T0 = dt.datetime(2026, 11, 1, tzinfo=dt.UTC)
+
+
+def _trip(conn, user_id, **kw):
+    tid = uuid.uuid4()
+    conn.execute(
+        sa.insert(db.trips).values(
+            id=tid,
+            user_id=user_id,
+            region=kw.get("region", "测试地点"),
+            start_date=dt.date(2026, 11, 3),
+            end_date=dt.date(2026, 11, 5),
+        )
+    )
+    return tid
+
+
+def _entry(conn, user_id, trip_id=None, **kw):
+    eid = uuid.uuid4()
+    values = dict(
+        id=eid, user_id=user_id, mode="trip" if trip_id else "local", trip_id=trip_id, date=dt.date(2026, 11, 3)
+    )
+    if not trip_id:
+        values["client"] = "测试客户"
+    values.update(kw)
+    conn.execute(sa.insert(db.entries).values(**values))
+    return eid
+
+
+def _car_trip(conn, user_id, trip_id=None):
+    cid = uuid.uuid4()
+    conn.execute(
+        sa.insert(db.car_trips).values(
+            id=cid,
+            user_id=user_id,
+            trip_id=trip_id,
+            start_date=dt.date(2026, 11, 3),
+            end_date=dt.date(2026, 11, 3),
+            origin="甲地",
+            destination="乙地",
+            km=Decimal("120.5"),
+        )
+    )
+    return cid
+
+
+def _attachment(conn, user_id, entry_id=None, car_trip_id=None, kind="invoice"):
+    conn.execute(
+        sa.insert(db.attachments).values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            entry_id=entry_id,
+            car_trip_id=car_trip_id,
+            kind=kind,
+            mime="image/jpeg",
+            size=10,
+            sha256="0" * 64,
+            storage_key=f"u/{user_id}/{uuid.uuid4()}.jpg",
+        )
+    )
+
+
+def _count(conn, table) -> int:
+    return conn.execute(sa.select(sa.func.count()).select_from(table)).scalar_one()
+
+
+def test_entry_amount_constraints(clean_db):
+    a = make_user("13800000001", "测试甲")
+    for bad in (
+        dict(amt_transport=Decimal("-1"), amt_lodging=Decimal("5")),
+        dict(),  # 4 项全 0
+    ):
+        with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+            _entry(conn, a, **bad)
+    with db.tx() as conn:
+        _entry(conn, a, amt_office=Decimal("0.01"))
+        assert conn.execute(sa.select(db.entries.c.amt_office)).scalar_one() == Decimal("0.01")
+
+
+def test_entry_mode_fields(clean_db):
+    a = make_user("13800000001", "测试甲")
+    with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+        conn.execute(
+            sa.insert(db.entries).values(id=uuid.uuid4(), user_id=a, mode="trip", date=T0.date(), amt_office=1)
+        )
+    with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+        conn.execute(
+            sa.insert(db.entries).values(
+                id=uuid.uuid4(), user_id=a, mode="local", client="  ", date=T0.date(), amt_office=1
+            )
+        )
+
+
+def test_cannot_attach_to_other_users_rows(clean_db):
+    # 组合外键 (user_id, 父表 id)：乙的记账挂不到甲的行程上，乙的附件挂不到甲的记账上
+    a = make_user("13800000001", "测试甲")
+    b = make_user("13800000002", "测试乙")
+    with db.tx() as conn:
+        trip_a = _trip(conn, a)
+        entry_a = _entry(conn, a, trip_a, amt_lodging=Decimal("100"))
+        car_a = _car_trip(conn, a)
+    for fn in (
+        lambda c: _entry(c, b, trip_a, amt_lodging=Decimal("1")),
+        lambda c: _entry(c, b, car_trip_id=car_a, amt_transport=Decimal("1")),
+        lambda c: _car_trip(c, b, trip_a),
+        lambda c: _attachment(c, b, entry_id=entry_a),
+        lambda c: _attachment(c, b, car_trip_id=car_a, kind="nav"),
+    ):
+        with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+            fn(conn)
+
+
+def test_attachment_exactly_one_owner_and_kind(clean_db):
+    a = make_user("13800000001", "测试甲")
+    with db.tx() as conn:
+        e = _entry(conn, a, amt_office=Decimal("1"))
+        c = _car_trip(conn, a)
+    for kw in (
+        dict(),
+        dict(entry_id=e, car_trip_id=c),
+        dict(entry_id=e, kind="nav"),
+        dict(car_trip_id=c, kind="invoice"),
+    ):
+        with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+            _attachment(conn, a, **kw)
+
+
+def test_delete_trip_cascades(clean_db):
+    # 删除行程：记账、车补、过路费记账、附件、导航截图一起删（plan.md L6-6、L6-10）
+    a = make_user("13800000001", "测试甲")
+    with db.tx() as conn:
+        t = _trip(conn, a)
+        e = _entry(conn, a, t, amt_lodging=Decimal("100"))
+        _attachment(conn, a, entry_id=e)
+        c = _car_trip(conn, a, t)
+        toll = _entry(conn, a, t, car_trip_id=c, amt_transport=Decimal("30"))
+        _attachment(conn, a, entry_id=toll)
+        _attachment(conn, a, car_trip_id=c, kind="nav")
+        other = _entry(conn, a, amt_office=Decimal("5"))  # 本地费用，不受影响
+        _attachment(conn, a, entry_id=other)
+    with db.tx() as conn:
+        conn.execute(sa.delete(db.trips).where(db.trips.c.id == t))
+        assert _count(conn, db.entries) == 1
+        assert _count(conn, db.car_trips) == 0
+        assert _count(conn, db.attachments) == 1
+
+
+def test_delete_car_trip_deletes_toll_entry(clean_db):
+    a = make_user("13800000001", "测试甲")
+    with db.tx() as conn:
+        c = _car_trip(conn, a)
+        _entry(conn, a, car_trip_id=c, amt_transport=Decimal("30"))
+        conn.execute(sa.delete(db.car_trips).where(db.car_trips.c.id == c))
+        assert _count(conn, db.entries) == 0
+
+
+def test_settlement_version_unique(clean_db):
+    a = make_user("13800000001", "测试甲")
+    row = dict(
+        user_id=a,
+        month="2026-11",
+        version=1,
+        header_snapshot={},
+        car_rate=Decimal("1.5"),
+        rows_snapshot=[],
+        totals={},
+        data_hash="x",
+        zip_key="k",
+        xlsx_keys=["a.xlsx", "a_2.xlsx"],
+    )
+    with db.tx() as conn:
+        conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **row))
+    with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+        conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **row))
+    with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+        conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **{**row, "version": 2, "month": "2026-13"}))

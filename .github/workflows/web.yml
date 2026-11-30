@@ -36,3 +36,62 @@ jobs:
         run: npm test
       - name: 构建（vite build）
         run: npx vite build
+
+  # 账户主流程 e2e（PR-A）：真后端（uvicorn 直接提供 vite build 的 dist）+ 真 Postgres 16，
+  # 手机视口 WebKit（iPhone 13）和电脑视口 Chromium 各跑一遍；截图传 artifact e2e-screenshots。
+  # 这个 job 是否加进分支保护由把关人定。
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: baoxiao
+          POSTGRES_PASSWORD: baoxiao
+          POSTGRES_DB: baoxiao_e2e
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U baoxiao -d baoxiao_e2e"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      E2E_DATABASE_URL: postgresql+psycopg://baoxiao:baoxiao@127.0.0.1:5432/baoxiao_e2e
+      TZ: Asia/Shanghai
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - name: 装服务端依赖
+        working-directory: server
+        run: uv sync --frozen
+      - run: npm ci --no-audit --no-fund
+      - name: 装浏览器（WebKit、Chromium）
+        run: npx playwright install --with-deps webkit chromium
+      - name: e2e（vite build + playwright）
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: web/e2e-screenshots/
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-test-results
+          path: web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

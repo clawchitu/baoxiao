@@ -11,6 +11,8 @@
   --color-popover-foreground: #18181b;
   --color-primary: #0f7b64;
   --color-primary-foreground: #ffffff;
+  --color-primary-dark: #0b5f4d;
+  --color-danger: #c2410c;
   --color-secondary: #f4f4f5;
   --color-secondary-foreground: #18181b;
   --color-muted: #f4f4f5;
@@ -35,4 +37,16 @@ body,
 }
 body {
   @apply bg-background text-foreground font-sans antialiased;
+}
+
+/* 手机底部标签栏的高度（不含 iPhone 底部横条），内容区要给它让出位置 */
+:root {
+  --tabbar-h: 64px;
+}
+
+/* 手机布局：聚焦输入框、滚动到某个按钮时，停在底部标签栏上方，不被它挡住 */
+@media (width < 1024px) {
+  html:has([data-testid='tabbar']) {
+    scroll-padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 12px);
+  }
 }
