@@ -4,7 +4,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { errorMessage, isApiError } from '@/api/client'
-import { deleteAttachment, invalidateLedger, newId, setAttachmentKind, uploadAttachment, type Attachment, type AttachmentKind } from '@/api/ledger'
+import {
+  deleteAttachment,
+  invalidateLedger,
+  newId,
+  setAttachmentKind,
+  uploadAttachment,
+  type Attachment,
+  type AttachmentKind,
+  type AttachmentOwner,
+} from '@/api/ledger'
 import { shrinkImage } from '@/lib/shrink'
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -34,9 +43,9 @@ export async function ensureKind(
   if (att.kind !== wanted) await patchKind(att.id, wanted)
 }
 
-/** 待传的文件和上传动作。run(entryId) 逐个传，返回还没传上的张数。
+/** 待传的文件和上传动作。run(ownerId) 逐个传，返回还没传上的张数。owner：传到记账（默认）还是车补（导航截图，没有类型可切）。
  *  列表以 ref 为准（异步上传过程中随时读到最新的），每次改动同步一份到 state 触发重绘。 */
-export function useUploadQueue() {
+export function useUploadQueue(owner: AttachmentOwner = 'entry') {
   const qc = useQueryClient()
   const ref = useRef<PendingFile[]>([])
   const [items, setItems] = useState<PendingFile[]>([])
@@ -133,10 +142,11 @@ export function useUploadQueue() {
               id: next.attId,
               kind: ref.current.find((x) => x.key === key)?.kind ?? next.kind,
               name: prepared.name || next.file.name,
+              owner,
               onProgress: (r) => patch(key, { progress: r }),
             })
             // 核对服务端实际存下的类型：上次其实存上了、之后用户又切过类型时，以用户最后选的为准
-            await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
+            if (owner === 'entry') await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
             remove(key)
             invalidateLedger(qc)
           } catch (e) {
@@ -154,7 +164,7 @@ export function useUploadQueue() {
         running.current = false
       }
     },
-    [patch, remove, qc],
+    [patch, remove, qc, owner],
   )
 
   /** 把失败的（能重试的）重新排进去 */

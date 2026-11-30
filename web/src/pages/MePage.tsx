@@ -1,12 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useChangePassword, useSaveHeader, type Me } from '@/api/account'
+import { useCarRate, useSaveCarRate } from '@/api/car'
 import { errorMessage, isApiError } from '@/api/client'
 import { Footer } from '@/components/Footer'
-import { Icon } from '@/components/Icons'
+import { Icon, type IconName } from '@/components/Icons'
 import { LogoutButton } from '@/components/LogoutDialog'
 import { PageHeader } from '@/components/Shell'
 import { Button } from '@/components/ui/button'
@@ -18,6 +19,8 @@ import { changePasswordSchema, headerSchema, PASSWORD_MIN, type ChangePasswordFo
 
 export function MePage({ me }: { me: Me }) {
   const [pwOpen, setPwOpen] = useState(false)
+  const [rateOpen, setRateOpen] = useState(false)
+  const rate = useCarRate()
   return (
     <>
       <PageHeader title="我的" />
@@ -36,6 +39,14 @@ export function MePage({ me }: { me: Me }) {
         </div>
         <div>
           <Card className="mb-3 py-1">
+            <MenuItem
+              icon="car"
+              title="车补标准"
+              sub={me.is_admin ? '管理员可改，对所有人生效' : '由管理员设置，对所有人生效'}
+              value={rate.data ? `${rate.data.rate} 元/公里` : '…'}
+              onClick={me.is_admin ? () => setRateOpen(true) : undefined}
+              testid="car-rate-item"
+            />
             <MenuItem icon="key" title="修改密码" onClick={() => setPwOpen(true)} />
             {me.is_admin && <MenuItem icon="team" title="成员管理" sub="仅管理员可见 · 建号、停用、重置密码" to="/admin/users" />}
           </Card>
@@ -44,11 +55,28 @@ export function MePage({ me }: { me: Me }) {
         </div>
       </div>
       <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
+      {me.is_admin && rate.data && <CarRateDialog key={rate.data.rate} current={rate.data.rate} open={rateOpen} onOpenChange={setRateOpen} />}
     </>
   )
 }
 
-function MenuItem({ icon, title, sub, to, onClick }: { icon: 'key' | 'team'; title: string; sub?: string; to?: string; onClick?: () => void }) {
+function MenuItem({
+  icon,
+  title,
+  sub,
+  value,
+  to,
+  onClick,
+  testid,
+}: {
+  icon: IconName
+  title: string
+  sub?: string
+  value?: string
+  to?: string
+  onClick?: () => void
+  testid?: string
+}) {
   const body = (
     <>
       <span className="flex size-[42px] flex-none items-center justify-center rounded-[10px] bg-[#f1f2f4] text-[#4b5563]">
@@ -58,16 +86,23 @@ function MenuItem({ icon, title, sub, to, onClick }: { icon: 'key' | 'team'; tit
         <b className="block text-base">{title}</b>
         {sub && <span className="text-[13.5px] text-muted-foreground">{sub}</span>}
       </span>
-      <Icon name="chev" size={18} className="text-[#a1a1aa]" />
+      {value && <span className="flex-none text-base font-semibold tabular-nums">{value}</span>}
+      {(to || onClick) && <Icon name="chev" size={18} className="text-[#a1a1aa]" />}
     </>
   )
   const cls = 'flex min-h-[60px] w-full items-center gap-3 border-t border-[#f0f1f3] py-3 first:border-t-0'
+  if (!to && !onClick)
+    return (
+      <div className={cls} data-testid={testid}>
+        {body}
+      </div>
+    )
   return to ? (
     <Link to={to} className={cls}>
       {body}
     </Link>
   ) : (
-    <button type="button" className={cls} onClick={onClick}>
+    <button type="button" className={cls} onClick={onClick} data-testid={testid}>
       {body}
     </button>
   )
@@ -178,6 +213,68 @@ function ChangePasswordDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             </DialogClose>
             <Button type="submit" disabled={change.isPending}>
               {change.isPending ? '保存中…' : '确认修改'}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** 车补标准（仅管理员）：> 0、最多两位小数。改了以后预览和新算的金额都用新标准，已生成的存档不动（L6-13）。 */
+function CarRateDialog({ current, open, onOpenChange }: { current: string; open: boolean; onOpenChange: (v: boolean) => void }) {
+  const save = useSaveCarRate()
+  const [value, setValue] = useState(current)
+  const [error, setError] = useState<string | null>(null)
+  const close = (v: boolean) => {
+    if (!v) {
+      setValue(current)
+      setError(null)
+      save.reset()
+    }
+    onOpenChange(v)
+  }
+  const onSubmit = (ev: FormEvent) => {
+    ev.preventDefault()
+    const s = value.trim()
+    if (!/^\d{1,3}(\.\d{1,2})?$/.test(s) || Number(s) <= 0) {
+      setError(/^\d+\.\d{3,}$/.test(s) ? '车补标准最多两位小数' : '车补标准要填 0.01 到 999.99 之间的数字')
+      return
+    }
+    save.mutate(s, {
+      onSuccess: (r) => {
+        toast.success(`车补标准已改成 ${r.rate} 元/公里`)
+        onOpenChange(false)
+      },
+      onError: (e) => setError(errorMessage(e)),
+    })
+  }
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent>
+        <form onSubmit={onSubmit} noValidate>
+          <DialogTitle>车补标准</DialogTitle>
+          <DialogDescription>对所有人生效。改了以后，预览和重新生成都按新标准算；已经生成的存档不变。</DialogDescription>
+          <Label htmlFor="car-rate">每公里多少元</Label>
+          <div className="relative">
+            <Input
+              id="car-rate"
+              inputMode="decimal"
+              autoComplete="off"
+              className="pr-20 tabular-nums"
+              value={value}
+              aria-invalid={!!error}
+              onChange={(ev) => setValue(ev.target.value)}
+            />
+            <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">元/公里</span>
+          </div>
+          <FieldError message={error ?? undefined} />
+          <div className="mt-5 grid grid-cols-2 gap-2.5">
+            <DialogClose asChild>
+              <Button variant="ghost">取消</Button>
+            </DialogClose>
+            <Button type="submit" disabled={save.isPending}>
+              {save.isPending ? '保存中…' : '保存'}
             </Button>
           </div>
         </form>

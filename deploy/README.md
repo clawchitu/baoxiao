@@ -22,6 +22,14 @@
    终端里打印一次性设置密码链接（7 天有效、只能用一次、只显示这一次，库里只存哈希），通过微信发给本人。其他成员由管理员在「我的 → 成员管理」里建。
    链接丢了或过期：同样的命令把 `create-admin --phone … --name …` 换成 `reset-link --phone …`，出一条新链接，旧的作废。
 
+## 高德 Key（记车补的「高德算」）
+
+- 用高德开放平台的 **Web 服务** 类型 Key（不是 JS API 的 Key）。只放在 ECS 的 `/opt/baoxiao/.env` 里：`AMAP_KEY=<Key>`（`.env` 权限 600；`compose.yml` 已经把 `AMAP_KEY` 透传给容器）。不进仓库、不进 PR、不进日志；应用打日志时会把 URL 里的 key 抹成 `***`，前端只拿到「有没有开」的开关（`GET /api/config`）。
+- 没配（或留空）时前端不显示「高德算」按钮，车补照常手填公里数。
+- 改了 `.env` 后要重建容器才生效：`ssh huang-shop 'docker compose -p baoxiao -f /opt/baoxiao/compose.yml --project-directory /opt/baoxiao --env-file /opt/baoxiao/.env up -d app'`。
+- 由把关人在 PR-C 合并后放，开发代理不改服务器上的 `.env`。
+- 测试不真调高德，用 `server/tests/fixtures/amap/` 里录好的响应；要重录见 `server/tests/tools/record_amap.py`（Key 只经环境变量传入，录完检查文件里没有 Key）。
+
 ## 发布
 
 - 镜像：`image` 工作流在 main 的每次 push 上传 artifact `baoxiao-image-<提交号>`（保留 7 天）；分支上要先验证可以手动触发：`gh workflow run image.yml --ref <分支>`。
