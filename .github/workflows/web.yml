@@ -1,0 +1,38 @@
+name: web
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web-ci:
+    name: web-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: 代码规范（oxlint）
+        run: npm run lint
+      - name: 类型检查（tsc -b）
+        run: npm run typecheck
+      - name: 单元测试（vitest）
+        run: npm test
+      - name: 构建（vite build）
+        run: npx vite build

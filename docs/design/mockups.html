@@ -86,12 +86,6 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
 .thumb .img.inv:after{content:"";position:absolute;right:8px;bottom:8px;width:18px;height:18px;border-radius:50%;border:2px solid #dc2626;opacity:.6}
 .thumb .tag{margin-top:6px;display:block;text-align:center;font-size:12.5px;font-weight:700;padding:3px 0;border-radius:8px;background:var(--ac-l);color:var(--ac-d)}
 .thumb .tag.o{background:#f1f2f4;color:#4b5563}
-.ocr{border:1px solid var(--ac);border-radius:12px;background:var(--ac-ll);padding:14px;margin-top:14px}
-.ocr .h{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;color:var(--ac-d)}
-.ocr table{width:100%;margin-top:10px;font-size:15px;border-collapse:collapse}
-.ocr td{padding:6px 0}
-.ocr td:first-child{color:var(--sub);width:86px}
-.ocr td b{font-size:17px}
 .list .it{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #f0f1f3}
 .list .it:first-child{border-top:0}
 .ico{width:42px;height:42px;border-radius:10px;background:var(--ac-l);color:var(--ac);display:flex;align-items:center;justify-content:center;flex:none}
@@ -202,7 +196,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
 
 <div class="doc-head">
   <h1>出差报销小助手 · 云端版 — 高保真设计稿</h1>
-  <p>手机宽度 390px。示例账户：任加明 / 技术服务部，示例月份：2026 年 11 月。手机端 10 屏 + 电脑端 2 屏。底部导航固定 5 项：首页、账本、记一笔（中间大按钮）、结算、我的。<br>
+  <p>手机宽度 390px。示例账户：张三 / 技术服务部，示例月份：2026 年 11 月。手机端 10 屏 + 电脑端 2 屏。底部导航固定 5 项：首页、账本、记一笔（中间大按钮）、结算、我的。<br>
   所有金额、补贴、单据张数在各屏之间互相对得上（11 月主报销单合计 ¥5,266.00 = 费用 ¥4,546.00 + 补贴 ¥720.00；车补单 391 公里 × 1.5 = ¥586.50，单独一张）。</p>
   <div class="legend">
     <span><i class="sw" style="background:#0f7b64"></i>强调色 #0F7B64</span>
@@ -247,7 +241,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
   <div class="screen-title"><em>02</em>首页</div>
   <div class="phone">
     <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
-    <div class="topbar"><h2>你好，任加明</h2><span class="pill gray">11 月</span></div>
+    <div class="topbar"><h2>你好，张三</h2><span class="pill gray">11 月</span></div>
     <div class="body">
       <div class="card">
         <div class="k">本月可报销合计</div>
@@ -311,7 +305,6 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
           <div><label class="f">出发日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月10日</div></div>
           <div><label class="f">返回日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月13日</div></div>
         </div>
-        <div class="seg" style="margin-top:12px"><div>当天往返</div><div class="on">要过夜</div></div>
       </div>
       <div class="card" style="background:var(--ac-ll);border-color:#cfe9e1">
         <div class="row"><span style="font-size:16px;font-weight:700">出差补贴</span><span class="big num" style="font-size:28px;color:var(--ac-d)">¥240</span></div>
@@ -321,7 +314,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="btn">保存行程，开始记账</div>
     </div>
   </div>
-  <div class="note">只填地点和两个日期。选「当天往返」时返回日自动等于出发日、补贴为 0。补贴卡实时显示算式和归属月份，跨月时会提示「补贴计入 12 月」。</div>
+  <div class="note">只填地点和两个日期，过夜天数完全按日期自动算（返回日 − 出发日），没有「当天往返 / 要过夜」开关；返回日等于出发日就是 0 晚。补贴卡只读显示「N 晚 × 80 = X 元」和归属月份，跨月时会提示「补贴计入 12 月」。（黄总 11/30 定）</div>
 </div>
 
 <!-- 4 行程详情 -->
@@ -372,7 +365,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
 
 <!-- 5 记一笔 -->
 <div class="screen">
-  <div class="screen-title"><em>05</em>记一笔（含 OCR 识别确认）</div>
+  <div class="screen-title"><em>05</em>记一笔</div>
   <div class="phone">
     <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
     <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>记一笔</h2></div>
@@ -403,25 +396,11 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
         <div class="thumb"><div class="img"></div><span class="tag o">凭证 ⇄</span></div>
       </div>
 
-      <div class="ocr">
-        <div class="h"><svg class="i s"><use href="#spark"/></svg>发票识别结果，请核对</div>
-        <table>
-          <tr><td>价税合计</td><td><b class="num">¥450.00</b></td></tr>
-          <tr><td>开票日期</td><td><b>2026-11-28</b></td></tr>
-          <tr><td>销售方</td><td>南京江宁XX酒店有限公司</td></tr>
-          <tr><td>猜测类别</td><td><span class="pill">住宿费</span></td></tr>
-        </table>
-        <div class="grid2" style="margin-top:10px">
-          <div class="btn sm">填入住宿费</div>
-          <div class="btn sm ghost">不用了</div>
-        </div>
-        <div class="hint">识别只是建议，点「填入」后金额框才会变；可再手动改。</div>
-      </div>
       <div style="height:14px"></div>
       <div class="btn">保存 · 共 ¥450.00</div>
     </div>
   </div>
-  <div class="note">4 个金额框一次填完，保存时空框不记。发票和其他凭证分两个按钮拍；缩略图下的标签点一下可在「发票 ⇄ 凭证」间切换。开了 OCR 时，拍完发票几秒后出现识别卡（实现时用 shadcn 的 Sheet 从底部弹出），用户点「填入」才写进金额框和日期。</div>
+  <div class="note">4 个金额框一次填完，保存时空框不记。发票和其他凭证分两个按钮拍；缩略图下的标签点一下可在「发票 ⇄ 凭证」间切换。金额和日期全部手填，发票只作为附件上传（黄总 11/30 定：不做发票识别）。</div>
 </div>
 
 
@@ -539,7 +518,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="card">
         <label class="f" style="margin-top:0">本月备注（可选，填到报销单「备注」栏）</label>
         <div class="in ph" style="font-size:16px">例如：贵阳机票上个月已报完</div>
-        <div class="hint">表头：员工姓名 任加明 · 部门 技术服务部（在「我的」里改）</div>
+        <div class="hint">表头：员工姓名 张三 · 部门 技术服务部（在「我的」里改）</div>
       </div>
       <div class="card">
         <div class="row"><h3 style="margin:0">车补（单独一张车补单）</h3><span class="pill gray">不进主报销单</span></div>
@@ -605,13 +584,13 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
     <div class="body">
       <div class="card row" style="justify-content:flex-start;gap:14px">
         <div style="width:56px;height:56px;border-radius:18px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700">任</div>
-        <div><b style="font-size:19px">任加明</b><div class="k num">139 1234 5678</div></div>
+        <div><b style="font-size:19px">张三</b><div class="k num">139 1234 5678</div></div>
       </div>
       <div class="card">
         <h3>报销单表头</h3>
         <div class="hint" style="margin:-4px 0 4px">设置一次，以后每张报销单自动带出。</div>
         <label class="f">员工姓名</label>
-        <div class="in">任加明</div>
+        <div class="in">张三</div>
         <label class="f">部门</label>
         <div class="in">技术服务部</div>
         <div class="grid2">
@@ -623,7 +602,6 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
         <div class="btn sm">保存表头</div>
       </div>
       <div class="card list">
-        <div class="it"><div class="ico gray"><svg class="i"><use href="#spark"/></svg></div><div class="m"><b>拍发票后自动识别</b><span>识别金额和日期，确认后才填入</span></div><div class="toggle"></div></div>
         <div class="it"><div class="ico gray"><svg class="i"><use href="#car"/></svg></div><div class="m"><b>车补标准</b><span>管理员可改，对所有人生效</span></div><div class="r num">1.5 元/公里</div></div>
         <div class="it"><div class="ico gray"><svg class="i"><use href="#key"/></svg></div><div class="m"><b>修改密码</b></div><svg class="i s" style="color:var(--mute)"><use href="#chev"/></svg></div>
         <div class="it"><div class="ico gray"><svg class="i"><use href="#team"/></svg></div><div class="m"><b>成员管理</b><span>仅管理员可见 · 邀请、重置密码</span></div><svg class="i s" style="color:var(--mute)"><use href="#chev"/></svg></div>
@@ -639,7 +617,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="tab on"><svg class="i"><use href="#user"/></svg>我的</div>
     </div>
   </div>
-  <div class="note">表头每个账户各自一份：姓名、部门、职务、电话。车补标准是全局设置，只有管理员能改。OCR 开关只在服务器配置了百炼密钥时出现。「成员管理」仅管理员可见。「退出登录」弹 Dialog 再确认一次。</div>
+  <div class="note">表头每个账户各自一份：姓名、部门、职务、电话。车补标准是全局设置，只有管理员能改。「成员管理」仅管理员可见。「退出登录」弹 Dialog 再确认一次。</div>
 </div>
 
 </div>
@@ -656,7 +634,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="brand"><span><svg class="i s"><use href="#box"/></svg></span>出差报销小助手</div>
       <div class="btn sm newbtn"><svg class="i s"><use href="#plus"/></svg>记一笔</div>
       <div class="nav"><svg class="i s"><use href="#home"/></svg>首页</div><div class="nav"><svg class="i s"><use href="#plane"/></svg>出差行程</div><div class="nav"><svg class="i s"><use href="#book"/></svg>账目明细</div><div class="nav"><svg class="i s"><use href="#shop"/></svg>本地费用</div><div class="nav"><svg class="i s"><use href="#car"/></svg>车补</div><div class="nav on"><svg class="i s"><use href="#box"/></svg>月度结算</div><div class="nav"><svg class="i s"><use href="#arch"/></svg>历史月份</div><div class="nav"><svg class="i s"><use href="#user"/></svg>我的</div>
-      <div class="me"><b style="color:#111827;font-size:15px">任加明</b><br>技术服务部 · 退出</div>
+      <div class="me"><b style="color:#111827;font-size:15px">张三</b><br>技术服务部 · 退出</div>
     </div>
     <div class="dmain">
       <div class="dhead"><h1>2026 年 11 月结算</h1>
@@ -723,7 +701,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="brand"><span><svg class="i s"><use href="#box"/></svg></span>出差报销小助手</div>
       <div class="btn sm newbtn"><svg class="i s"><use href="#plus"/></svg>记一笔</div>
       <div class="nav"><svg class="i s"><use href="#home"/></svg>首页</div><div class="nav"><svg class="i s"><use href="#plane"/></svg>出差行程</div><div class="nav on"><svg class="i s"><use href="#book"/></svg>账目明细</div><div class="nav"><svg class="i s"><use href="#shop"/></svg>本地费用</div><div class="nav"><svg class="i s"><use href="#car"/></svg>车补</div><div class="nav"><svg class="i s"><use href="#box"/></svg>月度结算</div><div class="nav"><svg class="i s"><use href="#arch"/></svg>历史月份</div><div class="nav"><svg class="i s"><use href="#user"/></svg>我的</div>
-      <div class="me"><b style="color:#111827;font-size:15px">任加明</b><br>技术服务部 · 退出</div>
+      <div class="me"><b style="color:#111827;font-size:15px">张三</b><br>技术服务部 · 退出</div>
     </div>
     <div class="dmain">
       <div class="dhead"><h1>账目明细 · 2026 年 11 月</h1><div class="btn sm" style="width:150px"><svg class="i s"><use href="#plus"/></svg>记一笔</div></div>
@@ -759,11 +737,6 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
             <div class="in" style="font-size:15px;height:48px">11.28 南京江宁 · 住宿 450.00</div>
             <div class="seg" style="margin-top:10px"><div class="on">发票</div><div>其他凭证</div></div>
             <div class="hint">电脑上没有相机，「拍发票」换成拖拽或选文件。也可以先拖进来，再选它属于哪一笔。</div>
-          </div>
-          <div class="card">
-            <h3>OCR 识别建议</h3>
-            <div class="calc">发票_0428.pdf<br>价税合计 <b>¥450.00</b> · 2026-11-28<br>猜测：住宿费</div>
-            <div class="grid2" style="margin-top:10px"><div class="btn sm">填入</div><div class="btn sm ghost">忽略</div></div>
           </div>
         </div>
       </div>

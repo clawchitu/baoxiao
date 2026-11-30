@@ -1,0 +1,53 @@
+name: server
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server-ci:
+    name: server-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: baoxiao
+          POSTGRES_PASSWORD: baoxiao
+          POSTGRES_DB: baoxiao_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U baoxiao -d baoxiao_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://baoxiao:baoxiao@127.0.0.1:5432/baoxiao_test
+      TZ: Asia/Shanghai
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - run: uv sync --frozen
+      - name: 代码规范（ruff check）
+        run: uv run ruff check .
+      - name: 格式（ruff format --check）
+        run: uv run ruff format --check .
+      - name: 测试（pytest，连真实 Postgres 16）
+        run: uv run pytest -q
+      - name: 合并脚本的离线测试（假 gh）
+        working-directory: .
+        run: bash scripts/test/merge-pr.test.sh
