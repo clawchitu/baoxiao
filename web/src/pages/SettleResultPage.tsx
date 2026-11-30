@@ -6,11 +6,12 @@
  *   （等网络会错过 iOS 要求的「点按之后马上调用」）；太大没预取、没取好或分享失败，退回下载；
  * - 复制下载链接：24 小时免登录链接；复制不了就显示可长按选中的文本框。
  * 另可单独下载报销单.xlsx、车补单.docx。微信里顶部黄条，并把「复制下载链接」和单独下载放到前面；电脑只给下载。
+ * iOS 加到主屏的独立窗口：下载在 Safari 里打开，那边没有登录，所以下载按钮链到先建好的免登录链接（PR #8 Opus 建议 2）。
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
-import { createLink, downloadUrl, fileLabel, useSettlement, type SettlementDetail } from '@/api/settle'
+import { createLink, downloadUrl, fileLabel, usePublicLinks, useSettlement, type SettlementDetail } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { ArchiveTag, WechatBar } from '@/components/settle/Bits'
 import { PageHeader } from '@/components/Shell'
@@ -43,12 +44,21 @@ function sizeText(n: number | null): string {
   return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
+/** 下载地址：一般是带登录的地址；独立窗口里是免登录链接，还没建好时是 undefined（按钮先不能点） */
+type HrefOf = (file: string) => string | undefined
+
 function Result({ s }: { s: SettlementDetail }) {
   const env = currentEnv()
   const zip = s.files.find((f) => f.file === 'zip')!
   const singles = s.files.filter((f) => f.file !== 'zip')
   const [hint, setHint] = useState<string | null>(null)
   const onDownload = () => setHint(afterDownloadHint(env))
+  const links = usePublicLinks(
+    s.id,
+    s.files.map((f) => f.file),
+    env.standalone,
+  )
+  const hrefOf: HrefOf = (file) => (env.standalone ? links.data?.[file] : downloadUrl(s.id, file))
   const t = s.totals
   return (
     <>
@@ -84,18 +94,18 @@ function Result({ s }: { s: SettlementDetail }) {
         {env.wechat ? (
           <>
             <CopyLink s={s} primary />
-            <Singles s={s} env={env} files={singles} primary onDownload={onDownload} />
-            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} {...dlProps(env)} className={btn('ghost', 'mt-2.5')} data-testid="download-zip">
+            <Singles hrefOf={hrefOf} env={env} files={singles} primary onDownload={onDownload} />
+            <DlLink href={hrefOf('zip')} env={env} onClick={onDownload} className={btn('ghost', 'mt-2.5')} testId="download-zip">
               <Icon name="dl" size={18} />
               下载报销包 zip（{sizeText(zip.size)}）
-            </a>
+            </DlLink>
           </>
         ) : (
           <>
-            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} {...dlProps(env)} className={btn('primary')} data-testid="download-zip">
+            <DlLink href={hrefOf('zip')} env={env} onClick={onDownload} className={btn('primary')} testId="download-zip">
               <Icon name="dl" size={20} />
               下载报销包 zip
-            </a>
+            </DlLink>
             <CardHint className="mt-1.5 text-center">
               {zip.name}
               {zip.size != null ? ` · ${sizeText(zip.size)}` : ''}
@@ -107,12 +117,24 @@ function Result({ s }: { s: SettlementDetail }) {
             )}
             {env.platform !== 'desktop' && (
               <div className="mt-3 grid grid-cols-2 gap-2.5">
-                <ShareButton s={s} env={env} />
+                <ShareButton s={s} env={env} fallbackHref={hrefOf('zip')} />
                 <CopyLink s={s} />
               </div>
             )}
-            <Singles s={s} env={env} files={singles} onDownload={onDownload} />
+            <Singles hrefOf={hrefOf} env={env} files={singles} onDownload={onDownload} />
           </>
+        )}
+        {env.standalone && (links.isPending || links.isError) && (
+          <p role="status" className="mt-2 text-[14.5px] text-muted-foreground" data-testid="links-status">
+            {links.isPending ? '正在准备下载链接…' : (
+              <>
+                下载链接没建好：{errorMessage(links.error)}{' '}
+                <button type="button" className="font-semibold text-primary" onClick={() => links.refetch()}>
+                  重试
+                </button>
+              </>
+            )}
+          </p>
         )}
         {env.wechat && hint && (
           <p role="status" className="mt-2 text-[14.5px] text-muted-foreground">
@@ -133,9 +155,23 @@ function Result({ s }: { s: SettlementDetail }) {
   )
 }
 
-/** iOS 加到主屏的独立窗口里下载不稳定（design.md 第 10 节）：下载链接在 Safari 里打开 */
-function dlProps(env: Env) {
-  return env.standalone ? { target: '_blank', rel: 'noopener' } : {}
+/**
+ * 下载按钮。iOS 加到主屏的独立窗口里下载不稳定（design.md 第 10 节）：在 Safari 里打开，链到免登录链接；
+ * 链接还没建好时不能点（没有 href）。
+ */
+function DlLink({ href, env, onClick, className, testId, children }: { href: string | undefined; env: Env; onClick: () => void; className: string; testId: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      onClick={onClick}
+      {...(env.standalone ? { target: '_blank', rel: 'noopener' } : {})}
+      aria-disabled={href ? undefined : true}
+      className={cn(className, !href && 'pointer-events-none opacity-60')}
+      data-testid={testId}
+    >
+      {children}
+    </a>
+  )
 }
 
 function btn(kind: 'primary' | 'ghost' | 'soft', extra?: string) {
@@ -148,18 +184,18 @@ function btn(kind: 'primary' | 'ghost' | 'soft', extra?: string) {
   )
 }
 
-function Singles({ s, env, files, primary, onDownload }: { s: SettlementDetail; env: Env; files: SettlementDetail['files']; primary?: boolean; onDownload: () => void }) {
+function Singles({ hrefOf, env, files, primary, onDownload }: { hrefOf: HrefOf; env: Env; files: SettlementDetail['files']; primary?: boolean; onDownload: () => void }) {
   if (!files.length) return null
   return (
     <div className={cn('mt-3', primary && 'mt-2.5')}>
       {!primary && <p className="mb-1.5 text-[14px] text-muted-foreground">也能只下单个文件：</p>}
       <div className="grid gap-2 sm:grid-cols-2">
         {files.map((f) => (
-          <a key={f.file} href={downloadUrl(s.id, f.file)} onClick={onDownload} {...dlProps(env)} className={btn(primary ? 'soft' : 'ghost')} data-testid={`download-${f.file}`}>
+          <DlLink key={f.file} href={hrefOf(f.file)} env={env} onClick={onDownload} className={btn(primary ? 'soft' : 'ghost')} testId={`download-${f.file}`}>
             <Icon name="file" size={18} />
             {primary ? '单独下载' : ''}
             {fileLabel(f)}
-          </a>
+          </DlLink>
         ))}
       </div>
     </div>
@@ -168,7 +204,7 @@ function Singles({ s, env, files, primary, onDownload }: { s: SettlementDetail; 
 
 type ShareState = { status: 'loading' } | { status: 'ready'; file: File } | { status: 'none' }
 
-function ShareButton({ s, env }: { s: SettlementDetail; env: Env }) {
+function ShareButton({ s, env, fallbackHref }: { s: SettlementDetail; env: Env; fallbackHref: string | undefined }) {
   const zip = s.files.find((f) => f.file === 'zip')!
   const supported = !env.wechat && canShareFiles()
   // 太大（或大小不明）就不预取：点「分享」时退回下载
@@ -189,7 +225,12 @@ function ShareButton({ s, env }: { s: SettlementDetail; env: Env }) {
     return () => ctl.abort()
   }, [prefetch, url, zip.name])
   if (!supported) return null
-  const fallback = () => (env.standalone ? window.open(url, '_blank', 'noopener') : window.location.assign(url))
+  // 分享不了就下载；独立窗口里用免登录链接在 Safari 里打开（还没建好就什么都不做，下载按钮那里有提示）
+  const fallback = () => {
+    if (!fallbackHref) return
+    if (env.standalone) window.open(fallbackHref, '_blank', 'noopener')
+    else window.location.assign(fallbackHref)
+  }
   const onClick = () => {
     setErr(null)
     if (st.status !== 'ready') return fallback()

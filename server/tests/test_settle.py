@@ -7,6 +7,7 @@ xlsx 和直接调 `fill_xlsx` 的结果逐字节一致、docx 和 `fill_car_docx
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import threading
@@ -497,6 +498,58 @@ def test_failure_midway_leaves_no_files(user_a, monkeypatch, files_dir):
     assert not [p for p in files_dir.rglob("*") if p.is_file() and p.suffix in (".xlsx", ".docx", ".zip")]
     with db.tx() as conn:
         assert conn.execute(sa.select(sa.func.count()).select_from(db.settlements)).scalar_one() == 0
+
+
+def _artifacts(files_dir) -> list:
+    return [p for p in files_dir.rglob("*") if p.is_file() and p.suffix in (".xlsx", ".docx", ".zip")]
+
+
+def test_commit_error_after_server_committed_keeps_files(user_a, monkeypatch, files_dir):
+    """提交时连接断了、服务端其实已经提交（PR #8 Opus 建议 1）：存档行在库里，文件不能删；
+    再点（同一个 id）拿回这一版。"""
+    c = user_a.client
+    set_header(c)
+    e = local_entry(c)
+    uploaded(c, e["id"])
+    real = settlement.snapshot_tx
+
+    @contextlib.contextmanager
+    def commit_then_lose_connection():
+        with real() as conn:
+            yield conn
+        raise sa.exc.OperationalError("COMMIT", {}, Exception("server closed the connection unexpectedly"))
+
+    monkeypatch.setattr(settlement, "snapshot_tx", commit_then_lose_connection)
+    raw = TestClient(app, base_url=ORIGIN, headers=CSRF, raise_server_exceptions=False, cookies=c.cookies)
+    sid = str(uuid.uuid4())
+    assert gen(raw, sid=sid).status_code == 500
+    monkeypatch.setattr(settlement, "snapshot_tx", real)
+    assert len(_artifacts(files_dir)) == 2  # xlsx、zip 都还在
+    again = gen(c, sid=sid)
+    assert again.status_code == 200 and again.json()["version"] == 1
+    assert c.get(f"/api/settlements/{sid}/download").status_code == 200
+    assert c.get(f"/api/settlements/{sid}/download?file=xlsx").status_code == 200
+
+
+def test_failure_and_db_unreachable_keeps_files(user_a, monkeypatch, files_dir):
+    """生成失败后连核对存档行都查不了：一个文件都不删（孤儿文件只占空间，删错了是丢存档）。"""
+    c = user_a.client
+    set_header(c)
+    e = local_entry(c)
+    uploaded(c, e["id"])
+
+    def broken_tx():
+        raise sa.exc.OperationalError("SELECT", {}, Exception("connection refused"))
+
+    def boom(*a, **kw):
+        monkeypatch.setattr(db, "tx", broken_tx)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(package, "write_zip", boom)
+    raw = TestClient(app, base_url=ORIGIN, headers=CSRF, raise_server_exceptions=False, cookies=c.cookies)
+    assert gen(raw).status_code == 500
+    monkeypatch.undo()
+    assert [p.suffix for p in _artifacts(files_dir)] == [".xlsx"]
 
 
 # ---------------------------------------------------------------------------
