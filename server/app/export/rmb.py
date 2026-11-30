@@ -6,7 +6,11 @@
     &SUBSTITUTE(SUBSTITUTE(TEXT(RIGHT(DOLLAR(D25),2),"[dbnum2]0角0分;;整"),"零角",IF(D25^2<1,,"零")),"零分","整"))
 
 例：418.50 → 肆佰壹拾捌元伍角整；418.05 → 肆佰壹拾捌元零伍分；418 → 肆佰壹拾捌元整；0.05 → 伍分。
-车补单（PR4）的口径不同，不在这里。
+
+`upper_car_form`：车补单口径（黄总样例，plan.md L1 末段、design.md 5.3），和上面不同：有角没分时不写「整」。
+
+    418.5 → 肆佰壹拾捌元伍角；204 → 贰佰零肆元整；205.55 → 贰佰零伍元伍角伍分；205.05 → 贰佰零伍元零伍分；
+    1001.5 → 壹仟零壹元伍角（连续的零只读一个）；0.5 → 伍角；0 → 零元整。
 """
 
 from __future__ import annotations
@@ -77,3 +81,28 @@ def upper_xlsx_template(amount: Decimal) -> str:
         tail = tail.replace("零角", "零" if a * a >= 1 else "")
         tail = tail.replace("零分", "整")
     return sign + head + tail
+
+
+def upper_car_form(amount: Decimal) -> str:
+    """车补单第 19 行「大写」的口径。先四舍五入到分；负数报错（车补金额不会是负的）。"""
+    if not isinstance(amount, Decimal):
+        raise TypeError("金额必须是 Decimal")
+    v = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if v < 0:
+        raise ValueError("车补金额不能是负数")
+    if v == 0:
+        return "零元整"
+    yuan = int(v)
+    cents = int((v - yuan) * 100)
+    jiao, fen = divmod(cents, 10)
+    head = dbnum2_integer(yuan) + "元" if yuan else ""
+    if cents == 0:
+        return head + "整"
+    tail = ""
+    if jiao:
+        tail += _DIGITS[jiao] + "角"
+    elif yuan:
+        tail += "零"  # 205.05 → 贰佰零伍元零伍分；0.05 → 伍分
+    if fen:
+        tail += _DIGITS[fen] + "分"
+    return head + tail

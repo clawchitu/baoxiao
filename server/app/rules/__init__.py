@@ -1,6 +1,7 @@
 """规则核心：补贴、成行、拆表。纯函数，不碰数据库。"""
 
-from .models import Attachment, Entry, Header, Row, Sheet, Trip
+from .car import car_amount, car_km_total
+from .models import Attachment, CarHeader, CarTrip, Entry, Header, Row, Sheet, Trip
 from .settle import (
     CROSS_MONTH_SUMMARY,
     ROWS_PER_SHEET,
@@ -24,6 +25,8 @@ __all__ = [
     "SAME_MONTH_SUMMARY",
     "SUBSIDY_PER_NIGHT",
     "Attachment",
+    "CarHeader",
+    "CarTrip",
     "Entry",
     "Header",
     "Policy",
@@ -32,6 +35,8 @@ __all__ = [
     "Trip",
     "build_rows",
     "build_sheets",
+    "car_amount",
+    "car_km_total",
     "date_range",
     "money",
     "month_of",
