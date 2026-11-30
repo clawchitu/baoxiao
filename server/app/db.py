@@ -12,6 +12,9 @@
 FOR KEY SHARE，删行程时 FOR UPDATE 行程再锁它下面的车补、记账；改行程用 FOR NO KEY UPDATE（不挡记账挂上来）。
 记车补、改车补同理：要挂的行程 FOR KEY SHARE → 车补 FOR UPDATE → 它的过路费记账 FOR UPDATE（同一个事务里改，PR-C）；
 删车补：车补 FOR UPDATE → 过路费记账 FOR UPDATE，再级联删附件。
+结算生成（PR-D，app/settlement.py）：REPEATABLE READ 事务里先 pg_try_advisory_xact_lock（每人每月一把，
+拿不到直接返回「正在生成」，从不等待，所以不会和别的锁互等）→ 只读业务表（快照，不加行锁）→ 插 settlements
+（唯一约束 (user_id, month, version) 兜底）。存档只插不改不删。建下载链接：只读 settlements → 插 download_links。
 argon2 哈希一律在事务外先算好再进事务（app/auth/passwords.py），不在持锁、占连接时算。
 """
 

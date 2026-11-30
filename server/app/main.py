@@ -22,6 +22,7 @@ from .routes import (
     me,
     password_links,
     settings,
+    settle,
     suggest,
     summary,
     trips,
@@ -79,6 +80,7 @@ for r in (
     amap.router,
     suggest.router,
     summary.router,
+    settle.router,
 ):
     app.include_router(r)
 

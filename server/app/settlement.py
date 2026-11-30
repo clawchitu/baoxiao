@@ -1,0 +1,740 @@
+"""月度结算：取数、合计、能不能生成、data_hash、生成存档（plan.md PR10、L6-5、L6-12、L6-13、D3、D8、Q2、Q3；
+design.md 第 6 节）。
+
+给别处复用的入口（PR-F 统计页直接调，不另算一套）：
+- `month_totals(conn, user_id, year, month)`：某人某月的主报销单行（PR3 `build_rows`，policy=boss）、四类小计、
+  补贴、合计、单据张数，车补公里、当前标准、金额（PR3 `car_amount`，对总数四舍五入到分）。
+- `load_month(conn, user_id, "YYYY-MM")` + `totals_of(data)`：同上，分两步（预览、生成也走这两步）。
+
+生成（`generate`）在一个 REPEATABLE READ 事务里：先拿「这个人这个月」的 advisory lock（拿不到直接返回「正在生成」，
+不排队）→ 读一份快照 → 填 xlsx（超过 21 行拆多张）、docx（有车补才有）→ 打 zip（写磁盘临时文件，附件流式拷入）
+→ 产物进存储 → 插一条 settlements（version = 该月最大版本 + 1，唯一约束兜底）→ 提交。中途失败删掉已存进去的产物。
+存进去的产物不再改动；「下载原存档」直接给这些文件（字节不变，不重算）。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+import sqlalchemy as sa
+
+from . import car, clock, db, ledger, rules, storage
+from .errors import ApiError
+from .export import package, templates
+from .export.docx import fill_car_docx, note_text, place_text, plain_number, time_text
+from .export.rmb import upper_car_form, upper_xlsx_template
+from .export.xlsx import fill_xlsx
+from .export.xlsx import totals as sheet_totals
+
+ZERO = Decimal("0")
+REMARK_MAX = 100
+LINK_FILES_RE = r"^(zip|docx|xlsx([2-9]|[1-9][0-9])?)$"
+EXT_OF_MIME = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf"}
+MEDIA = {
+    "zip": "application/zip",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+s_t = db.settlements
+
+
+# ---------------------------------------------------------------------------
+# 取数
+
+
+@dataclass(frozen=True)
+class Header:
+    """表头四项（「我的」里填的）。"""
+
+    name: str
+    dept: str
+    title: str
+    phone: str
+
+    def json(self) -> dict:
+        return {"name": self.name, "dept": self.dept, "title": self.title, "phone_display": self.phone}
+
+
+@dataclass(frozen=True)
+class MonthData:
+    """一个月参与结算的全部数据（库里的行），和由它算出的主报销单行。"""
+
+    month: str
+    trips: list  # 交给 build_rows 的行程：本月记账挂的 + 返回日在本月的
+    entries: list  # 日期在本月的记账，按（日期、建立时间、id）排
+    attachments: list  # 本月记账的发票 / 其他凭证 + 本月车补的导航截图，按（建立时间、id）排
+    car_trips: list  # 结束日在本月的车补，按（开始日、建立时间、id）排
+    rate: Decimal  # 当前车补标准（L6-13）
+    rows: list[rules.Row]
+
+    @property
+    def has_main(self) -> bool:
+        return bool(self.rows)
+
+    @property
+    def has_car(self) -> bool:
+        return bool(self.car_trips)
+
+
+def load_header(conn: sa.Connection, user_id: uuid.UUID) -> Header:
+    u = db.users
+    r = conn.execute(sa.select(u.c.name, u.c.dept, u.c.title, u.c.phone_display).where(u.c.id == user_id)).one()
+    return Header(r.name.strip(), r.dept.strip(), r.title.strip(), r.phone_display.strip())
+
+
+def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData:
+    start, end = ledger.month_bounds(month)
+    e, t, a = db.entries, db.trips, db.attachments
+    ents = conn.execute(
+        sa.select(e)
+        .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end)
+        .order_by(e.c.date, e.c.created_at, e.c.id)
+    ).all()
+    trip_ids = {x.trip_id for x in ents if x.trip_id is not None}
+    trip_rows = conn.execute(
+        sa.select(t)
+        .where(
+            t.c.user_id == user_id,
+            sa.or_(t.c.id.in_(trip_ids), sa.and_(t.c.end_date >= start, t.c.end_date < end)),
+        )
+        .order_by(t.c.created_at, t.c.id)
+    ).all()
+    cars = car.month_car_trips(conn, user_id, month)
+    entry_ids = [x.id for x in ents]
+    car_ids = [x.id for x in cars]
+    owners = []
+    if entry_ids:
+        owners.append(a.c.entry_id.in_(entry_ids))
+    if car_ids:
+        owners.append(a.c.car_trip_id.in_(car_ids))
+    atts = (
+        conn.execute(sa.select(a).where(a.c.user_id == user_id, sa.or_(*owners)).order_by(a.c.created_at, a.c.id)).all()
+        if owners
+        else []
+    )
+    rows = rules.build_rows(
+        month,
+        [ledger.to_rule_trip(x) for x in trip_rows],
+        [ledger.to_rule_entry(x) for x in ents],
+        [rules.Attachment(id=str(x.id), kind=x.kind, entry_id=str(x.entry_id)) for x in atts if x.entry_id],
+        policy="boss",
+    )
+    return MonthData(month, trip_rows, ents, atts, cars, car.get_rate(conn), rows)
+
+
+# ---------------------------------------------------------------------------
+# 合计（PR-F 统计页复用）
+
+
+@dataclass(frozen=True)
+class MonthTotals:
+    month: str
+    rows: list[rules.Row]
+    transport: Decimal
+    lodging: Decimal
+    entertain: Decimal
+    office: Decimal
+    expense: Decimal  # 四类合计（不含补贴）
+    subsidy: Decimal
+    total: Decimal  # 主报销单合计 = 费用 + 补贴
+    invoice_count: int  # 单据张数（只数发票，各张报销单加起来）
+    other_count: int
+    row_count: int
+    sheet_count: int
+    car_trip_count: int
+    car_km: Decimal
+    car_rate: Decimal  # 当前标准
+    car_amount: Decimal
+    nav_count: int
+
+
+def _car_rows(data: MonthData) -> list[rules.CarTrip]:
+    return [
+        rules.CarTrip(
+            start_date=x.start_date,
+            end_date=x.end_date,
+            origin=x.origin,
+            destination=x.destination,
+            km=Decimal(x.km),
+            round_trip=x.round_trip,
+            work_content=x.work_content,
+            remark=x.remark,
+        )
+        for x in data.car_trips
+    ]
+
+
+def totals_of(data: MonthData) -> MonthTotals:
+    rows = data.rows
+    cats = [sum((getattr(r, f) for r in rows), ZERO) for f in ("transport", "lodging", "entertain", "office")]
+    subsidy = sum((r.subsidy for r in rows), ZERO)
+    km = rules.car_km_total(_car_rows(data))
+    return MonthTotals(
+        month=data.month,
+        rows=rows,
+        transport=rules.money(cats[0]),
+        lodging=rules.money(cats[1]),
+        entertain=rules.money(cats[2]),
+        office=rules.money(cats[3]),
+        expense=rules.money(sum(cats, ZERO)),
+        subsidy=rules.money(subsidy),
+        total=rules.money(sum((r.subtotal for r in rows), ZERO)),
+        invoice_count=sum(r.invoice_count for r in rows),
+        other_count=sum(1 for x in data.attachments if x.kind == "other"),
+        row_count=len(rows),
+        sheet_count=-(-len(rows) // rules.ROWS_PER_SHEET),
+        car_trip_count=len(data.car_trips),
+        car_km=km,
+        car_rate=data.rate,
+        car_amount=rules.car_amount(km, data.rate),
+        nav_count=sum(1 for x in data.attachments if x.kind == "nav"),
+    )
+
+
+def month_totals(conn: sa.Connection, user_id: uuid.UUID, year: int, month: int) -> MonthTotals:
+    """某人某月的结算数字（预览、生成、首页以外的统计页都按这个口径）。"""
+    m = f"{year:04d}-{month:02d}"
+    ledger.month_bounds(m)  # 月份不对直接报错
+    return totals_of(load_month(conn, user_id, m))
+
+
+# ---------------------------------------------------------------------------
+# 能不能生成（L6-5、L6-12）
+
+
+def problems(data: MonthData, header: Header) -> list[dict]:
+    """不能生成的原因；空列表 = 能生成。
+
+    L6-5：主报销单有行才出 xlsx，有车补才出 docx，两者都没有才拒绝「该月没有消费记录」。
+    L6-12：姓名、部门没填不让生成（两张表的表头都要）；本月有车补时职务、电话没填也不让生成。"""
+    if not data.has_main and not data.has_car:
+        return [{"code": "empty", "message": "该月没有消费记录", "fields": []}]
+    out = []
+    what = "报销单和车补单" if data.has_main and data.has_car else ("报销单" if data.has_main else "车补单")
+    checks = [("header_main", what, (("name", "姓名", header.name), ("dept", "部门", header.dept)))]
+    if data.has_car:
+        checks.append(
+            ("header_car", "车补单", (("title", "职务", header.title), ("phone_display", "电话", header.phone)))
+        )
+    for code, target, fields in checks:
+        missing = [(f, label) for f, label, v in fields if not v]
+        if missing:
+            labels = "、".join(label for _, label in missing)
+            out.append(
+                {
+                    "code": code,
+                    "message": f"{labels}没填，不能生成{target}，请先到「我的」里填",
+                    "fields": [f for f, _ in missing],
+                }
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# data_hash：参与计算的全部数据的规范化 JSON 的 sha256，用来判断「存档后有改动」
+
+
+def _ts(v: dt.datetime) -> str:
+    return v.astimezone(dt.UTC).isoformat()
+
+
+def _s(v) -> str | None:
+    return None if v is None else str(v)
+
+
+def data_hash(data: MonthData, header: Header) -> str:
+    """行程、记账、附件（id / kind / sha256）、车补、表头、标准。备注不算（它是生成时填的，不是「数据」）。
+    车补标准、职务、电话只在本月有车补时才算进去：改标准不该让没有车补的月份都变成「有改动」。"""
+    doc: dict = {
+        "v": 1,
+        "month": data.month,
+        "header": {"name": header.name, "dept": header.dept},
+        "trips": sorted(
+            (
+                {
+                    "id": str(x.id),
+                    "region": x.region,
+                    "start": x.start_date.isoformat(),
+                    "end": x.end_date.isoformat(),
+                    "created": _ts(x.created_at),
+                }
+                for x in data.trips
+            ),
+            key=lambda d: d["id"],
+        ),
+        "entries": sorted(
+            (
+                {
+                    "id": str(x.id),
+                    "mode": x.mode,
+                    "trip": _s(x.trip_id),
+                    "client": x.client,
+                    "date": x.date.isoformat(),
+                    **{f: ledger.money_str(getattr(x, f)) for f in ledger.AMOUNT_FIELDS},
+                    "desc": x.description,
+                    "car": _s(x.car_trip_id),
+                    "created": _ts(x.created_at),
+                }
+                for x in data.entries
+            ),
+            key=lambda d: d["id"],
+        ),
+        "attachments": sorted(
+            (
+                {
+                    "id": str(x.id),
+                    "kind": x.kind,
+                    "sha256": x.sha256,
+                    "mime": x.mime,
+                    "entry": _s(x.entry_id),
+                    "car": _s(x.car_trip_id),
+                    "created": _ts(x.created_at),
+                }
+                for x in data.attachments
+            ),
+            key=lambda d: d["id"],
+        ),
+        "cars": sorted(
+            (
+                {
+                    "id": str(x.id),
+                    "start": x.start_date.isoformat(),
+                    "end": x.end_date.isoformat(),
+                    "origin": x.origin,
+                    "destination": x.destination,
+                    "round_trip": x.round_trip,
+                    "km": car.plain(x.km),
+                    "work": x.work_content,
+                    "remark": x.remark,
+                    "created": _ts(x.created_at),
+                }
+                for x in data.car_trips
+            ),
+            key=lambda d: d["id"],
+        ),
+    }
+    if data.has_car:
+        doc["header"].update(title=header.title, phone=header.phone)
+        doc["rate"] = car.plain(data.rate)
+    raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def current_hash(conn: sa.Connection, user_id: uuid.UUID, month: str) -> str:
+    return data_hash(load_month(conn, user_id, month), load_header(conn, user_id))
+
+
+# ---------------------------------------------------------------------------
+# 给前端的 JSON
+
+
+def row_json(r: rules.Row, sheet: int) -> dict:
+    m = ledger.money_str
+    return {
+        "kind": r.kind,
+        "region": r.region,
+        "date_text": r.date_text,
+        "summary": r.summary,
+        "transport": m(r.transport),
+        "lodging": m(r.lodging),
+        "entertain": m(r.entertain),
+        "office": m(r.office),
+        "subsidy": m(r.subsidy),
+        "subtotal": m(r.subtotal),
+        "invoice_count": r.invoice_count,
+        "entry_ids": list(r.entry_ids),
+        "trip_id": r.trip_id,
+        "sheet": sheet,
+    }
+
+
+def _nav_counts(data: MonthData) -> dict:
+    out: dict = {}
+    for x in data.attachments:
+        if x.kind == "nav":
+            out[x.car_trip_id] = out.get(x.car_trip_id, 0) + 1
+    return out
+
+
+def car_rows_json(data: MonthData) -> list[dict]:
+    navs = _nav_counts(data)
+    out = []
+    for x, c in zip(data.car_trips, _car_rows(data), strict=True):
+        out.append(
+            {
+                "id": str(x.id),
+                "start_date": x.start_date.isoformat(),
+                "end_date": x.end_date.isoformat(),
+                "time": time_text(c.start_date, c.end_date),
+                "place": place_text(c),
+                "km": plain_number(c.km),
+                "work": c.work_content.strip(),
+                "note": note_text(c),
+                "round_trip": c.round_trip,
+                "nav_count": navs.get(x.id, 0),
+            }
+        )
+    return out
+
+
+def subsidy_lines(data: MonthData) -> list[dict]:
+    """补贴算式：本月每个有补贴的行程「地区 出发→返回 N 晚 × 80 = X」，跨月的带标记（D4：只是界面标签）。"""
+    trips = {str(x.id): x for x in data.trips}
+    out = []
+    for r in data.rows:
+        if r.subsidy == 0 or r.trip_id is None:
+            continue
+        t = trips[r.trip_id]
+        out.append(
+            {
+                "trip_id": r.trip_id,
+                "region": t.region,
+                "start_date": t.start_date.isoformat(),
+                "end_date": t.end_date.isoformat(),
+                "nights": rules.nights(t.start_date, t.end_date),
+                "per_night": ledger.money_str(rules.SUBSIDY_PER_NIGHT),
+                "amount": ledger.money_str(r.subsidy),
+                "cross_month": rules.month_of(t.start_date) != data.month,
+                "subsidy_only": r.kind == "subsidy_only",
+            }
+        )
+    return out
+
+
+def sheets_json(data: MonthData) -> list[dict]:
+    out = []
+    for sh in rules.split_sheets(data.month, data.rows):
+        t = sheet_totals(sh)
+        out.append(
+            {
+                "index": sh.index,
+                "filename": sh.filename,
+                "row_count": len(sh.rows),
+                "invoice_count": sh.invoice_count,
+                "totals": {k: ledger.money_str(v) for k, v in t.items()},
+                "total_upper": upper_xlsx_template(t["D"]),
+            }
+        )
+    return out
+
+
+def totals_json(t: MonthTotals) -> dict:
+    m = ledger.money_str
+    return {
+        "transport": m(t.transport),
+        "lodging": m(t.lodging),
+        "entertain": m(t.entertain),
+        "office": m(t.office),
+        "expense": m(t.expense),
+        "subsidy": m(t.subsidy),
+        "total": m(t.total),
+        "total_upper": upper_xlsx_template(t.total),
+        "invoice_count": t.invoice_count,
+        "other_count": t.other_count,
+        "nav_count": t.nav_count,
+        "row_count": t.row_count,
+        "sheet_count": t.sheet_count,
+        "car_trip_count": t.car_trip_count,
+        "km_total": car.plain(t.car_km),
+        "car_rate": car.plain(t.car_rate),
+        "car_amount": m(t.car_amount),
+        "car_amount_upper": upper_car_form(t.car_amount) if t.car_trip_count else "",
+    }
+
+
+def overflow_message(t: MonthTotals) -> str | None:
+    if t.row_count <= rules.ROWS_PER_SHEET:
+        return None
+    return f"本月共 {t.row_count} 行，会拆成 {t.sheet_count} 张（每张最多 {rules.ROWS_PER_SHEET} 行）"
+
+
+def rows_json(data: MonthData) -> list[dict]:
+    return [row_json(r, i // rules.ROWS_PER_SHEET + 1) for i, r in enumerate(data.rows)]
+
+
+def preview_json(conn: sa.Connection, user_id: uuid.UUID, month: str) -> dict:
+    data = load_month(conn, user_id, month)
+    header = load_header(conn, user_id)
+    t = totals_of(data)
+    probs = problems(data, header)
+    latest = conn.execute(
+        sa.select(s_t).where(s_t.c.user_id == user_id, s_t.c.month == month).order_by(s_t.c.version.desc()).limit(1)
+    ).first()
+    return {
+        "month": month,
+        "header": header.json(),
+        "rows": rows_json(data),
+        "sheets": sheets_json(data),
+        "subsidies": subsidy_lines(data),
+        "totals": totals_json(t),
+        "overflow": overflow_message(t),
+        "car": {"rows": car_rows_json(data)} if data.has_car else None,
+        "outputs": {"xlsx": data.has_main, "docx": data.has_car},
+        "can_generate": not probs,
+        "problems": probs,
+        # 本月备注默认带出这个月上一版存档的备注（D8）
+        "remark_default": latest.remark if latest is not None else "",
+        "latest": brief_json(latest, changed=latest.data_hash != data_hash(data, header)) if latest else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 存档：文件清单、简要信息
+
+
+def files_of(row) -> list[tuple[str, str, str]]:
+    """一条存档能下的文件：(file 参数, 文件名, 存储位置)。主报销单多张时第 2 张起叫 xlsx2、xlsx3 …"""
+    out = [("zip", package.zip_name(row.month), row.zip_key)]
+    for i, key in enumerate(row.xlsx_keys, start=1):
+        sheet = rules.Sheet(month=row.month, index=i, rows=())
+        out.append(("xlsx" if i == 1 else f"xlsx{i}", sheet.filename, key))
+    if row.docx_key:
+        out.append(("docx", package.docx_name(row.month), row.docx_key))
+    return out
+
+
+def find_file(row, file: str) -> tuple[str, str, str] | None:
+    return next((f for f in files_of(row) if f[0] == file), None)
+
+
+def media_of(file: str) -> str:
+    return MEDIA["xlsx" if file.startswith("xlsx") else file]
+
+
+def brief_json(row, *, changed: bool | None = None) -> dict:
+    t = row.totals
+    return {
+        "id": str(row.id),
+        "month": row.month,
+        "version": row.version,
+        "created_at": row.created_at.isoformat(),
+        "remark": row.remark,
+        "total": t.get("total"),
+        "row_count": t.get("row_count"),
+        "invoice_count": t.get("invoice_count"),
+        "sheet_count": len(row.xlsx_keys),
+        "has_docx": row.docx_key is not None,
+        "km_total": t.get("km_total"),
+        "car_amount": t.get("car_amount"),
+        "car_rate": car.plain(row.car_rate),
+        "overflow": row.overflow,
+        "changed": changed,
+    }
+
+
+def detail_json(row, *, changed: bool) -> dict:
+    st = storage.storage()
+    files = []
+    for file, name, key in files_of(row):
+        try:
+            size = st.get(key).stat().st_size
+        except (FileNotFoundError, storage.BadKey):
+            size = None
+        files.append({"file": file, "name": name, "size": size})
+    return {
+        **brief_json(row, changed=changed),
+        "header": row.header_snapshot,
+        "totals": row.totals,
+        "files": files,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 生成
+
+
+def _lock_key(user_id: uuid.UUID, month: str) -> int:
+    """advisory lock 的键：「结算 + 用户 + 月份」的 sha256 取前 8 字节（有符号 bigint）。"""
+    d = hashlib.sha256(f"settle:{user_id}:{month}".encode()).digest()
+    return int.from_bytes(d[:8], "big", signed=True)
+
+
+@contextmanager
+def _snapshot_tx() -> Iterator[sa.Connection]:
+    """REPEATABLE READ：生成过程里的每条查询看到的是同一份数据（data_hash 和文件内容对得上）。"""
+    with db.engine().connect() as conn:
+        conn.execution_options(isolation_level="REPEATABLE READ")
+        with conn.begin():
+            yield conn
+
+
+def busy() -> ApiError:
+    return ApiError(409, "busy", "这个月正在生成，请稍等几秒再看「历史月份」")
+
+
+def _entry_files(data: MonthData) -> list[package.EntryFiles]:
+    trips = {x.id: x for x in data.trips}
+    by_entry: dict = {}
+    for x in data.attachments:
+        if x.entry_id is not None:
+            by_entry.setdefault(x.entry_id, []).append(x)
+    out = []
+    for e in data.entries:
+        atts = by_entry.get(e.id, [])
+        if not atts:
+            continue
+        label = trips[e.trip_id].region if e.mode == "trip" else (e.client or "")
+        out.append(
+            package.EntryFiles(
+                label=label,
+                date=e.date,
+                files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+            )
+        )
+    return out
+
+
+def _car_files(data: MonthData) -> list[package.CarFiles]:
+    by_car: dict = {}
+    for x in data.attachments:
+        if x.car_trip_id is not None:
+            by_car.setdefault(x.car_trip_id, []).append(x)
+    return [
+        package.CarFiles(
+            origin=c.origin,
+            destination=c.destination,
+            start_date=c.start_date,
+            files=tuple((str(a.id), EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in by_car[c.id]),
+        )
+        for c in data.car_trips
+        if c.id in by_car
+    ]
+
+
+def _put_bytes(st: storage.DiskStorage, key: str, data: bytes) -> None:
+    tmp = st.temp_path()
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+        st.put(key, tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: str) -> tuple[sa.Row, bool]:
+    """生成一版存档。返回 (存档行, 是否新建)。同一个 id 重复提交（响应丢了再点）返回已有那条，不出第二版。
+
+    不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy。"""
+    st = storage.storage()
+    stored: list[str] = []
+    try:
+        with _snapshot_tx() as conn:
+            got = conn.execute(sa.select(sa.func.pg_try_advisory_xact_lock(_lock_key(user_id, month)))).scalar_one()
+            if not got:
+                raise busy()
+            existing = conn.execute(sa.select(s_t).where(s_t.c.user_id == user_id, s_t.c.id == settlement_id)).first()
+            if existing is not None:
+                if existing.month != month:
+                    raise ApiError(409, "id_conflict", "存档编号冲突，请刷新页面后再生成")
+                return existing, False
+            header = load_header(conn, user_id)
+            data = load_month(conn, user_id, month)
+            probs = problems(data, header)
+            if probs:
+                raise ApiError(422, "cannot_generate", probs[0]["message"], problems=probs)
+            version = (
+                conn.execute(
+                    sa.select(sa.func.coalesce(sa.func.max(s_t.c.version), 0)).where(
+                        s_t.c.user_id == user_id, s_t.c.month == month
+                    )
+                ).scalar_one()
+                + 1
+            )
+            now = clock.now()
+            today = now.date()
+            t = totals_of(data)
+
+            xlsx_keys: list[str] = []
+            documents: list[tuple[str, Path]] = []
+            sheets = rules.split_sheets(month, data.rows)
+            xheader = rules.Header(name=header.name, dept=header.dept, remark=remark)
+            for sh in sheets:
+                key = storage.new_key(user_id, now, "xlsx")
+                _put_bytes(st, key, fill_xlsx(templates.xlsx_template(), sh, xheader, today))
+                stored.append(key)
+                xlsx_keys.append(key)
+                documents.append((sh.filename, st.get(key)))
+            docx_key = None
+            if data.has_car:
+                docx_key = storage.new_key(user_id, now, "docx")
+                cheader = rules.CarHeader(name=header.name, dept=header.dept, title=header.title, phone=header.phone)
+                _put_bytes(
+                    st, docx_key, fill_car_docx(templates.docx_template(), cheader, _car_rows(data), data.rate, today)
+                )
+                stored.append(docx_key)
+                documents.append((package.docx_name(month), st.get(docx_key)))
+
+            layout = package.attachment_layout(_entry_files(data), _car_files(data))
+            zip_key = storage.new_key(user_id, now, "zip")
+            tmp = st.temp_path()
+            try:
+                try:
+                    package.write_zip(tmp, documents, layout, st.get, now)
+                except FileNotFoundError:
+                    raise ApiError(
+                        409, "file_missing", "有一张附件的文件读不到，请稍后重试；一直这样请联系管理员"
+                    ) from None
+                st.put(zip_key, tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
+            stored.append(zip_key)
+
+            totals = totals_json(t)
+            totals["sheets"] = [
+                {"index": x["index"], "row_count": x["row_count"], "invoice_count": x["invoice_count"]}
+                for x in sheets_json(data)
+            ]
+            totals["files"] = [{"name": f.arcname, "sha256": f.sha256} for f in layout]
+            row = conn.execute(
+                sa.insert(s_t)
+                .values(
+                    id=settlement_id,
+                    user_id=user_id,
+                    month=month,
+                    version=version,
+                    remark=remark,
+                    header_snapshot=header.json(),
+                    car_rate=data.rate,
+                    rows_snapshot={"rows": rows_json(data), "car": car_rows_json(data)},
+                    totals=totals,
+                    data_hash=data_hash(data, header),
+                    xlsx_keys=xlsx_keys,
+                    docx_key=docx_key,
+                    zip_key=zip_key,
+                    overflow=t.row_count > rules.ROWS_PER_SHEET,
+                    created_at=now,
+                )
+                .returning(s_t)
+            ).one()
+        return row, True
+    except sa.exc.IntegrityError:
+        # 唯一约束兜底：同一个月的同一版本号（理论上 advisory lock 已经挡住），或者这个 id 被占了
+        storage.remove_files(stored)
+        with db.tx() as conn:
+            mine = conn.execute(sa.select(s_t).where(s_t.c.user_id == user_id, s_t.c.id == settlement_id)).first()
+        if mine is not None and mine.month == month:
+            return mine, False
+        if mine is None and _id_taken(settlement_id):
+            raise ApiError(409, "id_conflict", "存档编号冲突，请刷新页面后再生成") from None
+        raise busy() from None
+    except BaseException:
+        storage.remove_files(stored)
+        raise
+
+
+def _id_taken(settlement_id: uuid.UUID) -> bool:
+    with db.tx() as conn:
+        return conn.execute(sa.select(s_t.c.id).where(s_t.c.id == settlement_id)).first() is not None
+
+
+def clean_remark(raw: str) -> str:
+    return ledger.clean_text("remark", "本月备注", raw, REMARK_MAX, required=False)
