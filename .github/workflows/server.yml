@@ -16,7 +16,7 @@ jobs:
   server-ci:
     name: server-ci
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -41,6 +41,12 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
+      - name: 装 LibreOffice（导出文件的合计公式重算核对，plan.md 3.3）
+        working-directory: .
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libreoffice-calc-nogui
+          soffice --version
       - run: uv sync --frozen
       - name: 代码规范（ruff check）
         run: uv run ruff check .
