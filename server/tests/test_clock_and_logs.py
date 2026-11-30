@@ -26,7 +26,7 @@ def test_fake_clock_and_naive_rejected():
 
 def test_access_log_redacts_tokens():
     assert logredact.redact("/set-password/abcDEF-_123?x=1") == "/set-password/***?x=1"
-    assert logredact.redact("/api/password-links/abcDEF-_123") == "/api/password-links/***"
+    assert logredact.redact("/api/password-links/use") == "/api/password-links/use"
     assert logredact.redact("/api/me") == "/api/me"
     rec = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', None, None)
     rec.args = ("1.2.3.4:5", "GET", "/set-password/SECRET", "1.1", 200)

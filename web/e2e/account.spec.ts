@@ -8,6 +8,12 @@ import { createAdmin } from './cli'
 
 const PASSWORD = 'e2e-password-1'
 
+/** 链接里的路径和 # 片段（令牌在 # 后面） */
+function pathOf(link: string): string {
+  const u = new URL(link)
+  return u.pathname + u.hash
+}
+
 /** 每个项目用自己的号段，两个项目并行也不会撞（号码都是虚构的） */
 function phones(project: string) {
   const base = project.startsWith('mobile') ? '138000001' : '138000002'
@@ -37,8 +43,10 @@ test('设密码 → 改表头 → 退出 → 登录 → 刷新 → 建成员并�
 
   // 1. 命令行建管理员，打开设置密码链接
   const link = createAdmin(admin, '测试管理员')
-  await page.goto(new URL(link).pathname)
+  await page.goto(pathOf(link))
   await expect(page.getByRole('heading', { name: '设置密码' })).toBeVisible()
+  // 令牌读到以后从地址栏拿掉
+  await expect(page).toHaveURL(/\/set-password$/)
   await expect(page.getByLabel('姓名')).toHaveValue('测试管理员')
   await page.getByLabel('部门').fill('测试部')
   await page.getByLabel('新密码').fill('short')
@@ -126,7 +134,7 @@ test('设密码 → 改表头 → 退出 → 登录 → 刷新 → 建成员并�
   const linkDialog = page.getByRole('dialog')
   await expect(linkDialog.getByRole('heading', { name: '设置密码链接' })).toBeVisible()
   const linkText = linkDialog.getByTestId('link-text')
-  await expect(linkText).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/set-password\/[\w-]{43}$/)
+  await expect(linkText).toHaveValue(/^http:\/\/127\.0\.0\.1:\d+\/set-password#[\w-]{43}$/)
   const memberLink = await linkText.inputValue()
   const copy = linkDialog.getByRole('button', { name: '复制链接' })
   if (isMobile) await expectNotCovered(page, copy)
@@ -156,7 +164,7 @@ test('普通成员看不到成员管理，访问 /admin 显示无权限', async 
   const base = info.project.name.startsWith('mobile') ? '138000003' : '138000004'
   const adminLink = createAdmin(`${base}01`, '另一个管理员')
   // 管理员设好密码，建一个普通成员
-  await page.goto(new URL(adminLink).pathname)
+  await page.goto(pathOf(adminLink))
   await page.getByLabel('新密码').fill(PASSWORD)
   await page.getByLabel('再输一次').fill(PASSWORD)
   await page.getByRole('button', { name: '设置密码并登录' }).click()

@@ -19,6 +19,6 @@ export function runServer(args: string[]): string {
 export function createAdmin(phone: string, name: string): string {
   const out = runServer(['-m', 'app.cli', 'create-admin', '--phone', phone, '--name', name]).trim().split('\n')
   const link = out.at(-1) ?? ''
-  if (!link.includes('/set-password/')) throw new Error(`create-admin 没有输出链接：${out.join(' / ')}`)
+  if (!link.includes('/set-password#')) throw new Error(`create-admin 没有输出链接：${out.join(' / ')}`)
   return link
 }

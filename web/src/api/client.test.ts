@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, loginUrl, NETWORK_MESSAGE, safeNext, SERVER_MESSAGE, setUnauthorizedHandler } from './client'
 import { shouldRetry } from './queryClient'
+import { tokenFromHash } from '@/lib/linkToken'
 
 function json(status: number, body: unknown) {
   return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -87,7 +88,7 @@ describe('登录后回到原地址', () => {
   })
   it('safeNext 只接受站内路径', () => {
     expect(safeNext('/me')).toBe('/me')
-    for (const bad of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'javascript:alert(1)', '/login', '/set-password/x']) {
+    for (const bad of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', 'javascript:alert(1)', '/login', '/set-password', '/\tevil.example', '/a\nb', '/a b', '/a\\b', '/\x00']) {
       expect(safeNext(bad)).toBe('/')
     }
   })
@@ -100,5 +101,14 @@ describe('重试', () => {
     expect(shouldRetry(0, new ApiError(0, 'network', ''))).toBe(true)
     expect(shouldRetry(0, new ApiError(502, 'server', ''))).toBe(true)
     expect(shouldRetry(1, new ApiError(502, 'server', ''))).toBe(false)
+  })
+})
+
+describe('设置密码链接的令牌', () => {
+  it('从 # 后面取，只认令牌字符', () => {
+    expect(tokenFromHash('#abcDEF-_123')).toBe('abcDEF-_123')
+    expect(tokenFromHash('')).toBe('')
+    expect(tokenFromHash('#a/b')).toBe('')
+    expect(tokenFromHash('#' + 'a'.repeat(129))).toBe('')
   })
 })

@@ -1,5 +1,9 @@
 """一次性设置密码链接（建号和重置共用，plan.md O3）：7 天有效，用一次就失效；
-同一用户新出一条时，之前没用过的全部作废。令牌 32 字节随机，库里只存 sha256。"""
+同一用户新出一条时，之前没用过的全部作废。令牌 32 字节随机，库里只存 sha256。
+
+链接形如 `https://…/set-password#<令牌>`：令牌在 URL 片段里，浏览器不会把它发给服务器，
+Caddy 和 uvicorn 的访问日志、Referer 里都不会出现；页面从片段里取出令牌，放在请求体里调接口。
+"""
 
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ pl = db.password_links
 
 
 def url_for(token: str) -> str:
-    return f"{config.public_origin()}/set-password/{token}"
+    return f"{config.public_origin()}/set-password#{token}"
 
 
 def revoke_unused(conn: sa.Connection, user_id: uuid.UUID, now: dt.datetime) -> None:
@@ -54,8 +58,8 @@ def purpose_for(password_hash: str | None) -> Purpose:
     return "reset" if password_hash else "setup"
 
 
-def find_valid(conn: sa.Connection, token: str, *, for_update: bool = False) -> sa.Row | None:
-    """有效 = 没用过、没作废、没过期、账号没停用。"""
+def find_valid(conn: sa.Connection, token: str) -> sa.Row | None:
+    """有效 = 没用过、没作废、没过期、账号没停用。不加锁（用链接时由 lock_valid 在锁内再核一遍）。"""
     u = db.users
     q = (
         sa.select(pl.c.id, pl.c.purpose, pl.c.user_id, u.c.phone, u.c.name, u.c.dept)
@@ -68,7 +72,14 @@ def find_valid(conn: sa.Connection, token: str, *, for_update: bool = False) -> 
             u.c.status != "disabled",
         )
     )
-    if for_update:
-        # 同时锁住账号行：和「停用」串行，停用先提交的话这里查不到（不会把停用的账号又设成 active）
-        q = q.with_for_update(of=(pl, u))
+    return conn.execute(q).first()
+
+
+def lock_valid(conn: sa.Connection, link_id: uuid.UUID, now: dt.datetime) -> sa.Row | None:
+    """锁住这条链接并再核一遍有效（调用方已按顺序锁好 login_failures、users）。"""
+    q = (
+        sa.select(pl.c.id, pl.c.purpose, pl.c.user_id)
+        .where(pl.c.id == link_id, pl.c.used_at.is_(None), pl.c.revoked_at.is_(None), pl.c.expires_at > now)
+        .with_for_update()
+    )
     return conn.execute(q).first()

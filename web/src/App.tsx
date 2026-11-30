@@ -36,7 +36,7 @@ const queryClient = createQueryClient()
 
 const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
-  { path: '/set-password/:token', element: <SetPasswordPage /> },
+  { path: '/set-password', element: <SetPasswordPage /> },
   {
     element: <RequireAuth />,
     children: [
@@ -53,7 +53,7 @@ const router = createBrowserRouter([
 
 setUnauthorizedHandler(() => {
   const { pathname, search } = window.location
-  if (pathname === '/login' || pathname.startsWith('/set-password/')) return
+  if (pathname === '/login' || pathname === '/set-password') return
   queryClient.removeQueries({ queryKey: ['me'] })
   void router.navigate(loginUrl(pathname + search), { replace: true })
 })

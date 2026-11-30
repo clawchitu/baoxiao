@@ -53,9 +53,13 @@ export function loginUrl(from: string): string {
   return next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`
 }
 
-/** 只接受站内路径（/ 开头、不是 // 或 /\ 开头），其余一律回首页，防止登录后被带到别的网站 */
+/**
+ * 只接受站内路径（/ 开头、不是 // 开头），其余一律回首页，防止登录后被带到别的网站。
+ * 含控制字符、空白或反斜杠的也一律回首页（浏览器解析 URL 时会吞掉制表符、换行，把 \ 当 /）。
+ */
 export function safeNext(raw: string | null | undefined): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return '/'
+  // eslint-disable-next-line no-control-regex
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || /[\x00-\x20\x7f\\]/.test(raw)) return '/'
   if (raw.startsWith('/login') || raw.startsWith('/set-password')) return '/'
   return raw
 }

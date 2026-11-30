@@ -100,4 +100,4 @@ def test_change_password_revokes_unused_links(user_a):
         user_a.client.post("/api/me/password", json={"old_password": PASSWORD, "new_password": NEW_PW}).status_code
         == 204
     )
-    assert new_client().get(f"/api/password-links/{token}").status_code == 404
+    assert new_client().post("/api/password-links/check", json={"token": token}).status_code == 404

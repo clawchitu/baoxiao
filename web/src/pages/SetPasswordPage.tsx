@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useLinkInfo, useSetPassword } from '@/api/account'
 import { errorMessage, isApiError } from '@/api/client'
 import { Footer } from '@/components/Footer'
@@ -10,10 +10,15 @@ import { Button } from '@/components/ui/button'
 import { Card, CardHint } from '@/components/ui/card'
 import { FieldError, Input, Label } from '@/components/ui/input'
 import { formatPhone } from '@/lib/format'
+import { tokenFromHash } from '@/lib/linkToken'
 import { PASSWORD_MIN, setPasswordSchema, type SetPasswordForm } from '@/lib/validation'
 
 export function SetPasswordPage() {
-  const { token = '' } = useParams()
+  const [token] = useState(() => tokenFromHash(window.location.hash))
+  useEffect(() => {
+    // 读到以后把 # 后面的令牌从地址栏和浏览历史里拿掉
+    if (window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname)
+  }, [])
   const info = useLinkInfo(token)
   return (
     <div className="flex min-h-dvh flex-col bg-card">

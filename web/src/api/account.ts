@@ -65,10 +65,12 @@ export function useLogout() {
   })
 }
 
+/** 令牌只放请求体（链接里它在 # 后面，服务器和访问日志都看不到） */
 export function useLinkInfo(token: string) {
   return useQuery({
     queryKey: ['password-link', token],
-    queryFn: ({ signal }) => api<LinkInfo>(`/password-links/${encodeURIComponent(token)}`, { signal, authRedirect: false }),
+    queryFn: ({ signal }) =>
+      api<LinkInfo>('/password-links/check', { method: 'POST', body: { token }, signal, authRedirect: false }),
     retry: false,
     staleTime: Infinity,
     meta: { inline: true },
@@ -79,7 +81,7 @@ export function useSetPassword(token: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: { password: string; name?: string; dept?: string }) =>
-      api<Me>(`/password-links/${encodeURIComponent(token)}`, { method: 'POST', body, authRedirect: false }),
+      api<Me>('/password-links/use', { method: 'POST', body: { token, ...body }, authRedirect: false }),
     onSuccess: (me) => {
       qc.clear()
       qc.setQueryData(meKey, me)

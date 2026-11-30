@@ -36,6 +36,10 @@ def db_url() -> str:
     os.environ["DATABASE_URL"] = url
     db.reset_engine()
     with db.engine().begin() as conn:
+        # 下面要清空整个 public schema：库名里没有 test 字样就拒绝，TEST_DATABASE_URL 配错也清不到正式库
+        name = conn.execute(sa.text("select current_database()")).scalar_one()
+        if "test" not in name:
+            pytest.exit(f"TEST_DATABASE_URL 指向的库 {name!r} 名字里没有 test，拒绝清空", returncode=2)
         conn.execute(sa.text("DROP SCHEMA public CASCADE"))
         conn.execute(sa.text("CREATE SCHEMA public"))
     from alembic import command

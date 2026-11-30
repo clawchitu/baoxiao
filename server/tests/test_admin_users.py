@@ -17,8 +17,8 @@ ID_ACTIONS = ("disable", "enable", "reset-link")
 
 
 def _token(url: str) -> str:
-    assert url.startswith("https://baoxiao.yuanhuishop.cn/set-password/")
-    return url.rsplit("/", 1)[1]
+    assert url.startswith("https://baoxiao.yuanhuishop.cn/set-password#")
+    return url.split("#", 1)[1]
 
 
 def test_normal_user_gets_403_everywhere(user_a, user_b):
@@ -76,9 +76,12 @@ def test_create_user_returns_link_that_works(admin):
     assert body["link"]["purpose"] == "setup" and body["link"]["expires_in_days"] == 7
     token = _token(body["link"]["url"])
     c = new_client()
-    assert c.get(f"/api/password-links/{token}").json()["name"] == "新成员"
+    assert c.post("/api/password-links/check", json={"token": token}).json()["name"] == "新成员"
     assert (
-        c.post(f"/api/password-links/{token}", json={"password": "member-pass-1", "dept": "测试部"}).status_code == 200
+        c.post(
+            "/api/password-links/use", json={"token": token, "password": "member-pass-1", "dept": "测试部"}
+        ).status_code
+        == 200
     )
     assert c.get("/api/me").json()["dept"] == "测试部"
     with db.tx() as conn:
@@ -114,7 +117,7 @@ def test_disable_revokes_pending_links(admin):
     admin.client.post(f"/api/admin/users/{r.json()['user']['id']}/disable")
     admin.client.post(f"/api/admin/users/{r.json()['user']['id']}/enable")
     # 启用后旧链接也不复活
-    assert new_client().get(f"/api/password-links/{token}").status_code == 404
+    assert new_client().post("/api/password-links/check", json={"token": token}).status_code == 404
 
 
 def test_enable_restores_status(admin, user_a):
@@ -134,10 +137,12 @@ def test_reset_link(admin, user_a):
     # 出新链接不影响现有会话，用了链接才踢掉
     assert user_a.client.get("/api/me").status_code == 200
     r2 = admin.client.post(f"/api/admin/users/{user_a.id}/reset-link")
-    assert new_client().get(f"/api/password-links/{token}").status_code == 404  # 旧的作废
+    assert new_client().post("/api/password-links/check", json={"token": token}).status_code == 404  # 旧的作废
     c = new_client()
     assert (
-        c.post(f"/api/password-links/{_token(r2.json()['link']['url'])}", json={"password": "reset-pass-1"}).status_code
+        c.post(
+            "/api/password-links/use", json={"token": _token(r2.json()["link"]["url"]), "password": "reset-pass-1"}
+        ).status_code
         == 200
     )
     assert user_a.client.get("/api/me").status_code == 401

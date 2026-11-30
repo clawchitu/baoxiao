@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+import uuid
 from typing import Any
+
+import sqlalchemy as sa
 
 PHONE_RE = re.compile(r"^1[0-9]{10}$")
 # 表头四项的长度上限（字符数）
@@ -42,3 +45,16 @@ def admin_user_json(u: Any) -> dict:
         "created_at": u.created_at.isoformat(),
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
     }
+
+
+def lock_user(conn: sa.Connection, *, user_id: uuid.UUID | None = None, phone: str | None = None) -> sa.Row | None:
+    """锁住一个账号行（FOR NO KEY UPDATE：不挡往 sessions、password_links 里插指向它的行）。
+
+    全仓库的加锁顺序（app/db.py 文件头）：login_failures → users → password_links → sessions。
+    """
+    from . import db
+
+    u = db.users
+    q = sa.select(u).with_for_update(key_share=True)
+    q = q.where(u.c.id == user_id) if user_id is not None else q.where(u.c.phone == phone)
+    return conn.execute(q).first()

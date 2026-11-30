@@ -11,7 +11,7 @@ from ..auth import links, lockout, passwords, sessions
 from ..auth.sessions import Me
 from ..errors import ApiError
 from ..schemas import Str
-from ..users import HEADER_LIMITS, me_json
+from ..users import HEADER_LIMITS, lock_user, me_json
 
 router = APIRouter(prefix="/api/me")
 
@@ -55,31 +55,44 @@ def change_password(body: PasswordIn, user: Me) -> None:
     if problem:
         raise ApiError(422, "invalid", problem, fields=["new_password"])
     u = db.users
-    now = clock.now()
-    outcome: ApiError | None = None
-    with db.tx() as conn:
-        counter = lockout.lock_row(conn, user.phone, now)
-        if counter.locked_until is not None:
-            outcome = lockout.locked_error(counter.locked_until)
-        else:
-            current = conn.execute(sa.select(u.c.password_hash).where(u.c.id == user.id).with_for_update()).scalar_one()
-            if not passwords.verify_password(current, body.old_password):
-                # 原密码错也计入登录失败（同一手机号、同一口径），够 5 次就锁
-                until = lockout.record_failure(conn, counter, now)
-                outcome = (
-                    lockout.locked_error(until)
-                    if until
-                    else ApiError(400, "wrong_password", "原密码不对", fields=["old_password"])
-                )
+    for _ in range(2):
+        now = clock.now()
+        # ① 事务外：看锁定、取当前哈希，在事务外算 argon2（校验原密码、算新密码的哈希）
+        with db.tx() as conn:
+            until = lockout.current_lock(conn, user.phone, now)
+            seen_hash = conn.execute(sa.select(u.c.password_hash).where(u.c.id == user.id)).scalar_one()
+        if until is not None:
+            raise lockout.locked_error(until)
+        ok = passwords.verify_password(seen_hash, body.old_password)
+        new_hash = passwords.hash_password(body.new_password) if ok else None
+        # ② 事务里按顺序加锁：login_failures → users → password_links → sessions
+        outcome: ApiError | None = None
+        stale = False
+        with db.tx() as conn:
+            counter = lockout.lock_row(conn, user.phone, now)
+            if counter.locked_until is not None:
+                outcome = lockout.locked_error(counter.locked_until)
             else:
-                lockout.clear(conn, user.phone)
-                conn.execute(
-                    sa.update(u)
-                    .where(u.c.id == user.id)
-                    .values(password_hash=passwords.hash_password(body.new_password))
-                )
-                # 其他会话全部失效，当前这个保留；没用过的设置密码链接也作废（不然拿着旧重置链接还能改回去）
-                sessions.delete_user_sessions(conn, user.id, keep=user.session_id)
-                links.revoke_unused(conn, user.id, now)
-    if outcome is not None:
-        raise outcome
+                row = lock_user(conn, user_id=user.id)
+                if row.password_hash != seen_hash:
+                    stale = True  # 别处刚改过口令：按新的哈希重来一次
+                elif not ok:
+                    # 原密码错也计入登录失败（同一手机号、同一口径），够 5 次就锁
+                    until = lockout.record_failure(conn, counter, now)
+                    outcome = (
+                        lockout.locked_error(until)
+                        if until
+                        else ApiError(400, "wrong_password", "原密码不对", fields=["old_password"])
+                    )
+                else:
+                    lockout.clear(conn, user.phone)
+                    conn.execute(sa.update(u).where(u.c.id == user.id).values(password_hash=new_hash))
+                    # 没用过的设置密码链接作废（不然拿着旧重置链接还能改回去）；其他会话全部失效，当前这个保留
+                    links.revoke_unused(conn, user.id, now)
+                    sessions.delete_user_sessions(conn, user.id, keep=user.session_id)
+        if stale:
+            continue
+        if outcome is not None:
+            raise outcome
+        return
+    raise ApiError(409, "conflict", "密码刚被改过，请重新登录后再试")

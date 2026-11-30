@@ -5,6 +5,10 @@
 
 隔离：所有业务表都带 user_id；子表指向父表用 (user_id, 父表 id) 组合外键，
 数据库层面就保证挂不到别人的行程、记账、车补、存档上。
+
+加锁顺序（全仓库统一，避免两个请求各拿一把、互等对方而死锁）：
+    login_failures（按手机号）→ users（多行时按 id 升序；FOR NO KEY UPDATE）→ password_links → sessions
+argon2 哈希一律在事务外先算好再进事务（app/auth/passwords.py），不在持锁、占连接时算。
 """
 
 from __future__ import annotations

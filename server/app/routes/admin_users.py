@@ -17,7 +17,7 @@ from ..auth import links, sessions
 from ..auth.sessions import Admin
 from ..errors import ApiError, not_found
 from ..schemas import Str
-from ..users import HEADER_LIMITS, admin_user_json, normalize_phone
+from ..users import HEADER_LIMITS, admin_user_json, lock_user, normalize_phone
 
 router = APIRouter(prefix="/api/admin/users")
 u = db.users
@@ -70,7 +70,7 @@ def create_user(body: CreateIn, admin: Admin) -> dict:
 
 
 def _lock_target(conn: sa.Connection, user_id: uuid.UUID) -> sa.Row:
-    row = conn.execute(sa.select(u).where(u.c.id == user_id).with_for_update()).first()
+    row = lock_user(conn, user_id=user_id)
     if row is None:
         raise not_found()
     return row
@@ -84,7 +84,8 @@ def disable_user(user_id: str, admin: Admin) -> dict:
     now = clock.now()
     with db.tx() as conn:
         # 先锁住全部管理员的行再数：两个管理员同时互相停用时串行，不会把管理员停光
-        conn.execute(sa.select(u.c.id).where(u.c.is_admin).order_by(u.c.id).with_for_update()).all()
+        # （加锁顺序：users 多行按 id 升序；FOR NO KEY UPDATE 不挡别的事务往 sessions、password_links 插行）
+        conn.execute(sa.select(u.c.id).where(u.c.is_admin).order_by(u.c.id).with_for_update(key_share=True)).all()
         target = _lock_target(conn, target_id)
         if target.is_admin and target.status == "active":
             others = conn.execute(
@@ -93,9 +94,9 @@ def disable_user(user_id: str, admin: Admin) -> dict:
             if others == 0:
                 raise ApiError(400, "last_admin", "不能停用最后一个管理员")
         row = conn.execute(sa.update(u).where(u.c.id == target.id).values(status="disabled").returning(u)).one()
-        # 停用立刻生效：删掉全部会话，作废没用过的设置密码链接
-        sessions.delete_user_sessions(conn, target.id)
+        # 停用立刻生效：作废没用过的设置密码链接，删掉全部会话（顺序：password_links → sessions）
         links.revoke_unused(conn, target.id, now)
+        sessions.delete_user_sessions(conn, target.id)
     return {"user": admin_user_json(row)}
 
 

@@ -26,9 +26,9 @@ def test_nul_in_any_text_field_is_422_not_500(user_a, admin):
     uid = make_user("13800000006", "没设密码", password=None)
     with db.tx() as conn:
         token = links.issue(conn, uid, "setup", None)
-    r = new_client().post(f"/api/password-links/{token}", json={"password": "brand-new-pass-1", "dept": NUL})
+    r = new_client().post("/api/password-links/use", json={"token": token, "password": "brand-new-pass-1", "dept": NUL})
     assert r.status_code == 422
-    assert new_client().get(f"/api/password-links/{token}").status_code == 200  # 没消耗链接
+    assert new_client().post("/api/password-links/check", json={"token": token}).status_code == 200  # 没消耗链接
 
 
 def test_cold_start_concurrent_requests_build_one_pool(db_url, monkeypatch):
@@ -75,7 +75,9 @@ def test_disable_and_link_use_race(client):
         holder.execute(sa.update(db.users).where(db.users.c.id == uid).values(status="disabled"))
 
         def use_link():
-            result["r"] = new_client().post(f"/api/password-links/{token}", json={"password": "brand-new-pass-1"})
+            result["r"] = new_client().post(
+                "/api/password-links/use", json={"token": token, "password": "brand-new-pass-1"}
+            )
 
         t = threading.Thread(target=use_link)
         t.start()

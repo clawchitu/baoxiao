@@ -1,7 +1,8 @@
 """访问日志里不出现令牌（REVIEW.md 12.1 ③：令牌不进日志）。
 
-uvicorn 的访问日志会记完整路径，而设置密码链接（/set-password/<令牌>、/api/password-links/<令牌>）
-的令牌就在路径里。这里给 uvicorn.access 加一个过滤器，把这类路径里的令牌换成 ***。
+设置密码链接的令牌放在 URL 片段（/set-password#<令牌>）和请求体里，本来就不进访问日志。
+这里是兜底：uvicorn 的访问日志记完整路径，万一有人把令牌拼进路径（/set-password/<令牌>），也换成 ***。
+以后路径里带令牌的接口（PR11 的免登录下载链接）加到 TOKEN_PATHS。
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import logging
 import re
 
 # 路径里带令牌的前缀；PR11 的免登录下载链接加在这里
-TOKEN_PATHS = re.compile(r"(/set-password/|/api/password-links/)[^/?#\s]+")
+TOKEN_PATHS = re.compile(r"(/set-password/)[^/?#\s]+")
 
 
 def redact(path: str) -> str:

@@ -13,8 +13,8 @@ def test_usage():
 
 def _link(out: str) -> str:
     line = out.strip().splitlines()[-1]
-    assert line.startswith("https://baoxiao.yuanhuishop.cn/set-password/")
-    return line.rsplit("/", 1)[1]
+    assert line.startswith("https://baoxiao.yuanhuishop.cn/set-password#")
+    return line.split("#", 1)[1]
 
 
 def test_create_admin_prints_link(clean_db, fake_clock, capsys):
@@ -30,8 +30,8 @@ def test_create_admin_prints_link(clean_db, fake_clock, capsys):
         None,
     )
     c = new_client()
-    assert c.get(f"/api/password-links/{token}").json()["purpose"] == "setup"
-    assert c.post(f"/api/password-links/{token}", json={"password": "admin-pass-1"}).status_code == 200
+    assert c.post("/api/password-links/check", json={"token": token}).json()["purpose"] == "setup"
+    assert c.post("/api/password-links/use", json={"token": token, "password": "admin-pass-1"}).status_code == 200
     assert c.get("/api/me").json()["is_admin"] is True
     assert c.get("/api/admin/users").status_code == 200
 
@@ -57,11 +57,13 @@ def test_reset_link(clean_db, fake_clock, capsys):
     assert cli.main(["reset-link", "--phone", "13800000009"]) == 0
     second = _link(capsys.readouterr().out)
     c = new_client()
-    assert c.get(f"/api/password-links/{first}").status_code == 404
-    assert c.get(f"/api/password-links/{second}").json()["purpose"] == "setup"  # 还没设过密码
-    c.post(f"/api/password-links/{second}", json={"password": "admin-pass-1"})
+    assert c.post("/api/password-links/check", json={"token": first}).status_code == 404
+    assert c.post("/api/password-links/check", json={"token": second}).json()["purpose"] == "setup"  # 还没设过密码
+    c.post("/api/password-links/use", json={"token": second, "password": "admin-pass-1"})
     cli.main(["reset-link", "--phone", "13800000009"])
-    assert c.get(f"/api/password-links/{_link(capsys.readouterr().out)}").json()["purpose"] == "reset"
+    assert (
+        c.post("/api/password-links/check", json={"token": _link(capsys.readouterr().out)}).json()["purpose"] == "reset"
+    )
 
 
 def test_reset_link_refuses_disabled(clean_db, fake_clock, capsys):
