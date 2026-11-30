@@ -29,4 +29,5 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"
+# 只信 Caddy 给的 X-Forwarded-For：Caddy 在 yuanhui_edge 上的固定地址是 172.30.0.2（ECS 上 docker network inspect yuanhui_edge 核对过）
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-server-header", "--proxy-headers", "--forwarded-allow-ips", "172.30.0.2"]

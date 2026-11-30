@@ -29,7 +29,9 @@ def test_v13_reference_matches_originals():
 
 def test_car_sample_checksum():
     base = ROOT / "reference" / "car"
-    for name, digest in read_sums(base / "SHA256SUMS").items():
+    sums = read_sums(base / "SHA256SUMS")
+    assert len(sums) == 1
+    for name, digest in sums.items():
         assert sha256(base / name) == digest, name
 
 

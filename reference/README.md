@@ -8,6 +8,7 @@
 - `server/科希家报销单模板.xlsx`、`mobile/科希家报销单模板.xlsx`：主报销单模板（两份字节相同）。生产用的模板在仓库根目录 `templates/`，也是同一份。
 - `mobile/index.html`：手机版（纯前端，IndexedDB）。zip 里附件的文件名取手机版的写法（plan.md D3）。
 - `整体思路说明.md`、`server/部署说明.md`：原版的说明文档。
+- 两份模板和 `mobile/index.html` 原样入库（强哥 11/30：两份模板可以原样放进仓库），所以模板 `docProps/core.xml` 的最后修改人、手机版设置页的姓名占位符保留原样；导出时 `docProps` 逐字节照抄。
 - `SHA256SUMS`：和原始文件逐字节一致（`cd reference/v13 && shasum -a 256 -c SHA256SUMS`），`server/tests/test_reference.py` 在 CI 里核对。
 
 ## car/：车补单虚构样例

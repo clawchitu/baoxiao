@@ -48,3 +48,6 @@ jobs:
         run: uv run ruff format --check .
       - name: 测试（pytest，连真实 Postgres 16）
         run: uv run pytest -q
+      - name: 合并脚本的离线测试（假 gh）
+        working-directory: .
+        run: bash scripts/test/merge-pr.test.sh

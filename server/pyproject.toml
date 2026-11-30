@@ -5,6 +5,7 @@ description = "出差报销小助手 云端版 服务端"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115",
+    "psycopg[binary]>=3.2",
     "uvicorn>=0.32",
 ]
 

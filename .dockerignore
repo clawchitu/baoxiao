@@ -9,3 +9,5 @@ docs
 .git
 .github
 server/tests
+**/.env
+**/.env.*

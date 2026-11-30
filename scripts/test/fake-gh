@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# merge-pr.test.sh 用的假 gh：按 API 路径返回 $FIXTURE 下的 JSON，--jq 交给 jq；gh pr merge 只记一行到 $FIXTURE/merged。
+set -euo pipefail
+if [ "${1:-}" = pr ] && [ "${2:-}" = merge ]; then echo "$*" >> "$FIXTURE/merged"; exit 0; fi
+[ "${1:-}" = api ] || { echo "fake-gh: 不支持 $*" >&2; exit 1; }
+shift
+path=""; jqf=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --paginate) ;;
+    --jq) jqf="$2"; shift ;;
+    *) [ -z "$path" ] && path="$1" ;;
+  esac
+  shift
+done
+case "$path" in
+  */check-runs*) f=runs ;;
+  */check-suites*) f=suites ;;
+  */issues/*/comments*) f=comments ;;
+  */pulls/*) f=pull ;;
+  *) echo "fake-gh: 不认识的路径 $path" >&2; exit 1 ;;
+esac
+body=$(cat "$FIXTURE/$f.json")
+if [ -n "$jqf" ]; then jq -r "$jqf" <<<"$body"; else echo "$body"; fi

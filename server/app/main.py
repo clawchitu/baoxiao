@@ -34,8 +34,15 @@ if (WEB_DIST / "assets").is_dir():
 def spa(path: str):
     index = WEB_DIST / "index.html"
     # 构建产物根目录下的静态文件（图标等）直接给；其余回落到 index.html
-    candidate = (WEB_DIST / path).resolve()
-    if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+    if path == "api" or path.startswith("api/"):
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    try:
+        candidate = (WEB_DIST / path).resolve()
+        is_static = bool(path) and candidate.is_file() and WEB_DIST.resolve() in candidate.parents
+    except (ValueError, OSError):
+        # 路径里有 NUL 或单段超长（扫描器才会发）：当作前端路由处理，不 500
+        is_static = False
+    if is_static:
         return FileResponse(candidate)
     if index.is_file():
         return FileResponse(index, headers={"Cache-Control": "no-cache"})

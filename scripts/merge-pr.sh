@@ -49,7 +49,7 @@ echo "  head = $sha"
 # mergeable 由 GitHub 异步计算，可能先是 null，等一会儿
 mergeable=null
 for _ in 1 2 3 4 5; do
-  mergeable=$(gh api "repos/$REPO/pulls/$pr" --jq '.mergeable')
+  mergeable=$(gh api "repos/$REPO/pulls/$pr" --jq '.mergeable // "null"')
   [ "$mergeable" != "null" ] && break
   sleep 2
 done
@@ -103,7 +103,13 @@ check_review() {
     stale=$(jq -r --arg who "$who" '[.[] | select((.body | sub("^\\s+"; "")) | startswith($who + " 审核："))] | length' <<<"$comments")
     if [ "$stale" -gt 0 ]; then bad "$who 的审核评论都早于当前 head，需要重审"; else bad "没有「$who 审核：通过」评论"; fi
   elif [[ "$last" == "$who 审核：通过"* ]]; then
-    ok "$who 审核：通过"
+    # 第一行要写明审的是当前 head（「（第 N 轮，<head 短号>）」）：评审还在审旧 head 时作者推了新提交，
+    # 之后才发出的通过评论不能算到新 head 上（PR #1 Opus 建议 1）
+    if [[ "$(head -n1 <<<"$last")" == *"${sha:0:7}"* ]]; then
+      ok "$who 审核：通过"
+    else
+      bad "$who 的通过评论第一行没写当前 head 短号 ${sha:0:7}（审的是旧提交？）"
+    fi
   else
     bad "$who 最后一条审核评论不是通过：$(head -n1 <<<"$last" | head -c 80)"
   fi
