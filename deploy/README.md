@@ -20,7 +20,8 @@
 
 - 镜像：`image` 工作流在 main 的每次 push 上传 artifact `baoxiao-image-<提交号>`（保留 7 天）；分支上要先验证可以手动触发：`gh workflow run image.yml --ref <分支>`。
 - `deploy/deploy.sh <40 位提交号>`（dry-run）→ 加 `--execute`。脚本：下载 artifact 并校验 sha256 → 开 `baoxiao-backup` 的传输加速 → 本机经加速域名上传到 `tmp/` → 生成 10 分钟有效的内网签名链接 → ECS curl 下载、校验 sha256 → 传 `compose.yml`、`remote-deploy.sh` → ECS 上 `remote-deploy.sh`（docker load → 备份配置到 `prev/` → 换 `APP_IMAGE` → `python -m app.cli migrate` → `up -d` → 探 `/healthz`，任何一步失败自动回到上一个版本）→ 删 OSS 对象、关传输加速（失败也会关）→ `deploy/smoke.sh`。
-- 退出码（remote-deploy.sh）：0 成功；1 失败已回滚；2 参数或 `.env` 不对，什么都没动；3 回滚也失败，需人工。
+- 退出码（remote-deploy.sh）：0 成功；1 失败已回滚；2 参数或 `.env` 不对，什么都没动；3 回滚也失败，需人工。deploy.sh 另有 4：ECS 上发布成功但公网冒烟没过（不自动回滚，按提示手工回滚）。
+- 阿里云密钥只写进本机临时目录里的 ossutil 配置文件（600），不上命令行；签名链接经 stdin 交给 ECS 上的 curl（`-K -`）。
 - 跨境直传（scp）只有几十 KB/s，不要用；只有几 KB 的 compose.yml 和脚本走 ssh。
 
 ## 回滚

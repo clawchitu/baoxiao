@@ -25,11 +25,16 @@ if [ "$EXEC" = 0 ]; then
   exit 0
 fi
 
-ak_id=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-id -w)
-ak_secret=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-secret -w)
-oss() { aliyun ossutil "$@" -i "$ak_id" -k "$ak_secret" --region cn-shanghai; }
-
+# 密钥不上命令行（PR2 Codex 必须修 1）：写进临时目录（mktemp -d，700）里的 ossutil 配置文件（600），
+# 直接调 ossutil 本体（不经 aliyun 包装：包装会带上默认 profile 的地域和账号），HOME 指向临时目录，读不到别的配置。
+OSSUTIL="${OSSUTIL:-$(command -v ossutil || echo "$HOME/.aliyun/ossutil")}"
+[ -x "$OSSUTIL" ] || { echo "找不到 ossutil（aliyun ossutil 装一次就有 ~/.aliyun/ossutil）" >&2; exit 2; }
 WORK=$(mktemp -d)
+( umask 077
+  printf '[default]\naccessKeyID = %s\naccessKeySecret = %s\nregion = cn-shanghai\n' \
+    "$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-id -w)" \
+    "$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-secret -w)" > "$WORK/ossutil.conf" )
+oss() { env -i HOME="$WORK" PATH=/usr/bin:/bin "$OSSUTIL" -c "$WORK/ossutil.conf" "$@"; }
 accel_on=0
 cleanup() {
   if [ "$accel_on" = 1 ]; then
@@ -57,8 +62,13 @@ url=$(oss presign "oss://$BUCKET/tmp/$NAME" --expires-duration 10m -e oss-cn-sha
 
 ssh "$ECS" 'mkdir -p /opt/baoxiao/incoming && chmod 700 /opt/baoxiao'
 # 签名链接走 stdin 传过去，不出现在 ECS 的进程列表和 shell 历史里
-printf '%s' "$url" | ssh "$ECS" "url=\$(cat); curl -fsS --retry 3 -o /opt/baoxiao/incoming/$NAME \"\$url\""
+# 签名链接经 stdin 交给 curl 的配置（-K -），不上 ECS 的命令行和 shell 历史（PR2 Codex 必须修 1 同类位置）
+printf 'url = "%s"\n' "$url" | ssh "$ECS" "curl -fsS --retry 3 -K - -o /opt/baoxiao/incoming/$NAME"
 (cd "$WORK" && cat "$NAME.sha256") | ssh "$ECS" "cd /opt/baoxiao/incoming && sha256sum -c -"
 for f in compose.yml remote-deploy.sh; do ssh "$ECS" "cat > /opt/baoxiao/incoming/$f" < "$HERE/$f"; done
 ssh "$ECS" "bash /opt/baoxiao/incoming/remote-deploy.sh $SHA --load /opt/baoxiao/incoming/$NAME"
-"$HERE/smoke.sh"
+# 冒烟失败不自动回滚（新版本已经在跑、ECS 内部探活已过，多半是 Caddy、证书或网络的问题）：打印回滚办法，退出码 4
+if ! "$HERE/smoke.sh"; then
+  echo "发布成功但冒烟没过。先看 deploy/README.md「冒烟」；要回滚：deploy/deploy.sh <上一个提交号> --execute（ECS 上 docker images local/baoxiao/app 看有哪些）" >&2
+  exit 4
+fi
