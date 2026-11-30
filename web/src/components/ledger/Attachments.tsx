@@ -27,6 +27,7 @@ export function AttachmentPanel({
   entryId,
   onAdded,
   inlineRetry = true,
+  disabled = false,
 }: {
   queue: UploadQueue
   /** 已经传上去的（编辑一笔时） */
@@ -36,6 +37,8 @@ export function AttachmentPanel({
   onAdded?: () => void
   /** 页面自己放了「重试上传」按钮（要先存改动）时为 false，这里只报数不放重试 */
   inlineRetry?: boolean
+  /** 正在保存或上传：不能再选文件、不能点重试（选了会和保存那一轮并发上传，PR #7 必须修 1） */
+  disabled?: boolean
 }) {
   const inputs = {
     camInvoice: useRef<HTMLInputElement>(null),
@@ -51,7 +54,7 @@ export function AttachmentPanel({
   const del = useDeleteAttachment()
 
   const addFiles = (files: FileList | null, kind: AttachmentKind) => {
-    if (!files || !files.length) return
+    if (disabled || !files || !files.length) return
     queue.add(files, kind)
     onAdded?.()
   }
@@ -71,18 +74,18 @@ export function AttachmentPanel({
 
   return (
     <div>
-      <HiddenPicker ref={inputs.camInvoice} accept="image/*" capture="environment" testid="pick-cam-invoice" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker ref={inputs.camOther} accept="image/*" capture="environment" testid="pick-cam-other" onFiles={(f) => addFiles(f, 'other')} />
-      <HiddenPicker ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker ref={inputs.pdf} accept="application/pdf,.pdf" multiple testid="pick-pdf" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker ref={inputs.desk} accept="image/*,application/pdf,.pdf" multiple testid="pick-desk" onFiles={(f) => addFiles(f, dropKind)} />
+      <HiddenPicker disabled={disabled} ref={inputs.camInvoice} accept="image/*" capture="environment" testid="pick-cam-invoice" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker disabled={disabled} ref={inputs.camOther} accept="image/*" capture="environment" testid="pick-cam-other" onFiles={(f) => addFiles(f, 'other')} />
+      <HiddenPicker disabled={disabled} ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker disabled={disabled} ref={inputs.pdf} accept="application/pdf,.pdf" multiple testid="pick-pdf" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker disabled={disabled} ref={inputs.desk} accept="image/*,application/pdf,.pdf" multiple testid="pick-desk" onFiles={(f) => addFiles(f, dropKind)} />
 
       {/* 手机 */}
       <div className="grid grid-cols-2 gap-2.5 lg:hidden">
-        <PickButton icon="cam" title="拍发票" sub="算单据张数" soft onClick={() => inputs.camInvoice.current?.click()} />
-        <PickButton icon="clip" title="拍其他凭证" sub="付款截图等，不计数" onClick={() => inputs.camOther.current?.click()} />
-        <PickButton icon="image" title="从相册选" sub="可多选，默认算发票" onClick={() => inputs.album.current?.click()} />
-        <PickButton icon="file" title="选文件（PDF）" sub="电子发票" onClick={() => inputs.pdf.current?.click()} />
+        <PickButton disabled={disabled} icon="cam" title="拍发票" sub="算单据张数" soft onClick={() => inputs.camInvoice.current?.click()} />
+        <PickButton disabled={disabled} icon="clip" title="拍其他凭证" sub="付款截图等，不计数" onClick={() => inputs.camOther.current?.click()} />
+        <PickButton disabled={disabled} icon="image" title="从相册选" sub="可多选，默认算发票" onClick={() => inputs.album.current?.click()} />
+        <PickButton disabled={disabled} icon="file" title="选文件（PDF）" sub="电子发票" onClick={() => inputs.pdf.current?.click()} />
       </div>
 
       {/* 电脑：只在这一笔的编辑框里拖拽 */}
@@ -100,6 +103,7 @@ export function AttachmentPanel({
         <button
           type="button"
           data-testid="drop-zone"
+          disabled={disabled}
           onClick={() => inputs.desk.current?.click()}
           onDragOver={(ev) => {
             ev.preventDefault()
@@ -151,7 +155,7 @@ export function AttachmentPanel({
       {failed.length > 0 && (
         <div role="alert" className="mt-3 rounded-xl bg-[#fef3c7] px-3 py-2.5 text-[14px] leading-relaxed text-[#78350f]" data-testid="upload-failed">
           {failed.length} 张没传上
-          {retryable.length > 0 && entryId && inlineRetry && (
+          {retryable.length > 0 && entryId && inlineRetry && !disabled && (
             <>
               ，
               <button
@@ -204,12 +208,15 @@ export function NavPanel({
   attachments,
   carTripId,
   inlineRetry = true,
+  disabled = false,
 }: {
   queue: UploadQueue
   attachments: Attachment[]
   carTripId?: string
   /** 页面自己放了「重试上传」按钮（要先存改动）时为 false，这里只报数不放重试 */
   inlineRetry?: boolean
+  /** 正在保存或上传：不能再加截图、不能点重试 */
+  disabled?: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [toDelete, setToDelete] = useState<Attachment | null>(null)
@@ -221,9 +228,9 @@ export function NavPanel({
   const retryable = failed.filter((x) => !x.fatal)
   return (
     <div>
-      <HiddenPicker ref={input} accept="image/*" multiple testid="pick-nav" onFiles={(f) => f && f.length && queue.add(f, 'invoice')} />
+      <HiddenPicker ref={input} disabled={disabled} accept="image/*" multiple testid="pick-nav" onFiles={(f) => !disabled && f && f.length && queue.add(f, 'invoice')} />
       <div className="flex flex-wrap items-start gap-2.5" data-testid="nav-thumbs">
-        <Button variant="ghost" className="h-[78px] w-[150px] flex-col gap-0.5 text-[15px]" onClick={() => input.current?.click()}>
+        <Button variant="ghost" className="h-[78px] w-[150px] flex-col gap-0.5 text-[15px]" disabled={disabled} onClick={() => input.current?.click()} data-testid="add-nav">
           <Icon name="cam" />
           加截图
         </Button>
@@ -245,7 +252,7 @@ export function NavPanel({
       {failed.length > 0 && (
         <div role="alert" className="mt-3 rounded-xl bg-[#fef3c7] px-3 py-2.5 text-[14px] leading-relaxed text-[#78350f]">
           {failed.length} 张没传上
-          {retryable.length > 0 && carTripId && inlineRetry && (
+          {retryable.length > 0 && carTripId && inlineRetry && !disabled && (
             <>
               ，
               <button
@@ -288,9 +295,9 @@ export function NavPanel({
   )
 }
 
-function PickButton({ icon, title, sub, soft, onClick }: { icon: IconName; title: string; sub: string; soft?: boolean; onClick: () => void }) {
+function PickButton({ icon, title, sub, soft, disabled, onClick }: { icon: IconName; title: string; sub: string; soft?: boolean; disabled?: boolean; onClick: () => void }) {
   return (
-    <Button variant={soft ? 'soft' : 'ghost'} className="h-16 flex-col gap-0.5 px-2 text-[15px]" onClick={onClick}>
+    <Button variant={soft ? 'soft' : 'ghost'} className="h-16 flex-col gap-0.5 px-2 text-[15px]" disabled={disabled} onClick={onClick}>
       <span className="flex items-center gap-1.5">
         <Icon name={icon} size={20} />
         {title}

@@ -43,13 +43,34 @@ export async function ensureKind(
   if (att.kind !== wanted) await patchKind(att.id, wanted)
 }
 
+/**
+ * 同一时间只跑一轮上传。另一轮正在跑时，后来的调用先等它跑完，再把这期间新排进来的也传掉，
+ * 最后返回真实的失败张数（不能在别人还在传的时候就回「0 张失败」，调用方会据此提示「已保存」并离开）。
+ */
+export function serialRunner<A>(drain: (arg: A) => Promise<void>, hasWaiting: () => boolean, failedCount: () => number) {
+  let inflight: Promise<void> | null = null
+  return async function run(arg: A): Promise<number> {
+    for (;;) {
+      while (inflight) await inflight.catch(() => undefined)
+      if (!hasWaiting()) return failedCount()
+      // 检查和占位之间没有 await：同时醒来的另一个调用会看到这一轮，接着等
+      const p = drain(arg)
+      inflight = p
+      try {
+        await p
+      } finally {
+        if (inflight === p) inflight = null
+      }
+    }
+  }
+}
+
 /** 待传的文件和上传动作。run(ownerId) 逐个传，返回还没传上的张数。owner：传到记账（默认）还是车补（导航截图，没有类型可切）。
  *  列表以 ref 为准（异步上传过程中随时读到最新的），每次改动同步一份到 state 触发重绘。 */
 export function useUploadQueue(owner: AttachmentOwner = 'entry') {
   const qc = useQueryClient()
   const ref = useRef<PendingFile[]>([])
   const [items, setItems] = useState<PendingFile[]>([])
-  const running = useRef(false)
 
   const update = useCallback((fn: (xs: PendingFile[]) => PendingFile[]) => {
     ref.current = fn(ref.current)
@@ -123,48 +144,51 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
     [patch, remove, qc],
   )
 
-  const failedCount = () => ref.current.filter((x) => x.status === 'failed').length
-
-  const run = useCallback(
-    async (entryId: string): Promise<number> => {
-      if (running.current) return failedCount()
-      running.current = true
-      try {
-        // 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试
-        for (let next = ref.current.find((x) => x.status === 'waiting'); next; next = ref.current.find((x) => x.status === 'waiting')) {
-          const key = next.key
-          patch(key, { status: 'uploading', progress: 0, error: undefined })
-          try {
-            const prepared = next.prepared ?? (await shrinkImage(next.file))
-            patch(key, { prepared })
-            if (prepared.size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件太大了，单个不能超过 15 MB'), { fatal: true })
-            const att = await uploadAttachment(entryId, prepared, {
-              id: next.attId,
-              kind: ref.current.find((x) => x.key === key)?.kind ?? next.kind,
-              name: prepared.name || next.file.name,
-              owner,
-              onProgress: (r) => patch(key, { progress: r }),
-            })
-            // 核对服务端实际存下的类型：上次其实存上了、之后用户又切过类型时，以用户最后选的为准
-            if (owner === 'entry') await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
-            remove(key)
-            invalidateLedger(qc)
-          } catch (e) {
-            const fatal = (e as { fatal?: boolean }).fatal === true || isApiError(e, 415) || isApiError(e, 413)
-            const message = isApiError(e, 415)
-              ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF；HEIC 请先转成 JPEG）'
-              : e instanceof Error && !isApiError(e)
-                ? e.message
-                : errorMessage(e)
-            patch(key, { status: 'failed', error: message, fatal, progress: 0 })
-          }
+  /** 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试 */
+  const drain = useCallback(
+    async (ownerId: string): Promise<void> => {
+      for (let next = ref.current.find((x) => x.status === 'waiting'); next; next = ref.current.find((x) => x.status === 'waiting')) {
+        const key = next.key
+        patch(key, { status: 'uploading', progress: 0, error: undefined })
+        try {
+          const prepared = next.prepared ?? (await shrinkImage(next.file))
+          patch(key, { prepared })
+          if (prepared.size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件太大了，单个不能超过 15 MB'), { fatal: true })
+          const att = await uploadAttachment(ownerId, prepared, {
+            id: next.attId,
+            kind: ref.current.find((x) => x.key === key)?.kind ?? next.kind,
+            name: prepared.name || next.file.name,
+            owner,
+            onProgress: (r) => patch(key, { progress: r }),
+          })
+          // 核对服务端实际存下的类型：上次其实存上了、之后用户又切过类型时，以用户最后选的为准
+          if (owner === 'entry') await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
+          remove(key)
+          invalidateLedger(qc)
+        } catch (e) {
+          const fatal = (e as { fatal?: boolean }).fatal === true || isApiError(e, 415) || isApiError(e, 413)
+          const message = isApiError(e, 415)
+            ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF；HEIC 请先转成 JPEG）'
+            : e instanceof Error && !isApiError(e)
+              ? e.message
+              : errorMessage(e)
+          patch(key, { status: 'failed', error: message, fatal, progress: 0 })
         }
-        return failedCount()
-      } finally {
-        running.current = false
       }
     },
     [patch, remove, qc, owner],
+  )
+
+  /** 传完所有在等的，返回还没传上的张数。已经有一轮在跑时等它跑完再接着传（serialRunner）。drain 不会变，只建一次 */
+  const hasWaiting = useCallback(() => ref.current.some((x) => x.status === 'waiting'), [])
+  const countFailed = useCallback(() => ref.current.filter((x) => x.status === 'failed').length, [])
+  const runner = useRef<((ownerId: string) => Promise<number>) | null>(null)
+  const run = useCallback(
+    (ownerId: string) => {
+      runner.current ??= serialRunner(drain, hasWaiting, countFailed)
+      return runner.current(ownerId)
+    },
+    [drain, hasWaiting, countFailed],
   )
 
   /** 把失败的（能重试的）重新排进去 */

@@ -28,6 +28,8 @@ export interface CarTrip {
   km: string
   km_source: 'manual' | 'amap' | 'amap_edited'
   amap_oneway_km: string | null
+  /** 高德单程对应的两种填法（服务端按 L6-1 算好） */
+  amap_km: { round_trip: string; one_way: string } | null
   work_content: string
   remark: string
   rate: string

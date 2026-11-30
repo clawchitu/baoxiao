@@ -119,6 +119,9 @@ def test_km_source_from_amap_oneway(user_a):
     c = user_a.client
     js = new_car_trip(c, km="279", amap_oneway_km="139.6")
     assert (js["km_source"], js["amap_oneway_km"], js["km"]) == ("amap", "139.6", "279")
+    # 改车补页切单程 / 往返用的两种填法，按服务端的舍入规则给
+    assert js["amap_km"] == {"round_trip": "279", "one_way": "140"}
+    assert new_car_trip(c, km="279")["amap_km"] is None
     js = new_car_trip(c, km="140", amap_oneway_km="139.6", round_trip=False)
     assert js["km_source"] == "amap"
     js = new_car_trip(c, km="280", amap_oneway_km="139.6")

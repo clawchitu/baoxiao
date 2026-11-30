@@ -15,6 +15,7 @@ const car: CarTrip = {
   km: '279',
   km_source: 'manual',
   amap_oneway_km: null,
+  amap_km: null,
   work_content: '拜访客户',
   remark: '',
   rate: '1.5',

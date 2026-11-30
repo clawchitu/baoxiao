@@ -116,7 +116,8 @@ export function EditCarTripPage() {
     roundTrip: c.round_trip,
     km: c.km,
     amapOneway: c.amap_oneway_km,
-    amapKm: null,
+    // 高德算的：还原两种填法，切单程 / 往返时没改过的公里数照样跟着换（PR #7 Opus 建议 3）
+    amapKm: c.amap_km ? { round: c.amap_km.round_trip, one: c.amap_km.one_way } : null,
     work: c.work_content,
     remark: c.remark,
     toll: c.toll ? c.toll.amount : '',
@@ -398,7 +399,7 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
         </fieldset>
 
         <Label>导航截图</Label>
-        <NavPanel queue={queue} attachments={existing?.attachments ?? []} carTripId={saved ? carId : undefined} inlineRetry={!afterSave} />
+        <NavPanel queue={queue} attachments={existing?.attachments ?? []} carTripId={saved ? carId : undefined} inlineRetry={!afterSave} disabled={busy} />
         <CardHint className="mt-2">导航截图不算单据张数，结算时打包进「导航截图/」文件夹。</CardHint>
 
         <fieldset disabled={busy} className="min-w-0">
@@ -536,13 +537,15 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
 function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Partial<Draft>) => void; setDraft: Dispatch<SetStateAction<Draft>>; error?: string }) {
   const config = useAppConfig()
   const amap = useAmapDistance()
-  const [choose, setChoose] = useState<Extract<AmapResult, { status: 'choose' }> | null>(null)
+  // 候选连同发请求时的起点终点一起记：之后改了起点或终点，这些候选就作废（不能把旧地点的坐标配上新地名，PR #7 Codex 必须修 2）
+  const [choose, setChoose] = useState<{ result: Extract<AmapResult, { status: 'choose' }>; asked: { origin: string; destination: string } } | null>(null)
   const [picked, setPicked] = useState<{ origin?: AmapPlace; destination?: AmapPlace }>({})
   const [amapError, setAmapError] = useState<string | null>(null)
 
   const run = (pick: { origin?: AmapPlace; destination?: AmapPlace }) => {
     setAmapError(null)
     const asked = { origin: draft.origin.trim(), destination: draft.destination.trim() }
+    const kmAtAsk = draft.km
     amap.mutate(
       {
         ...asked,
@@ -552,15 +555,16 @@ function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Parti
       {
         onSuccess: (r) => {
           if (r.status === 'choose') {
-            setChoose(r)
+            setChoose({ result: r, asked })
             return
           }
           setChoose(null)
           setPicked({})
           const amapKm = { round: r.km_round_trip, one: r.km_one_way }
-          // 按收到结果时的表单填：算的过程中切了单程 / 往返，按现在的开关填；改了起点终点，这个结果作废
+          // 按收到结果时的表单填：算的过程中切了单程 / 往返，按现在的开关填；
+          // 起点终点改了、或者公里数已经手改过，这个结果作废（不悄悄盖掉用户填的数）
           setDraft((d) =>
-            d.origin.trim() !== asked.origin || d.destination.trim() !== asked.destination
+            d.origin.trim() !== asked.origin || d.destination.trim() !== asked.destination || d.km !== kmAtAsk
               ? d
               : { ...d, amapOneway: r.oneway_km, amapKm, km: d.roundTrip ? amapKm.round : amapKm.one },
           )
@@ -570,10 +574,13 @@ function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Parti
     )
   }
 
+  // 候选只在起点终点没改过时有效
+  const live = choose && choose.asked.origin === draft.origin.trim() && choose.asked.destination === draft.destination.trim() ? choose.result : null
   const pick = (side: 'origin' | 'destination', p: AmapPlace) => {
+    if (!live || !live[side]?.candidates.some((c) => c.location === p.location)) return
     const next = { ...picked, [side]: p }
     setPicked(next)
-    if ((!choose?.origin || next.origin) && (!choose?.destination || next.destination)) run(next)
+    if ((!live.origin || next.origin) && (!live.destination || next.destination)) run(next)
   }
 
   const canAmap = draft.origin.trim() !== '' && draft.destination.trim() !== ''
@@ -591,6 +598,7 @@ function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Parti
             className="pr-12 font-bold tabular-nums"
             value={draft.km}
             aria-invalid={!!error}
+            disabled={amap.isPending}
             onChange={(ev) => set({ km: ev.target.value })}
           />
           <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">公里</span>
@@ -612,10 +620,10 @@ function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Parti
           </Button>
         )}
       </div>
-      {choose && (
+      {live && (
         <div className="mt-2.5 rounded-xl border border-border bg-card p-3" data-testid="amap-choose">
           {(['origin', 'destination'] as const).map((side) => {
-            const c = choose[side]
+            const c = live[side]
             if (!c) return null
             return (
               <div key={side} className="mb-2 last:mb-0">

@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 
-from . import db, ledger, rules
+from . import amap, db, ledger, rules
 from .errors import ApiError
 
 RATE_KEY = "car_rate_per_km"
@@ -111,6 +111,15 @@ def car_trip_json(c, rate: Decimal, *, trip=None, toll=None, toll_counts=(0, 0),
         "km": plain(c.km),
         "km_source": c.km_source,
         "amap_oneway_km": plain(c.amap_oneway_km) if c.amap_oneway_km is not None else None,
+        # 高德单程对应的两种填法（L6-1：往返先乘 2 再四舍五入；单程四舍五入）：改车补页切单程 / 往返时用
+        "amap_km": (
+            {
+                "round_trip": plain(amap.billed_km(c.amap_oneway_km, True)),
+                "one_way": plain(amap.billed_km(c.amap_oneway_km, False)),
+            }
+            if c.amap_oneway_km is not None
+            else None
+        ),
         "work_content": c.work_content,
         "remark": c.remark,
         "rate": plain(rate),

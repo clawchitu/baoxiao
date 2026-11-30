@@ -287,7 +287,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         </fieldset>
 
         <Label>附件</Label>
-        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} />
+        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} disabled={busy} />
         {!existing && <CardHint className="mt-2">保存时先存这笔账，再逐张上传附件。</CardHint>}
 
         <div className="h-4" />

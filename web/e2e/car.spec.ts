@@ -184,6 +184,12 @@ test('高德算（接口用录好的结果代替）：有候选先点选 → 往
 
   // 手填改过：记成 amap_edited；手填的数不翻倍
   await page.getByTestId('car-card').click()
+  // 改车补页：高德算的这条，切单程 / 往返时公里数照样按服务端规则跟着换（PR #7 Opus 建议 3）
+  await expect(page.getByLabel('行驶公里数')).toHaveValue('279')
+  await page.getByRole('tab', { name: '单程' }).click()
+  await expect(page.getByLabel('行驶公里数')).toHaveValue('140')
+  await page.getByRole('tab', { name: '往返' }).click()
+  await expect(page.getByLabel('行驶公里数')).toHaveValue('279')
   await page.getByLabel('行驶公里数').fill('285')
   await page.getByTestId('save-car').click()
   await expect(page.getByTestId('car-card')).toContainText('285 公里')
@@ -255,4 +261,124 @@ test('保存车补和传导航截图进行中：表单锁住，改不了也就�
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
   const list = await (await page.request.get(`/api/car-trips?month=${shanghaiToday().slice(0, 7)}`)).json()
   expect(list.items[0]).toMatchObject({ km: '100', nav_count: 1, toll: { amount: '35.00' } })
+})
+
+
+/** 高德接口拦下来：起点「中山路」先给候选，带坐标的请求回单程 139.6；给了 gate 时成功响应等它放行 */
+async function fakeAmap(page: Page, gate?: Promise<void>) {
+  await page.route('**/api/config', (route) => route.fulfill({ json: { amap: true } }))
+  const asked: Record<string, unknown>[] = []
+  await page.route('**/api/amap/distance', async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>
+    asked.push(body)
+    if (body.origin === '中山路' && !body.origin_location)
+      return route.fulfill({
+        json: { status: 'choose', origin: { query: '中山路', candidates: [{ name: '江苏省无锡市梁溪区中山路', location: '120.30,31.57' }] }, destination: null },
+      })
+    if (gate) await gate
+    return route.fulfill({
+      json: {
+        status: 'ok',
+        origin: { name: String(body.origin), location: body.origin_location ?? '120.31,31.49' },
+        destination: { name: '上海市', location: '121.47,31.23' },
+        meters: 139550,
+        oneway_km: '139.6',
+        km_round_trip: '279',
+        km_one_way: '140',
+      },
+    })
+  })
+  return asked
+}
+
+test('高德候选出来后改了起点：旧候选作废，不会把「中山路」的坐标配上「无锡」（PR #7 Codex 必须修 2 复现一）', async ({ page }, info) => {
+  await signUp(page, info.project.name.startsWith('mobile') ? '13800000905' : '13800001005')
+  const asked = await fakeAmap(page)
+  await page.goto('/car/new')
+  await page.getByLabel('起点').fill('中山路')
+  await page.getByLabel('终点').fill('上海')
+  await page.getByTestId('amap-button').click()
+  await expect(page.getByTestId('amap-choose')).toBeVisible()
+  await page.getByLabel('起点').fill('无锡')
+  // 候选跟着作废：看不到、点不了，也没有发出「无锡 + 中山路坐标」的请求
+  await expect(page.getByTestId('amap-choose')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '江苏省无锡市梁溪区中山路' })).toHaveCount(0)
+  expect(asked.filter((b) => b.origin === '无锡' && b.origin_location)).toHaveLength(0)
+  expect(await page.getByLabel('行驶公里数').inputValue()).toBe('')
+})
+
+test('高德还在算时手填公里数：公里框锁住，结果回来按当时的起点终点填（PR #7 Codex 必须修 2 复现二）', async ({ page }, info) => {
+  await signUp(page, info.project.name.startsWith('mobile') ? '13800000906' : '13800001006')
+  let release!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  await fakeAmap(page, gate)
+  await page.goto('/car/new')
+  await page.getByLabel('起点').fill('无锡')
+  await page.getByLabel('终点').fill('上海')
+  await page.getByLabel('行驶公里数').fill('50')
+  await page.getByTestId('amap-button').click()
+  await expect(page.getByTestId('amap-button')).toHaveText(/算中/)
+  await expect(page.getByLabel('行驶公里数')).toBeDisabled()
+  release()
+  await expect(page.getByLabel('行驶公里数')).toBeEnabled()
+  await expect(page.getByLabel('行驶公里数')).toHaveValue('279')
+
+  // 算的过程中改了终点：这次结果作废，公里数不动
+  let release2!: () => void
+  const gate2 = new Promise<void>((r) => (release2 = r))
+  await page.unroute('**/api/amap/distance')
+  await fakeAmap(page, gate2)
+  await page.getByLabel('行驶公里数').fill('100')
+  await page.getByTestId('amap-button').click()
+  await expect(page.getByLabel('行驶公里数')).toBeDisabled()
+  await page.getByLabel('终点').fill('苏州')
+  release2()
+  await expect(page.getByLabel('行驶公里数')).toBeEnabled()
+  await expect(page.getByLabel('行驶公里数')).toHaveValue('100')
+})
+
+test('改车补时保存请求还没回来：不能加导航截图（PR #7 两路必须修 1 复现）', async ({ page }, info) => {
+  await signUp(page, info.project.name.startsWith('mobile') ? '13800000907' : '13800001007')
+  const created = await page.request.post('/api/car-trips', {
+    headers: { 'X-Requested-With': 'baoxiao' },
+    data: { id: crypto.randomUUID(), start_date: shanghaiToday(), origin: '无锡', destination: '苏州', km: '100', work_content: '送样品', toll_amount: '' },
+  })
+  const car = (await created.json()) as { id: string }
+  await page.goto(`/car/${car.id}`)
+  await expect(page.getByRole('heading', { name: '改车补' })).toBeVisible()
+  await page.getByLabel('行驶公里数').fill('120')
+  const put = await hold(page, `**/api/car-trips/${car.id}`, 'PUT')
+  await page.getByTestId('save-car').click()
+  await put.arrived
+  await expect(page.getByTestId('add-nav')).toBeDisabled()
+  await expect(page.getByTestId('pick-nav')).toBeDisabled()
+  put.release()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  const got = (await (await page.request.get(`/api/car-trips/${car.id}`)).json()) as { km: string; nav_count: number }
+  expect(got).toMatchObject({ km: '120', nav_count: 0 })
+})
+
+test('改记账时保存请求还没回来：不能加附件（PR #7 Opus 老问题 1，共用的上传队列一起修）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000908' : '13800001008')
+  const id = crypto.randomUUID()
+  await page.request.post('/api/entries', {
+    headers: { 'X-Requested-With': 'baoxiao' },
+    data: { id, mode: 'local', client: '探针公司', date: shanghaiToday(), amt_office: '12.30' },
+  })
+  await page.goto(`/entries/${id}`)
+  await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
+  await page.getByLabel('办公费').fill('15')
+  const put = await hold(page, `**/api/entries/${id}`, 'PUT')
+  await page.getByTestId('save-entry').click()
+  await put.arrived
+  if (isMobile) {
+    await expect(page.getByRole('button', { name: /从相册选/ })).toBeDisabled()
+    await expect(page.getByTestId('pick-album')).toBeDisabled()
+  } else {
+    await expect(page.getByTestId('drop-zone')).toBeDisabled()
+    await expect(page.getByTestId('pick-desk')).toBeDisabled()
+  }
+  put.release()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
 })
