@@ -74,8 +74,13 @@ jobs:
           # 压测期间每秒记一次 docker stats，另外读容器 cgroup 的 memory.peak（有的话以它为准）
           ( while true; do docker stats --no-stream --format '{{.MemUsage}}' bxl | awk '{print $1}'; sleep 1; done ) > /tmp/mem.log 2>/dev/null &
           SAMPLER=$!
-          python3 scripts/login-load.py http://127.0.0.1:8001 40 400
+          rc=0; python3 scripts/login-load.py http://127.0.0.1:8001 40 400 || rc=$?
           kill $SAMPLER
+          if [ "$rc" != 0 ]; then
+            docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}} Status={{.State.Status}}' bxl
+            docker logs --tail 50 bxl
+            exit 1
+          fi
           docker stats --no-stream bxl
           peak=$(docker exec bxl cat /sys/fs/cgroup/memory.peak 2>/dev/null || true)
           python3 - "$peak" /tmp/mem.log <<'PY'
