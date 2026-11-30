@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# 本机发布（plan.md PR2）：取 image 工作流打好的镜像 tar → 经 OSS 传输加速传到 ECS → 在 ECS 上跑 remote-deploy.sh → 冒烟。
+# 用法：deploy/deploy.sh <40 位提交号> [--execute]
+#   默认 dry-run，只打印要做的事。镜像必须是 main 上 image 工作流（push 触发）成功产出的 artifact。
+#   回滚：用上一个提交号再跑一次（ECS 上留着最近几个镜像，本机也可以重新下 artifact，artifact 保留 7 天）。
+# 跨境直传 ECS 只有几十 KB/s，所以走 OSS：开传输加速 → 从本机经加速域名上传到 oss://baoxiao-backup/tmp/
+#   → 生成 10 分钟有效、走内网域名的签名链接 → ECS 用 curl 内网下载 → 删对象、关传输加速（失败也关，trap）。
+# 阿里云密钥从本机钥匙串取（黄总账号 RAM 用户 chitu），只在本机命令里用，不传到 ECS、不打印。
+set -euo pipefail
+SHA="${1:-}"; EXEC=0
+[ "${2:-}" = --execute ] && EXEC=1
+[[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "用法：$0 <40 位提交号> [--execute]" >&2; exit 2; }
+REPO=clawchitu/baoxiao
+ECS="${ECS_HOST:-huang-shop}"
+BUCKET="${BX_OSS_BUCKET:-baoxiao-backup}"
+HERE=$(cd "$(dirname "$0")" && pwd)
+NAME="baoxiao-image-$SHA.tar.gz"
+
+run_id=$(gh run list -R "$REPO" --workflow image.yml --commit "$SHA" --status success --json databaseId,event \
+  -q '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId // empty')
+[ -n "$run_id" ] || { echo "提交 $SHA 上没有成功的 image 运行（main 上 push 或手动触发的才有 tar）" >&2; exit 2; }
+echo "镜像：image 运行 $run_id，$NAME"
+if [ "$EXEC" = 0 ]; then
+  echo "dry-run：会下载 artifact、经 OSS 传到 $ECS:/opt/baoxiao/incoming/、跑 remote-deploy.sh $SHA --load、冒烟。加 --execute 执行。"
+  exit 0
+fi
+
+ak_id=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-id -w)
+ak_secret=$(security find-generic-password -s tomo-credential-broker -a aliyun-huang-ak-secret -w)
+oss() { aliyun ossutil "$@" -i "$ak_id" -k "$ak_secret" --region cn-shanghai; }
+
+WORK=$(mktemp -d)
+accel_on=0
+cleanup() {
+  if [ "$accel_on" = 1 ]; then
+    oss rm -f "oss://$BUCKET/tmp/$NAME" >/dev/null 2>&1 || echo "警告：OSS 上的 tmp/$NAME 没删掉（生命周期 1 天后会删）" >&2
+    oss api put-bucket-transfer-acceleration --bucket "$BUCKET" --transfer-acceleration-configuration '{"Enabled": false}' >/dev/null \
+      || echo "警告：传输加速没关掉，手动关：ossutil api put-bucket-transfer-acceleration --bucket $BUCKET …" >&2
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+gh run download "$run_id" -R "$REPO" -n "baoxiao-image-$SHA" -D "$WORK"
+(cd "$WORK" && sha256sum -c "$NAME.sha256" 2>/dev/null || shasum -a 256 -c "$NAME.sha256")
+
+oss api put-bucket-transfer-acceleration --bucket "$BUCKET" --transfer-acceleration-configuration '{"Enabled": true}' >/dev/null
+accel_on=1
+# 刚开加速域名可能要几十秒才生效，上传失败就等一会儿重试
+for i in 1 2 3 4 5 6; do
+  if oss cp -f "$WORK/$NAME" "oss://$BUCKET/tmp/$NAME" -e oss-accelerate.aliyuncs.com >/dev/null; then break; fi
+  [ "$i" = 6 ] && { echo "上传 OSS 失败" >&2; exit 1; }
+  sleep 20
+done
+url=$(oss presign "oss://$BUCKET/tmp/$NAME" --expires-duration 10m -e oss-cn-shanghai-internal.aliyuncs.com | grep -E '^https?://' | head -1)
+[ -n "$url" ] || { echo "生成签名链接失败" >&2; exit 1; }
+
+ssh "$ECS" 'mkdir -p /opt/baoxiao/incoming && chmod 700 /opt/baoxiao'
+# 签名链接走 stdin 传过去，不出现在 ECS 的进程列表和 shell 历史里
+printf '%s' "$url" | ssh "$ECS" "url=\$(cat); curl -fsS --retry 3 -o /opt/baoxiao/incoming/$NAME \"\$url\""
+(cd "$WORK" && cat "$NAME.sha256") | ssh "$ECS" "cd /opt/baoxiao/incoming && sha256sum -c -"
+for f in compose.yml remote-deploy.sh; do ssh "$ECS" "cat > /opt/baoxiao/incoming/$f" < "$HERE/$f"; done
+ssh "$ECS" "bash /opt/baoxiao/incoming/remote-deploy.sh $SHA --load /opt/baoxiao/incoming/$NAME"
+"$HERE/smoke.sh"

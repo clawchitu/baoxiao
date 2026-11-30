@@ -49,7 +49,7 @@ echo "  head = $sha"
 # mergeable 由 GitHub 异步计算，可能先是 null，等一会儿
 mergeable=null
 for _ in 1 2 3 4 5; do
-  mergeable=$(gh api "repos/$REPO/pulls/$pr" --jq '.mergeable // "null"')
+  mergeable=$(gh api "repos/$REPO/pulls/$pr" --jq 'if .mergeable == null then "null" else (.mergeable | tostring) end')
   [ "$mergeable" != "null" ] && break
   sleep 2
 done
