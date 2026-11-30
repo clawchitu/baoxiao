@@ -1,38 +1,6 @@
-import type { Me } from '@/api/account'
 import { PageHeader } from '@/components/Shell'
 import { UnderConstruction } from '@/components/States'
 import { Card } from '@/components/ui/card'
-
-export function HomePage({ me }: { me: Me }) {
-  const greeting = me.name ? `你好，${me.name}` : '你好'
-  return (
-    <>
-      <PageHeader title={greeting} />
-      <UnderConstruction what="首页" />
-      {!me.name || !me.dept ? (
-        <Card className="mt-3 text-[15px]">先到「我的」里填好姓名和部门，生成报销单要用。</Card>
-      ) : null}
-    </>
-  )
-}
-
-export function LedgerPage() {
-  return (
-    <>
-      <PageHeader title="账本" />
-      <UnderConstruction what="账本" />
-    </>
-  )
-}
-
-export function NewEntryPage() {
-  return (
-    <>
-      <PageHeader title="记一笔" />
-      <UnderConstruction what="记一笔" />
-    </>
-  )
-}
 
 export function SettlePage() {
   return (

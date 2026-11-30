@@ -44,6 +44,52 @@ const paths = {
     </>
   ),
   chev: <path d="M9 6l6 6-6 6" />,
+  right: <path d="M9 5l7 7-7 7" />,
+  plane: <path d="M2 16l20-6-3-3-8 3-5-5-2 1 3 6-4 1-1 3z" />,
+  shop: (
+    <>
+      <path d="M4 9h16l-1-5H5z" />
+      <path d="M5 9v11h14V9" />
+      <path d="M10 20v-6h4v6" />
+    </>
+  ),
+  car: (
+    <>
+      <path d="M5 16V11l2-5h10l2 5v5" />
+      <path d="M3 16h18v3H3z" />
+      <circle cx="7.5" cy="13.5" r="1" />
+      <circle cx="16.5" cy="13.5" r="1" />
+    </>
+  ),
+  cam: (
+    <>
+      <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </>
+  ),
+  clip: <path d="M20 11.5 12 19.5a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7" />,
+  cal: (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M3 10h18M8 3v4M16 3v4" />
+    </>
+  ),
+  dl: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="9" cy="10" r="2" />
+      <path d="M21 16l-5-5-9 9" />
+    </>
+  ),
+  file: (
+    <>
+      <path d="M6 3h8l4 4v14H6z" />
+      <path d="M14 3v4h4M9 13h6M9 17h6" />
+    </>
+  ),
+  x: <path d="M6 6l12 12M18 6 6 18" />,
+  trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
   left: <path d="M15 5l-7 7 7 7" />,
   link: (
     <>

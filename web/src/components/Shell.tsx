@@ -28,7 +28,8 @@ const TABS: NavItem[] = [
 
 const SIDE: NavItem[] = [
   { to: '/', label: '首页', icon: 'home' },
-  { to: '/ledger', label: '账本', icon: 'book' },
+  { to: '/ledger', label: '账本', icon: 'plane' },
+  { to: '/entries', label: '账目明细', icon: 'book' },
   { to: '/settle', label: '月度结算', icon: 'box' },
   { to: '/me', label: '我的', icon: 'user' },
 ]
