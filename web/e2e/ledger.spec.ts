@@ -29,6 +29,9 @@ function yuan(cents: number): string {
 async function signUp(page: Page, phone: string) {
   const link = createAdmin(phone, '测试员')
   await page.goto(link.replace(/^https?:\/\/[^/]+/, ''))
+  await expect(page.getByLabel('新密码')).toBeVisible()
+  // 令牌读到后从地址栏拿掉了；刷新一下仍能设密码（本标签页里记着）
+  await page.reload()
   await page.getByLabel('部门').fill('测试部')
   await page.getByLabel('新密码').fill(PASSWORD)
   await page.getByLabel('再输一次').fill(PASSWORD)

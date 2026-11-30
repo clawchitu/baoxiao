@@ -7,14 +7,15 @@ BIN=$(mktemp -d); cp "$HERE/fake-gh" "$BIN/gh"
 SHA=bbbbbbb1111222233334444555566667777aaaa
 pass=0; failn=0
 
-setup() { # setup <comments json 数组> [<ci 结论>]
+setup() { # setup <comments json 数组> [<server-ci 结论>] [<e2e 结论，none = 没有运行>]
   FIXTURE=$(mktemp -d); export FIXTURE
   echo "{\"state\":\"open\",\"draft\":false,\"base\":{\"ref\":\"main\"},\"head\":{\"sha\":\"$SHA\"},\"mergeable\":true}" > "$FIXTURE/pull.json"
-  local c=${2:-success}
+  local c=${2:-success} e=${3:-success} e2e=""
+  [ "$e" != none ] && e2e=",{\"name\":\"e2e\",\"status\":\"completed\",\"conclusion\":\"$e\",\"started_at\":\"2026-11-30T05:07:30Z\"}"
   echo "{\"check_runs\":[
     {\"name\":\"server-ci\",\"status\":\"completed\",\"conclusion\":\"$c\",\"started_at\":\"2026-11-30T05:07:30Z\"},
     {\"name\":\"web-ci\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-11-30T05:07:30Z\"},
-    {\"name\":\"image\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-11-30T05:07:30Z\"}]}" > "$FIXTURE/runs.json"
+    {\"name\":\"image\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-11-30T05:07:30Z\"}$e2e]}" > "$FIXTURE/runs.json"
   echo '{"check_suites":[{"created_at":"2026-11-30T05:07:21Z"}]}' > "$FIXTURE/suites.json"
   echo "$1" > "$FIXTURE/comments.json"
 }
@@ -40,6 +41,12 @@ expect "陌生人发的通过不算" 1 "Opus 最后一条审核评论不是通�
 
 setup "[$(cm 05:30:00Z clawchitu "Codex 审核：通过（第 1 轮，$S）"),$(cm 05:31:00Z clawchitu "Opus 审核：通过（第 1 轮，$S）")]" failure
 expect "CI 红 → 拒绝" 1 "server-ci 状态 completed/failure"
+
+setup "[$(cm 05:30:00Z clawchitu "Codex 审核：通过（第 1 轮，$S）"),$(cm 05:31:00Z clawchitu "Opus 审核：通过（第 1 轮，$S）")]" success failure
+expect "e2e 红 → 拒绝" 1 "e2e 状态 completed/failure"
+
+setup "[$(cm 05:30:00Z clawchitu "Codex 审核：通过（第 1 轮，$S）"),$(cm 05:31:00Z clawchitu "Opus 审核：通过（第 1 轮，$S）")]" success none
+expect "e2e 没运行 → 拒绝" 1 "e2e 在 head 上没有运行"
 
 setup "[$(cm 05:00:00Z clawchitu "Codex 审核：通过（第 1 轮，$S）"),$(cm 05:31:00Z clawchitu "Opus 审核：通过（第 1 轮，$S）")]"
 expect "审核评论早于 head → 拒绝" 1 "Codex 的审核评论都早于当前 head"

@@ -5,4 +5,4 @@
 | 来源 | 内容 | 状态 |
 | --- | --- | --- |
 | PR3 自审 | xlsx 文字里出现 `_x0041_` 这种写法时 Excel 会按 OOXML 转义把它读成别的字（原版同样没处理）。要处理就把 `_x` 写成 `_x005F_x`，和原版会有差异，先不动 | 待定 |
-| PR #5（PR-A）Opus 第 1 轮建议 4 | 主键全局唯一：PR-B 起客户端自带 id 的接口（记账、行程、附件）判重按 `(user_id, id)`，并加「乙用甲已有的 id 提交」的用例（不能覆盖或探测甲的数据） | PR-B 做 |
+| PR #5（PR-A）Opus 第 1 轮建议 4 | 主键全局唯一：PR-B 起客户端自带 id 的接口（记账、行程、附件）判重按 `(user_id, id)`，并加「乙用甲已有的 id 提交」的用例（不能覆盖或探测甲的数据） | PR-B 已做：记账、附件按 `(user_id, id)` 判重（行程 id 由服务端生成）；`test_entries.py::test_client_id_of_other_users_entry_conflicts_without_leaking`、`test_attachments.py::test_attachment_isolation` |

@@ -10,16 +10,36 @@ import { Button } from '@/components/ui/button'
 import { Card, CardHint } from '@/components/ui/card'
 import { FieldError, Input, Label } from '@/components/ui/input'
 import { formatPhone } from '@/lib/format'
-import { tokenFromHash } from '@/lib/linkToken'
+import { forgetLinkToken, resolveLinkToken } from '@/lib/linkToken'
 import { PASSWORD_MIN, setPasswordSchema, type SetPasswordForm } from '@/lib/validation'
 
 export function SetPasswordPage() {
-  const [token] = useState(() => tokenFromHash(window.location.hash))
+  // 地址栏里的令牌读到后记在本标签页的 sessionStorage，刷新后还能用（设好密码或链接失效就删）
+  const [token] = useState(() => resolveLinkToken(window.location.hash))
   useEffect(() => {
     // 读到以后把 # 后面的令牌从地址栏和浏览历史里拿掉
     if (window.location.hash) window.history.replaceState(window.history.state, '', window.location.pathname)
   }, [])
+  if (!token)
+    return (
+      <div className="flex min-h-dvh flex-col bg-card">
+        <div className="mx-auto w-full max-w-[420px] flex-1 px-6 pt-10">
+          <Card className="mt-10 text-center">
+            <p className="text-lg font-semibold">请回到微信重新点开链接</p>
+            <CardHint className="mt-2">这一页要从管理员发来的设置密码链接打开；链接还在微信聊天里，点一下就行。</CardHint>
+          </Card>
+        </div>
+        <Footer />
+      </div>
+    )
+  return <SetPasswordWithToken token={token} />
+}
+
+function SetPasswordWithToken({ token }: { token: string }) {
   const info = useLinkInfo(token)
+  useEffect(() => {
+    if (info.isError && isApiError(info.error, 404)) forgetLinkToken()
+  }, [info.isError, info.error])
   return (
     <div className="flex min-h-dvh flex-col bg-card">
       <div className="mx-auto w-full max-w-[420px] flex-1 px-6 pt-10">
@@ -59,7 +79,12 @@ function SetPasswordForm({ token, info }: { token: string; info: NonNullable<Ret
   const onSubmit = form.handleSubmit((v) =>
     setPw.mutate(
       isSetup ? { password: v.password, name: v.name, dept: v.dept } : { password: v.password },
-      { onSuccess: () => navigate('/', { replace: true }) },
+      {
+        onSuccess: () => {
+          forgetLinkToken()
+          navigate('/', { replace: true })
+        },
+      },
     ),
   )
   return (
