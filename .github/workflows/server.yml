@@ -46,7 +46,15 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            libreoffice-calc-nogui libreoffice-writer-nogui poppler-utils fonts-noto-cjk
+            libreoffice-calc-nogui libreoffice-writer-nogui poppler-utils fonts-noto-cjk fonts-arphic-uming
+          # 车补单用「宋体」：CI 上没有，指到同为宋体（明体）的 AR PL UMing，排版行高接近（诊断中）
+          mkdir -p ~/.config/fontconfig
+          printf '%s\n' '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>' \
+            '<alias binding="same"><family>宋体</family><prefer><family>AR PL UMing CN</family></prefer></alias>' \
+            '<alias binding="same"><family>SimSun</family><prefer><family>AR PL UMing CN</family></prefer></alias>' \
+            '</fontconfig>' > ~/.config/fontconfig/fonts.conf
+          fc-cache -f >/dev/null
+          fc-match 宋体; fc-match SimSun
           soffice --version
           pdfinfo -v
       - run: uv sync --frozen
