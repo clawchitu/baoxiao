@@ -81,7 +81,9 @@ ssh "$ECS" 'mkdir -p /opt/baoxiao/incoming && chmod 700 /opt/baoxiao'
 # 签名链接经 stdin 交给 curl 的配置（-K -），不上 ECS 的命令行和 shell 历史（PR2 Codex 必须修 1 同类位置）
 printf 'url = "%s"\n' "$url" | ssh "$ECS" "curl -fsS --retry 3 -K - -o /opt/baoxiao/incoming/$NAME"
 (cd "$WORK" && cat "$NAME.sha256") | ssh "$ECS" "cd /opt/baoxiao/incoming && sha256sum -c -"
-for f in compose.yml remote-deploy.sh; do ssh "$ECS" "cat > /opt/baoxiao/incoming/$f" < "$HERE/$f"; done
+for f in compose.yml remote-deploy.sh backup.sh restore.sh baoxiao-backup.service baoxiao-backup.timer; do
+  ssh "$ECS" "cat > /opt/baoxiao/incoming/$f" < "$HERE/$f"
+done
 ssh "$ECS" "bash /opt/baoxiao/incoming/remote-deploy.sh $SHA --load /opt/baoxiao/incoming/$NAME"
 # 冒烟失败不自动回滚（新版本已经在跑、ECS 内部探活已过，多半是 Caddy、证书或网络的问题）：打印回滚办法，退出码 4
 if ! "$HERE/smoke.sh"; then

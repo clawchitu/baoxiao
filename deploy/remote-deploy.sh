@@ -42,6 +42,8 @@ APP_IMAGE="$NEW" docker compose -p baoxiao -f "$IN/compose.yml" --project-direct
   || { echo "新 compose.yml 校验失败" >&2; exit 2; }
 
 mkdir -p /data/baoxiao/files && chown 1000:1000 /data/baoxiao /data/baoxiao/files && chmod 700 /data/baoxiao/files
+# 备份状态目录（PR-E）：root 的，backup.sh 写 status.json（644），app 容器只读挂载
+mkdir -p /data/baoxiao/backup && chown 0:0 /data/baoxiao/backup && chmod 755 /data/baoxiao/backup
 PREV=$(cat "$D/current-tag" 2>/dev/null || true)
 echo "上一个版本：${PREV:-（无）} → 新版本：$TAG"
 mkdir -p "$D/prev"
@@ -72,6 +74,22 @@ set_image "$NEW"
 healthy || rollback
 echo "$TAG" > "$D/current-tag"
 chmod 644 "$D/current-tag"
+# 备份脚本和定时器（PR-E）：装到 /opt/baoxiao 和 /etc/systemd/system；定时器启用一次由把关人做（deploy/README.md「备份」），
+# 这里只在单元文件变了时 daemon-reload。装不上只警告：新版本已经在跑，旧的备份脚本照常跑，/healthz/backup 会报。
+install_backup() {
+  local u changed=0
+  [ -f "$IN/backup.sh" ] || return 0
+  install -m 700 "$IN/backup.sh" "$D/backup.sh" && install -m 700 "$IN/restore.sh" "$D/restore.sh" || return 1
+  for u in baoxiao-backup.service baoxiao-backup.timer; do
+    if ! cmp -s "$IN/$u" "/etc/systemd/system/$u"; then
+      install -m 644 "$IN/$u" "/etc/systemd/system/$u" || return 1
+      changed=1
+    fi
+  done
+  if [ "$changed" = 1 ]; then systemctl daemon-reload || return 1; fi
+  grep -q '^BACKUP_PASSPHRASE=.' "$ENV" || echo "提醒：.env 里还没有 BACKUP_PASSPHRASE，备份会失败（重跑 bootstrap-ecs.sh 生成）" >&2
+}
+install_backup || echo "警告：备份脚本或定时器没装上，手动看一下（deploy/README.md「备份」）" >&2
 # 旧镜像只留当前和最近 3 个（回滚用），不 prune，不碰别的项目的镜像
 docker images local/baoxiao/app --format '{{.Tag}} {{.CreatedAt}}' | sort -k2 -r | awk 'NR>4 {print $1}' \
   | while read -r t; do [ "$t" != "$TAG" ] && [ "$t" != "$PREV" ] && docker rmi "local/baoxiao/app:$t" >/dev/null || true; done

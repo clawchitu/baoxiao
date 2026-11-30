@@ -43,6 +43,8 @@ services:
     volumes:
       # 宿主目录由 remote-deploy.sh 建好并 chown 1000:1000（镜像里 app 用户）
       - /data/baoxiao/files:/data/files
+      # 备份状态（deploy/backup.sh 写 status.json，644），只读：GET /healthz/backup 读它（PR-E）
+      - /data/baoxiao/backup:/data/backup:ro
     networks:
       edge: { ipv4_address: 172.30.0.4 }
       db: {}

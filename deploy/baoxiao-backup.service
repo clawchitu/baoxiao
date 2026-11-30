@@ -1,0 +1,15 @@
+# 报销助手每天备份（PR-E，deploy/backup.sh）。remote-deploy.sh 装到 /etc/systemd/system/；由 baoxiao-backup.timer 触发，
+# 也可以手动：systemctl start baoxiao-backup。日志：journalctl -u baoxiao-backup；状态：/data/baoxiao/backup/status.json。
+# 和元辉的 yuanhui-backup 各跑各的（元辉 02:30，这里 03:15）。
+[Unit]
+Description=baoxiao backup (pg_dump -> encrypt -> OSS, files -> OSS)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/baoxiao/backup.sh
+# 一次最多 15 分钟；到点 SIGTERM，backup.sh 记一次失败
+TimeoutStartSec=900
+Nice=10
+IOSchedulingClass=idle
