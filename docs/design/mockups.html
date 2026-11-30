@@ -311,7 +311,6 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
           <div><label class="f">出发日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月10日</div></div>
           <div><label class="f">返回日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月13日</div></div>
         </div>
-        <div class="seg" style="margin-top:12px"><div>当天往返</div><div class="on">要过夜</div></div>
       </div>
       <div class="card" style="background:var(--ac-ll);border-color:#cfe9e1">
         <div class="row"><span style="font-size:16px;font-weight:700">出差补贴</span><span class="big num" style="font-size:28px;color:var(--ac-d)">¥240</span></div>
@@ -321,7 +320,7 @@ label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0
       <div class="btn">保存行程，开始记账</div>
     </div>
   </div>
-  <div class="note">只填地点和两个日期。选「当天往返」时返回日自动等于出发日、补贴为 0。补贴卡实时显示算式和归属月份，跨月时会提示「补贴计入 12 月」。</div>
+  <div class="note">只填地点和两个日期，过夜天数完全按日期自动算（返回日 − 出发日），没有「当天往返 / 要过夜」开关；返回日等于出发日就是 0 晚。补贴卡只读显示「N 晚 × 80 = X 元」和归属月份，跨月时会提示「补贴计入 12 月」。（黄总 11/30 定）</div>
 </div>
 
 <!-- 4 行程详情 -->
