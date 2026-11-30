@@ -51,7 +51,8 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
     if body.mode == "trip":
         if not body.trip_id:
             raise ApiError(422, "invalid", "请选行程", fields=["trip_id"])
-        trip = ledger.get_trip(conn, user_id, ledger.parse_id(body.trip_id))
+        # 先对行程加 KEY SHARE 锁（加锁顺序：行程 → 记账），同时删行程的会等这边提交，不会撞外键 500
+        trip = ledger.get_trip(conn, user_id, ledger.parse_id(body.trip_id), lock="key_share")
         values.update(trip_id=trip.id, client=None)
     else:
         values.update(
@@ -181,10 +182,12 @@ def get_entry(entry_id: str, user: Me) -> dict:
 def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
     eid = ledger.parse_id(entry_id)
     with db.tx() as conn:
-        row = _get(conn, user.id, eid, lock=True)
-        if row.car_trip_id is not None:
+        # 先确认是自己的、不是过路费（不加锁），再按「行程 → 记账」的顺序加锁
+        if _get(conn, user.id, eid).car_trip_id is not None:
             raise car_toll_locked()
         values = _clean(conn, user.id, body)
+        if _get(conn, user.id, eid, lock=True).car_trip_id is not None:
+            raise car_toll_locked()
         row = conn.execute(
             sa.update(e)
             .where(e.c.user_id == user.id, e.c.id == eid)

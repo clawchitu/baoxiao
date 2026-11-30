@@ -260,3 +260,46 @@ def test_entry_isolation(user_a, user_b):
 def test_entries_require_login(client):
     assert client.get("/api/entries").status_code == 401
     assert client.post("/api/entries", json={}).status_code == 401
+
+
+def _race_once(user_a) -> list[int]:
+    import threading
+
+    from .conftest import login, new_client
+
+    trip = new_trip(user_a.client)
+    e = trip_entry(user_a.client, trip["id"])
+    clients = [new_client() for _ in range(3)]
+    for c in clients:
+        assert login(c, user_a.phone).status_code == 200
+    body = {"mode": "trip", "trip_id": trip["id"], "date": "2026-11-11", "amt_transport": "5"}
+    calls = [
+        (clients[0].delete, f"/api/trips/{trip['id']}", {}),
+        (clients[1].post, "/api/entries", {"json": {**body, "id": str(uuid.uuid4())}}),
+        (clients[2].put, f"/api/entries/{e['id']}", {"json": body}),
+    ]
+    results: list[int] = []
+    barrier = threading.Barrier(len(calls))
+
+    def run(fn, url, kw):
+        barrier.wait()
+        results.append(fn(url, **kw).status_code)
+
+    threads = [threading.Thread(target=run, args=c) for c in calls]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    # 行程删掉了，就不该留下挂在它上面的记账
+    assert user_a.client.get(f"/api/trips/{trip['id']}").status_code == 404
+    assert count(db.entries) == 0
+    return results
+
+
+def test_concurrent_trip_delete_and_entry_write_no_500(user_a):
+    """删行程和往这个行程记账、改账同时进行：按「行程 → 记账」的顺序加锁。
+
+    结果只会是成功或 404，不会撞外键 500、不会死锁。"""
+    for _ in range(5):
+        results = _race_once(user_a)
+        assert len(results) == 3 and all(code in (200, 201, 404) for code in results), results

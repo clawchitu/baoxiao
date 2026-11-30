@@ -120,7 +120,7 @@ def update_trip(trip_id: str, body: TripIn, user: Me) -> dict:
     tid = ledger.parse_id(trip_id)
     values = _clean(body)
     with db.tx() as conn:
-        ledger.get_trip(conn, user.id, tid, lock=True)
+        ledger.get_trip(conn, user.id, tid, lock="no_key_update")
         row = conn.execute(
             sa.update(t)
             .where(t.c.user_id == user.id, t.c.id == tid)
@@ -139,8 +139,10 @@ def _cascade(conn: sa.Connection, user_id: uuid.UUID, tid: uuid.UUID, *, lock: b
     car_ids = sa.select(ct.c.id).where(ct.c.user_id == user_id, ct.c.trip_id == tid)
     entry_where = sa.and_(e.c.user_id == user_id, sa.or_(e.c.trip_id == tid, e.c.car_trip_id.in_(car_ids)))
     if lock:
-        conn.execute(sa.select(ct.c.id).where(ct.c.user_id == user_id, ct.c.trip_id == tid).with_for_update()).all()
-        conn.execute(sa.select(e.c.id).where(entry_where).with_for_update()).all()
+        conn.execute(
+            sa.select(ct.c.id).where(ct.c.user_id == user_id, ct.c.trip_id == tid).order_by(ct.c.id).with_for_update()
+        ).all()
+        conn.execute(sa.select(e.c.id).where(entry_where).order_by(e.c.id).with_for_update()).all()
     entry_ids = sa.select(e.c.id).where(entry_where)
     att_where = sa.and_(a.c.user_id == user_id, sa.or_(a.c.entry_id.in_(entry_ids), a.c.car_trip_id.in_(car_ids)))
     counts = {
@@ -168,7 +170,7 @@ def delete_trip(trip_id: str, user: Me) -> dict:
     """连同记账、附件、车补一起删（数据库组合外键级联）；提交之后再删附件文件。"""
     tid = ledger.parse_id(trip_id)
     with db.tx() as conn:
-        ledger.get_trip(conn, user.id, tid, lock=True)
+        ledger.get_trip(conn, user.id, tid, lock="update")
         counts, keys = _cascade(conn, user.id, tid, lock=True)
         conn.execute(sa.delete(t).where(t.c.user_id == user.id, t.c.id == tid))
     storage.remove_files(keys)

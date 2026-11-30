@@ -8,6 +8,8 @@
 
 加锁顺序（全仓库统一，避免两个请求各拿一把、互等对方而死锁）：
     login_failures（按手机号）→ users（多行时按 id 升序；FOR NO KEY UPDATE）→ password_links → sessions
+业务表父先子后：trips → car_trips → entries → attachments（多行时按 id 升序）。记账挂到行程上前对行程加
+FOR KEY SHARE，删行程时 FOR UPDATE 行程再锁它下面的车补、记账；改行程用 FOR NO KEY UPDATE（不挡记账挂上来）。
 argon2 哈希一律在事务外先算好再进事务（app/auth/passwords.py），不在持锁、占连接时算。
 """
 

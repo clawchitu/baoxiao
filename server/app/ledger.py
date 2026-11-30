@@ -126,10 +126,16 @@ def trip_json(t) -> dict:
     }
 
 
-def get_trip(conn: sa.Connection, user_id: uuid.UUID, trip_id: uuid.UUID, *, lock: bool = False):
+def get_trip(conn: sa.Connection, user_id: uuid.UUID, trip_id: uuid.UUID, *, lock: str | None = None):
+    """lock：None 不加锁；"update" 删行程时用（FOR UPDATE）；"no_key_update" 改行程（不挡记账挂上来）；
+    "key_share" 记账要挂到这个行程上时用（挡住同时进行的删除，不会在写库时撞外键变成 500）。"""
     q = sa.select(db.trips).where(db.trips.c.user_id == user_id, db.trips.c.id == trip_id)
-    if lock:
+    if lock == "update":
         q = q.with_for_update()
+    elif lock == "no_key_update":
+        q = q.with_for_update(key_share=True)  # FOR NO KEY UPDATE
+    elif lock == "key_share":
+        q = q.with_for_update(read=True, key_share=True)
     row = conn.execute(q).first()
     if row is None:
         raise ApiError(404, "not_found", "行程不存在")
