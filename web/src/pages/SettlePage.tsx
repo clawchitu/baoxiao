@@ -1,0 +1,437 @@
+/*
+ * 月底结算（设计稿 08 手机、11 电脑；plan.md PR10、L3、L6-5、L6-12、L6-13、D8、Q3）。
+ * - 网址带月份 /settle/2026-11，左右切换月份。
+ * - 预览全部来自 /api/settle/{月}/preview（服务端用 PR3 的 build_rows 算），前端不算钱。
+ *   手机 7 列（地区和日期合一格），电脑 10 列，和导出的「科希家报销单」一一对应。
+ * - 本月备注默认带出这个月上一版存档的备注（D8）。
+ * - 生成和下载分两步（L3）：点「生成报销包」→ 服务端出包存档 → 跳结果页再下载 / 分享 / 复制链接。
+ *   生成期间按钮「正在生成…」并禁用、备注框锁住；存档 id 由这里生成，响应丢了再点不会多出一版。
+ */
+import { useState, type FormEvent } from 'react'
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
+import { errorMessage, isApiError } from '@/api/client'
+import { newId } from '@/api/ledger'
+import { usePreview, useGenerate, type Preview, type SettleRow } from '@/api/settle'
+import { Icon } from '@/components/Icons'
+import { MonthPicker } from '@/components/ledger/Bits'
+import { WechatBar } from '@/components/settle/Bits'
+import { PageHeader } from '@/components/Shell'
+import { ErrorCard, Loading } from '@/components/States'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardHint, CardTitle } from '@/components/ui/card'
+import { Label } from '@/components/ui/input'
+import { isMonth, monthLabel, monthOf, shortDate, todayShanghai } from '@/lib/dates'
+import { currentEnv } from '@/lib/env'
+import { formatDateTime } from '@/lib/format'
+import { formatCell, formatMoney } from '@/lib/money'
+import { cn } from '@/lib/utils'
+
+const REMARK_MAX = 100
+
+export function SettleRedirect() {
+  return <Navigate to={`/settle/${monthOf(todayShanghai())}`} replace />
+}
+
+export function SettlePage() {
+  const { month } = useParams()
+  if (!isMonth(month)) return <SettleRedirect />
+  // 换月份时整页重来（备注、生成用的 id 都重新取）
+  return <SettleMonth key={month} month={month} />
+}
+
+function SettleMonth({ month }: { month: string }) {
+  const nav = useNavigate()
+  const env = currentEnv()
+  const q = usePreview(month)
+  const p = q.data?.month === month ? q.data : undefined
+  return (
+    <>
+      <PageHeader
+        title={`${monthLabel(month)}结算`}
+        right={
+          <Link to="/settle/history" className="flex h-11 items-center gap-1 px-1 text-[15px] font-semibold text-primary">
+            <Icon name="arch" size={18} />
+            历史月份
+          </Link>
+        }
+      />
+      <WechatBar env={env} />
+      <MonthPicker month={month} onChange={(m) => nav(`/settle/${m}`)} className="mt-3 lg:max-w-[360px]" />
+      {q.isError ? (
+        <ErrorCard error={q.error} onRetry={() => q.refetch()} />
+      ) : !p ? (
+        <Loading />
+      ) : (
+        <Body p={p} />
+      )}
+    </>
+  )
+}
+
+/**
+ * 手机：预览表 → 补贴算式 → 车补 → 合计 → 备注和生成（设计稿 08，一列，用 order 排）。
+ * 电脑：上面一排三张卡（合计、补贴明细、备注和生成），下面是和 Excel 一一对应的 10 列宽表，再往下是车补（设计稿 11）。
+ */
+const AREAS = "lg:grid lg:grid-cols-3 lg:items-start lg:gap-4 lg:[grid-template-areas:'ovf_ovf_ovf'_'total_sub_gen'_'table_table_table'_'car_car_car']"
+
+function Body({ p }: { p: Preview }) {
+  const t = p.totals
+  const empty = p.problems.some((x) => x.code === 'empty')
+  return (
+    <div className={cn('flex flex-col', AREAS)}>
+      {p.overflow && (
+        <div role="note" data-testid="overflow" className="order-1 mb-3 rounded-xl border border-[#fde68a] bg-[#fffbeb] px-3.5 py-3 text-[15px] text-[#92400e] lg:mb-0 lg:[grid-area:ovf]">
+          {p.overflow}。拆出来的每张单据张数各算各的，所有发票都在报销包里。
+        </div>
+      )}
+      {p.rows.length > 0 ? (
+        <>
+          <Card className="order-2 mb-3 px-2.5 lg:hidden" data-testid="preview-mobile">
+            <div className="flex items-center justify-between px-1 pb-1.5">
+              <CardTitle className="mb-0">报销单预览</CardTitle>
+              <span className="text-sm text-muted-foreground">
+                {t.row_count} / 21 行{t.sheet_count > 1 ? ` · ${t.sheet_count} 张` : ''}
+              </span>
+            </div>
+            <MobileTable p={p} />
+          </Card>
+          <div className="hidden min-w-0 lg:block lg:[grid-area:table]">
+            <WideTable p={p} />
+            <p className="mt-2.5 text-[13.5px] text-muted-foreground">这张表的列和顺序跟导出的「科希家报销单」完全一样。</p>
+          </div>
+        </>
+      ) : (
+        !empty && <Card className="order-2 mb-3 text-[15px] text-muted-foreground lg:mb-0 lg:[grid-area:table]">这个月没有主报销单的内容，只出车补单。</Card>
+      )}
+      {empty && <Card className="order-2 mb-3 text-center text-[15px] text-muted-foreground lg:mb-0 lg:[grid-area:table]">该月没有消费记录。</Card>}
+      {p.subsidies.length > 0 && (
+        <Card className="order-3 mb-3 lg:mb-0 lg:[grid-area:sub]">
+          <Subsidies p={p} />
+        </Card>
+      )}
+      {p.car && (
+        <div className="order-4 min-w-0 lg:[grid-area:car]">
+          <CarCard p={p} />
+        </div>
+      )}
+      {p.rows.length > 0 && (
+        <Card className="order-5 mb-3 lg:mb-0 lg:[grid-area:total]">
+          <div className="text-sm text-muted-foreground">主报销单合计</div>
+          <div className="text-[30px] font-bold tabular-nums" data-testid="settle-total">
+            {formatMoney(t.total)}
+          </div>
+          <div className="text-[14px] text-muted-foreground">{t.total_upper}</div>
+          <div className="mt-3 space-y-1 text-[15px] leading-relaxed">
+            <div>
+              费用 <b className="tabular-nums">{formatMoney(t.expense, { symbol: false })}</b> ＋ 补贴{' '}
+              <b className="tabular-nums">{formatMoney(t.subsidy, { symbol: false })}</b>
+            </div>
+            <div data-testid="invoice-count">
+              单据张数 <b>{t.invoice_count} 张</b>（只数发票{t.sheet_count > 1 ? `；${p.sheets.map((s) => `第 ${s.index} 张 ${s.invoice_count} 张`).join('，')}` : ''}）
+            </div>
+            <div className="text-muted-foreground">
+              其他凭证 {t.other_count} 份{p.car ? ` · 导航截图 ${t.nav_count} 张` : ''}，一起打包但不计数
+            </div>
+          </div>
+        </Card>
+      )}
+      <div className="order-6 lg:[grid-area:gen]">
+        <GenerateCard p={p} />
+      </div>
+    </div>
+  )
+}
+
+function Subsidies({ p }: { p: Preview }) {
+  return (
+    <>
+      <CardTitle>补贴怎么算的</CardTitle>
+      <ul className="space-y-1.5 text-[15px] leading-relaxed" data-testid="subsidy-lines">
+        {p.subsidies.map((s) => (
+          <li key={s.trip_id}>
+            {s.region} {shortDate(s.start_date)}→{shortDate(s.end_date)}　{s.nights} 晚 × {Number(s.per_night)} ={' '}
+            <b className="tabular-nums">{formatMoney(s.amount, { symbol: false })}</b>
+            {s.cross_month && (
+              <Badge variant="warn" className="ml-1.5">
+                跨月·计入本月
+              </Badge>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[15px]">
+        补贴合计 <b className="tabular-nums">{formatMoney(p.totals.subsidy)}</b>
+      </p>
+      <CardHint className="mt-1">每晚 80 元；跨月行程算在返回的月份。</CardHint>
+    </>
+  )
+}
+
+function rowLabel(r: SettleRow): string | null {
+  return r.kind === 'subsidy_only' ? '只含补贴' : null
+}
+
+function MobileTable({ p }: { p: Preview }) {
+  const t = p.totals
+  const cell = 'px-[3px] py-2 text-right tabular-nums whitespace-nowrap'
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-[12.5px]">
+        <thead>
+          <tr className="border-b border-border text-[12px] text-muted-foreground">
+            <th className="px-[3px] py-1.5 text-left font-semibold">地区 / 日期</th>
+            <th className="px-[3px] text-right font-semibold">交通</th>
+            <th className="px-[3px] text-right font-semibold">住宿</th>
+            <th className="px-[3px] text-right font-semibold">招待</th>
+            <th className="px-[3px] text-right font-semibold">办公</th>
+            <th className="px-[3px] text-right font-semibold">补助</th>
+            <th className="px-[3px] text-right font-semibold">小计</th>
+          </tr>
+        </thead>
+        <tbody>
+          {p.rows.map((r, i) => (
+            <tr key={i} className={cn('border-b border-[#f0f1f3]', i === 21 && 'border-t-2 border-t-[#fbbf24]')} data-testid="preview-row">
+              <td className="max-w-[92px] px-[3px] py-2 text-left">
+                <span className="block truncate font-semibold">{r.region}</span>
+                <small className="block text-[12px] text-muted-foreground">
+                  {r.date_text}
+                  {rowLabel(r) ? ` · ${rowLabel(r)}` : ''}
+                </small>
+              </td>
+              <td className={cell}>{short(r.transport)}</td>
+              <td className={cell}>{short(r.lodging)}</td>
+              <td className={cell}>{short(r.entertain)}</td>
+              <td className={cell}>{short(r.office)}</td>
+              <td className={cell}>{short(r.subsidy)}</td>
+              <td className={cn(cell, 'font-bold')}>{short(r.subtotal)}</td>
+            </tr>
+          ))}
+          <tr className="bg-muted font-bold">
+            <td className="px-[3px] py-2 text-left">合计</td>
+            <td className={cell}>{short(t.transport)}</td>
+            <td className={cell}>{short(t.lodging)}</td>
+            <td className={cell}>{short(t.entertain)}</td>
+            <td className={cell}>{short(t.office)}</td>
+            <td className={cell}>{short(t.subsidy)}</td>
+            <td className={cell}>{short(t.total)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** 手机窄表：0 写「-」，整数不带 .00 */
+function short(v: string): string {
+  const s = formatCell(v)
+  return s.endsWith('.00') ? s.slice(0, -3) : s
+}
+
+function WideTable({ p }: { p: Preview }) {
+  const t = p.totals
+  const th = 'whitespace-nowrap border-b border-border px-2.5 py-[11px] font-semibold'
+  const td = 'whitespace-nowrap border-b border-[#f0f1f3] px-2.5 py-3 text-right tabular-nums'
+  return (
+    <div className="overflow-x-auto rounded-xl border border-border">
+      <table className="w-full border-collapse bg-card text-[15px]" data-testid="preview-wide">
+        <thead>
+          <tr className="bg-muted text-[13.5px] text-muted-foreground">
+            <th className={cn(th, 'text-left')}>#</th>
+            <th className={cn(th, 'text-left')}>地区</th>
+            <th className={cn(th, 'text-left')}>日期</th>
+            <th className={cn(th, 'text-left')}>摘要</th>
+            <th className={cn(th, 'text-right')}>小计</th>
+            <th className={cn(th, 'text-right')}>交通费</th>
+            <th className={cn(th, 'text-right')}>住宿费</th>
+            <th className={cn(th, 'text-right')}>招待费</th>
+            <th className={cn(th, 'text-right')}>办公费</th>
+            <th className={cn(th, 'text-right')}>出差补助</th>
+          </tr>
+        </thead>
+        <tbody>
+          {p.rows.map((r, i) => (
+            <tr key={i} className={cn(i === 21 && 'border-t-2 border-t-[#fbbf24]')}>
+              <td className={cn(td, 'text-left text-muted-foreground')}>{i + 1}</td>
+              <td className={cn(td, 'text-left')}>{r.region}</td>
+              <td className={cn(td, 'text-left')}>{r.date_text}</td>
+              <td className={cn(td, 'min-w-[160px] whitespace-normal text-left text-[#4b5563]')}>
+                {r.summary}
+                {p.subsidies.some((s) => s.trip_id === r.trip_id && s.cross_month) && (
+                  <Badge variant="warn" className="ml-1.5">
+                    跨月补贴
+                  </Badge>
+                )}
+              </td>
+              <td className={cn(td, 'font-bold')}>{formatCell(r.subtotal)}</td>
+              <td className={td}>{formatCell(r.transport)}</td>
+              <td className={td}>{formatCell(r.lodging)}</td>
+              <td className={td}>{formatCell(r.entertain)}</td>
+              <td className={td}>{formatCell(r.office)}</td>
+              <td className={td}>{formatCell(r.subsidy)}</td>
+            </tr>
+          ))}
+          <tr className="bg-muted font-bold">
+            <td className={cn(td, 'text-left')} colSpan={4}>
+              合计（报销单共 {t.row_count} 行{t.sheet_count > 1 ? `，拆成 ${t.sheet_count} 张` : ' / 21 行'}）
+            </td>
+            <td className={td}>{formatCell(t.total)}</td>
+            <td className={td}>{formatCell(t.transport)}</td>
+            <td className={td}>{formatCell(t.lodging)}</td>
+            <td className={td}>{formatCell(t.entertain)}</td>
+            <td className={td}>{formatCell(t.office)}</td>
+            <td className={td}>{formatCell(t.subsidy)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function CarCard({ p }: { p: Preview }) {
+  const t = p.totals
+  return (
+    <Card className="mb-3 lg:mb-0" data-testid="car-preview">
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle className="mb-0">车补（单独一张车补单）</CardTitle>
+        <Badge variant="gray">不进主报销单</Badge>
+      </div>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full border-collapse text-[14px]">
+          <thead>
+            <tr className="border-b border-border text-[12.5px] text-muted-foreground">
+              <th className="px-1 py-1.5 text-left font-semibold">时间</th>
+              <th className="px-1 text-left font-semibold">地点</th>
+              <th className="px-1 text-right font-semibold">公里</th>
+              <th className="px-1 text-left font-semibold">工作内容</th>
+              <th className="hidden px-1 text-left font-semibold lg:table-cell">其他说明</th>
+              <th className="hidden px-1 text-right font-semibold lg:table-cell">导航截图</th>
+            </tr>
+          </thead>
+          <tbody>
+            {p.car!.rows.map((r) => (
+              <tr key={r.id} className="border-b border-[#f0f1f3]">
+                <td className="px-1 py-2 tabular-nums">{r.time}</td>
+                <td className="px-1 py-2">
+                  {r.place}
+                  <small className="text-muted-foreground lg:hidden">（{r.round_trip ? '往返' : '单程'}）</small>
+                </td>
+                <td className="px-1 py-2 text-right tabular-nums">{r.km}</td>
+                <td className="px-1 py-2">{r.work}</td>
+                <td className="hidden px-1 py-2 lg:table-cell">{r.note}</td>
+                <td className="hidden px-1 py-2 text-right lg:table-cell">{r.nav_count} 张</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2.5 text-[15px] leading-relaxed" data-testid="car-calc">
+        公里总计 <b>{t.km_total}</b> × {t.car_rate} 元/公里 = <b>{formatMoney(t.car_amount)}</b>
+        <br />
+        <span className="text-muted-foreground">
+          大写：{t.car_amount_upper} · 导航截图 {t.nav_count} 张 · 标准取现在的设置
+        </span>
+      </p>
+    </Card>
+  )
+}
+
+function GenerateCard({ p }: { p: Preview }) {
+  const nav = useNavigate()
+  const [remark, setRemark] = useState(p.remark_default)
+  // 存档 id 由客户端生成：失败或响应丢了再点，用的还是它（服务端按 id 判重，不会多出一版）
+  const [id, setId] = useState(newId)
+  const gen = useGenerate(p.month)
+  const busy = gen.isPending
+  const tooLong = remark.trim().length > REMARK_MAX
+  const onSubmit = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (busy || tooLong || !p.can_generate) return
+    gen.mutate(
+      { id, remark: remark.trim() },
+      {
+        onSuccess: (s) => {
+          setId(newId())
+          nav(`/settlements/${s.id}`)
+        },
+      },
+    )
+  }
+  const headerProblems = p.problems.filter((x) => x.code !== 'empty')
+  const outputs = [p.outputs.xlsx ? '报销单.xlsx' : '', p.outputs.docx ? '车补报销单.docx' : ''].filter(Boolean)
+  return (
+    <Card className="mb-3 lg:mb-0">
+      <form onSubmit={onSubmit} noValidate>
+        {p.outputs.xlsx && (
+          <>
+            <Label htmlFor="remark" className="mt-0">
+              本月备注（可选，填到报销单「备注」栏）
+            </Label>
+            <textarea
+              id="remark"
+              value={remark}
+              onChange={(e) => setRemark(e.target.value)}
+              disabled={busy}
+              rows={2}
+              placeholder="例如：贵阳机票上个月已报完"
+              aria-invalid={tooLong || undefined}
+              className="w-full rounded-lg border border-input bg-card px-3.5 py-2.5 text-[16px] outline-none focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/20 disabled:opacity-60 aria-invalid:border-destructive"
+            />
+            {tooLong && (
+              <p role="alert" className="mt-1 text-sm text-destructive">
+                本月备注最多 {REMARK_MAX} 个字（现在 {remark.trim().length} 个）
+              </p>
+            )}
+          </>
+        )}
+        <CardHint className="mt-1.5">
+          表头：员工姓名 {p.header.name || '（没填）'} · 部门 {p.header.dept || '（没填）'}
+          {p.car ? ` · 职务 ${p.header.title || '（没填）'} · 电话 ${p.header.phone_display || '（没填）'}` : ''}（在
+          <Link to="/me" className="font-semibold text-primary">
+            「我的」
+          </Link>
+          里改）
+        </CardHint>
+        {headerProblems.length > 0 && (
+          <div role="alert" data-testid="problems" className="mt-3 rounded-lg border border-[#fde68a] bg-[#fffbeb] px-3 py-2.5 text-[15px] text-[#92400e]">
+            {headerProblems.map((x) => (
+              <p key={x.code}>{x.message}</p>
+            ))}
+            <Link to="/me" className="mt-1 inline-block font-semibold text-primary">
+              去「我的」填 ›
+            </Link>
+          </div>
+        )}
+        {p.latest && (
+          <p className="mt-3 text-[14.5px] leading-relaxed text-muted-foreground" data-testid="latest-archive">
+            本月已存档第 {p.latest.version} 版（{formatDateTime(p.latest.created_at)}）
+            {p.latest.changed ? <b className="text-[#b45309]">，之后数据有改动</b> : '，和现在的数据一致'}。
+            <Link to={`/settlements/${p.latest.id}`} className="font-semibold text-primary">
+              下载这一版
+            </Link>
+            。再生成会多出第 {p.latest.version + 1} 版，旧版保留。
+          </p>
+        )}
+        {p.latest && p.car && (
+          <p className="mt-1 text-[14.5px] font-semibold" data-testid="rate-hint">
+            将按现在的 {p.totals.car_rate} 元/公里计算车补。
+          </p>
+        )}
+        {gen.isError && (
+          <p role="alert" className="mt-3 text-[15px] text-destructive">
+            {isApiError(gen.error, 409) && gen.error.code === 'busy' ? '这个月正在生成，请稍等几秒再到「历史月份」里看' : errorMessage(gen.error)}
+          </p>
+        )}
+        <Button type="submit" block className="mt-4" disabled={busy || tooLong || !p.can_generate} data-testid="generate">
+          <Icon name="box" size={20} />
+          {busy ? '正在生成…' : p.latest ? '生成新一版报销包' : '生成报销包'}
+        </Button>
+        <CardHint className="mt-2">
+          {p.can_generate
+            ? `报销包_${p.month}.zip：${outputs.join('、')}${p.totals.invoice_count + p.totals.other_count ? '、发票/、其他凭证/' : ''}${p.totals.nav_count ? '、导航截图/' : ''}。生成后自动存进「历史月份」，下一步再下载或分享。`
+            : '有内容、表头填好之后才能生成。'}
+        </CardHint>
+      </form>
+    </Card>
+  )
+}

@@ -2,7 +2,7 @@
 
 设置密码链接的令牌放在 URL 片段（/set-password#<令牌>）和请求体里，本来就不进访问日志。
 这里是兜底：uvicorn 的访问日志记完整路径，万一有人把令牌拼进路径（/set-password/<令牌>），也换成 ***。
-以后路径里带令牌的接口（PR11 的免登录下载链接）加到 TOKEN_PATHS。
+免登录下载链接 /d/<令牌>（PR-D）的令牌只能放在路径里（微信里转给电脑点开就要能下），这里换成 ***。
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from __future__ import annotations
 import logging
 import re
 
-# 路径里带令牌的前缀；PR11 的免登录下载链接加在这里
-TOKEN_PATHS = re.compile(r"(/set-password/)[^/?#\s]+")
+# 路径里带令牌的前缀
+TOKEN_PATHS = re.compile(r"(/set-password/|/d/)[^/?#\s]+")
 
 
 def redact(path: str) -> str:
