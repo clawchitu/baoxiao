@@ -147,6 +147,7 @@ export interface DownloadLink {
 
 export const settleKeys = {
   preview: (month: string) => ['settle-preview', month] as const,
+  links: (id: string) => ['settle-links', id] as const,
   history: ['settlements'] as const,
   versions: (month: string) => ['settle-versions', month] as const,
   one: (id: string) => ['settlement', id] as const,
@@ -192,6 +193,28 @@ export function useGenerate(month: string) {
 
 export function createLink(id: string, file: string): Promise<DownloadLink> {
   return api<DownloadLink>(`/settlements/${encodeURIComponent(id)}/link`, { method: 'POST', body: { file } })
+}
+
+/** 免登录链接 24 小时有效；提前 1 小时换新的，页面开着放久了也不会点到过期的 */
+export const LINK_REFRESH_MS = 23 * 60 * 60 * 1000
+
+/**
+ * iOS 加到主屏的独立窗口：下载要在 Safari 里打开，而 Safari 和独立窗口的 Cookie 是分开的，带登录的下载地址
+ * 在那边只会 401（PR #8 Opus 建议 2）。所以结果页一打开就给每个文件先建好免登录链接（/d/<令牌>），
+ * 下载按钮直接链到它——点按时不用再等网络，弹窗也不会被拦。返回 文件参数 → 链接；没建好时是 undefined。
+ */
+export function usePublicLinks(id: string, files: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: [...settleKeys.links(id), files.join(',')],
+    queryFn: async () => {
+      const links = await Promise.all(files.map((f) => createLink(id, f)))
+      return Object.fromEntries(links.map((l, i) => [files[i], l.url])) as Record<string, string>
+    },
+    enabled,
+    staleTime: LINK_REFRESH_MS,
+    refetchInterval: LINK_REFRESH_MS,
+    meta: { inline: true },
+  })
 }
 
 /** 带登录的下载地址：普通链接跳转（Content-Disposition: attachment），不用 Blob（plan.md L3） */

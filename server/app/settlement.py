@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import uuid
 from collections.abc import Iterator
@@ -36,6 +37,7 @@ from .export.xlsx import fill_xlsx
 from .export.xlsx import totals as sheet_totals
 from .routes.attachments import EXT_OF_MIME
 
+log = logging.getLogger(__name__)
 ZERO = Decimal("0")
 REMARK_MAX = 100
 LINK_FILES_RE = r"^(zip|docx|xlsx([2-9]|[1-9][0-9])?)$"
@@ -740,8 +742,30 @@ def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: s
             raise ApiError(409, "id_conflict", "存档编号冲突，请刷新页面后再生成") from None
         raise busy() from None
     except BaseException:
-        storage.remove_files(stored)
+        # 提交那一步也会走到这里：服务端其实已经提交、客户端却没等到确认（连接断了）。这时存档行已经在库里，
+        # 指着这几个文件，不能删（PR #8 Opus 建议 1）。先按 settlement_id 查一次，查到的这一版用的文件留下；
+        # 查不了（库连不上）就一个都不删：多几个孤儿文件只占空间，删错了是丢存档。
+        keep = _keys_in_db(user_id, settlement_id)
+        if keep is not None:
+            storage.remove_files([k for k in stored if k not in keep])
         raise
+
+
+def _keys_in_db(user_id: uuid.UUID, settlement_id: uuid.UUID) -> set[str] | None:
+    """库里这个 id 的存档行用到的文件；没有这一行返回空集合，查询本身失败返回 None。"""
+    try:
+        with db.tx() as conn:
+            row = conn.execute(
+                sa.select(s_t.c.xlsx_keys, s_t.c.docx_key, s_t.c.zip_key).where(
+                    s_t.c.user_id == user_id, s_t.c.id == settlement_id
+                )
+            ).first()
+    except Exception:
+        log.exception("生成失败后核对存档行失败，产物文件先不删")
+        return None
+    if row is None:
+        return set()
+    return {*row.xlsx_keys, row.docx_key, row.zip_key} - {None}
 
 
 def _id_taken(settlement_id: uuid.UUID) -> bool:

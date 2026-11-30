@@ -1,0 +1,77 @@
+/*
+ * 上线前两处修复（PR-E）：
+ * - iOS 加到主屏的独立窗口：结果页的下载按钮链到免登录链接 /d/<令牌>，不登录也能下（PR #8 Opus 建议 2）；
+ *   普通浏览器仍是带登录的下载地址。
+ */
+import { randomUUID } from 'node:crypto'
+import { expect, request as pwRequest, test, type Page } from '@playwright/test'
+import { createAdmin } from './cli'
+
+const PASSWORD = 'e2e-password-1'
+const W = { 'X-Requested-With': 'baoxiao' }
+
+function shanghaiToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}
+
+async function signUp(page: Page, phone: string) {
+  const link = createAdmin(phone, '测试员')
+  await page.goto(link.replace(/^https?:\/\/[^/]+/, ''))
+  await page.getByLabel('部门').fill('测试部')
+  await page.getByLabel('新密码').fill(PASSWORD)
+  await page.getByLabel('再输一次').fill(PASSWORD)
+  await page.getByRole('button', { name: '设置密码并登录' }).click()
+  await expect(page.getByRole('heading', { name: '你好，测试员' })).toBeVisible()
+}
+
+async function localEntry(page: Page, date: string, amount = '200') {
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '示例公司', date, amt_entertain: amount } })
+  expect(r.status()).toBe(201)
+}
+
+function phoneFor(project: string, n: number): string {
+  return `138000${project.startsWith('mobile') ? '009' : '010'}${80 + n}`
+}
+
+
+test('加到主屏的独立窗口：下载按钮链到免登录链接，不登录也能下', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  if (isMobile) {
+    // 模拟 iOS 主屏独立窗口（navigator.standalone）
+    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true }))
+  }
+  await signUp(page, phoneFor(info.project.name, 2))
+  const today = shanghaiToday()
+  const month = today.slice(0, 7)
+  await localEntry(page, today)
+  const gen = await page.request.post(`/api/settle/${month}/generate`, { headers: W, data: { id: randomUUID(), remark: '' } })
+  expect(gen.status()).toBe(201)
+  const s = await gen.json()
+  await page.goto(`/settlements/${s.id}`)
+  const zip = page.getByTestId('download-zip')
+  const xlsx = page.getByTestId('download-xlsx')
+  if (!isMobile) {
+    await expect(zip).toHaveAttribute('href', `/api/settlements/${s.id}/download?file=zip`)
+    return
+  }
+  await expect(zip).toHaveAttribute('href', /\/d\/[A-Za-z0-9_-]{20,}$/)
+  await expect(zip).toHaveAttribute('target', '_blank')
+  await expect(xlsx).toHaveAttribute('href', /\/d\/[A-Za-z0-9_-]{20,}$/)
+  const zipHref = (await zip.getAttribute('href'))!
+  const xlsxHref = (await xlsx.getAttribute('href'))!
+  expect(zipHref).not.toBe(xlsxHref)
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-standalone-result.png`, fullPage: true })
+  // Safari 那边没有登录：不带 Cookie 也能下到对的文件
+  const anon = await pwRequest.newContext()
+  const origin = page.url().match(/^https?:\/\/[^/]+/)![0]
+  for (const [href, name] of [
+    [zipHref, `报销包_${month}.zip`],
+    [xlsxHref, `科希家报销单_${month}.xlsx`],
+  ]) {
+    const r = await anon.get(href.replace(/^https?:\/\/[^/]+/, origin))
+    expect(r.status()).toBe(200)
+    expect(r.headers()['content-disposition']).toContain(encodeURIComponent(name))
+  }
+  await anon.dispose()
+})
+
