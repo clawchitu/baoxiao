@@ -1,0 +1,30 @@
+{
+ "count": "1",
+ "geocodes": [
+  {
+   "adcode": "310000",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "上海市",
+   "citycode": "021",
+   "country": "中国",
+   "district": [],
+   "formatted_address": "上海市",
+   "level": "省",
+   "location": "121.473667,31.230525",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "上海市",
+   "street": [],
+   "township": []
+  }
+ ],
+ "info": "OK",
+ "infocode": "10000",
+ "status": "1"
+}

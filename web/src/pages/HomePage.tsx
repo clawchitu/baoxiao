@@ -1,5 +1,5 @@
 /*
- * 首页（设计稿 02）：本月概览（合计 / 费用 / 补贴 / 发票张数，全部来自 /api/summary，用 PR3 的规则算）、
+ * 首页（设计稿 02）：本月概览（合计 / 费用 / 补贴 / 发票张数 / 另算的车补，全部来自 /api/summary，用 PR3 的规则算）、
  * 进行中的行程卡 →「记今天的账」、快捷入口、最近记的 5 笔。
  */
 import { Link } from 'react-router-dom'
@@ -46,6 +46,11 @@ export function HomePage({ me }: { me: Me }) {
               </div>
               <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
                 报销单共 {s!.row_count} 行（上限 21 行，超了会拆成第二张）
+                {s!.car_km !== '0' && (
+                  <span className="block" data-testid="home-car">
+                    另有车补 {s!.car_km} 公里 {formatMoney(s!.car_amount)}，单独出车补单
+                  </span>
+                )}
               </p>
             </Card>
             {s!.ongoing.map((t) => (
@@ -54,7 +59,7 @@ export function HomePage({ me }: { me: Me }) {
             <div className="mb-3 grid grid-cols-3 gap-2">
               <Quick to="/trips/new" icon="plane" title="新建出差" sub="先建行程" />
               <Quick to="/new?mode=local" icon="shop" title="本地费用" sub="请客、住宿" gray />
-              <Quick icon="car" title="记车补" sub="即将上线" gray disabled />
+              <Quick to="/car/new" icon="car" title="记车补" sub="开私车" gray />
             </div>
           </div>
           <Card className="mb-3 pb-1">

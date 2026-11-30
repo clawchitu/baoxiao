@@ -218,7 +218,14 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       <PageHeader title={title} back={existing ? destination(initial) : '/'} />
       <form onSubmit={onSubmit} noValidate className="lg:max-w-[640px]">
         {readOnly && (
-          <Card className="mb-3 border-[#fde68a] bg-[#fffbeb] text-[15px] text-[#78350f]">这笔是车补的过路费，金额和日期请回车补页修改；这里可以补传发票。</Card>
+          <Card className="mb-3 border-[#fde68a] bg-[#fffbeb] text-[15px] text-[#78350f]">
+            这笔是车补的过路费，金额和日期请回车补页修改；这里可以补传发票。
+            {existing?.car_trip_id && (
+              <Link to={`/car/${existing.car_trip_id}`} className="mt-1.5 block font-semibold underline" data-testid="goto-car">
+                去车补页修改 ›
+              </Link>
+            )}
+          </Card>
         )}
         <fieldset disabled={readOnly || busy} className="min-w-0">
           <Seg
@@ -280,7 +287,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         </fieldset>
 
         <Label>附件</Label>
-        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} />
+        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} disabled={busy} />
         {!existing && <CardHint className="mt-2">保存时先存这笔账，再逐张上传附件。</CardHint>}
 
         <div className="h-4" />

@@ -1,8 +1,9 @@
 /*
  * 账本（设计稿 07）：[出差行程] 行程列表 → 行程详情；[本地费用] 按「客户 + 日期」成组（一组 = 报销单一行）；
- * [车补] 先占位（PR9）。标签和月份记在网址里（?tab=local&month=2026-11）。
+ * [车补] 按结束日归属的月份列车补，带公里总计、当前标准、金额（服务端算）。标签和月份记在网址里（?tab=car&month=2026-11）。
  */
 import { Link, useSearchParams } from 'react-router-dom'
+import { useCarTrips } from '@/api/car'
 import { useEntries, useTrips } from '@/api/ledger'
 import { Icon } from '@/components/Icons'
 import { AttachCounts, EntryLines, MonthPicker, Seg } from '@/components/ledger/Bits'
@@ -12,6 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint } from '@/components/ui/card'
 import { dateRange, dayLabel, isMonth, monthOf, monthShort, todayShanghai } from '@/lib/dates'
+import { placeText } from '@/lib/car'
 import { formatMoney } from '@/lib/money'
 
 type Tab = 'trips' | 'local' | 'car'
@@ -38,12 +40,7 @@ export function LedgerPage() {
       />
       {tab === 'trips' && <TripList />}
       {tab === 'local' && <LocalList month={month} onMonth={(m) => set({ month: m })} />}
-      {tab === 'car' && (
-        <Card className="text-center">
-          <p className="text-lg font-semibold">车补正在建设中</p>
-          <CardHint className="mt-1.5">下一个版本加上「记车补」。</CardHint>
-        </Card>
-      )}
+      {tab === 'car' && <CarList month={month} onMonth={(m) => set({ month: m })} />}
     </>
   )
 }
@@ -139,6 +136,67 @@ function LocalList({ month, onMonth }: { month: string; onMonth: (m: string) => 
         <Link to="/new?mode=local">
           <Icon name="plus" size={18} />
           记一笔本地费用
+        </Link>
+      </Button>
+    </>
+  )
+}
+
+function CarList({ month, onMonth }: { month: string; onMonth: (m: string) => void }) {
+  const q = useCarTrips(month)
+  return (
+    <>
+      <MonthPicker month={month} onChange={onMonth} className="lg:max-w-[480px]" />
+      {q.isPending ? (
+        <Loading />
+      ) : q.isError ? (
+        <ErrorCard error={q.error} onRetry={() => q.refetch()} />
+      ) : (
+        <>
+          <Card className="mb-3 border-[#cfe9e1] bg-[#f2faf7] lg:max-w-[480px]" data-testid="car-month-total">
+            <div className="flex items-center justify-between">
+              <span className="text-base font-bold">{monthShort(q.data.month)}车补（单独一张车补单）</span>
+              <b className="text-[22px] tabular-nums text-primary-dark">{formatMoney(q.data.amount)}</b>
+            </div>
+            <CardHint className="mt-0.5">
+              公里总计 {q.data.km_total} × {q.data.rate} 元/公里 · 按结束日算月份 · 不进主报销单
+            </CardHint>
+          </Card>
+          <div className="lg:grid lg:grid-cols-2 lg:gap-3">
+            {q.data.items.length === 0 && (
+              <Card className="mb-3 text-center text-[15px] text-muted-foreground lg:col-span-2">这个月还没有车补。</Card>
+            )}
+            {q.data.items.map((c) => (
+              <Link key={c.id} to={`/car/${c.id}`} className="mb-3 block lg:mb-0" data-testid="car-card">
+                <Card>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <b className="block truncate text-[17px]">{placeText(c.origin, c.destination, c.round_trip)}</b>
+                      <span className="text-sm text-muted-foreground">
+                        {dateRange(c.start_date, c.end_date)} · {c.km} 公里 · {c.work_content}
+                      </span>
+                    </div>
+                    <b className="flex-none text-lg tabular-nums">{formatMoney(c.amount)}</b>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+                    {c.trip && <Badge variant="gray">行程 {c.trip.region}</Badge>}
+                    {c.toll && (
+                      <Badge variant="gray">
+                        过路费 {formatMoney(c.toll.amount)}（记在交通费）
+                      </Badge>
+                    )}
+                    <span className={c.nav_count ? undefined : 'text-[#b45309]'}>{c.nav_count ? `导航截图 ${c.nav_count} 张` : '还没有导航截图'}</span>
+                  </div>
+                </Card>
+              </Link>
+            ))}
+          </div>
+        </>
+      )}
+      <Button asChild block className="mt-3 lg:max-w-[360px]">
+        <Link to="/car/new">
+          <Icon name="plus" size={18} />
+          记车补
         </Link>
       </Button>
     </>

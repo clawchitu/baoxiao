@@ -1,4 +1,6 @@
-"""附件：上传到某笔记账、切换发票 / 其他凭证、删除、带鉴权查看（plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节）。
+"""附件：上传到某笔记账（导航截图挂车补）、切换发票 / 其他凭证、删除、带鉴权查看。
+
+plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节。
 
 上传（REVIEW.md 12.3 第 5 条、第 8 条）：
 - 请求体就是文件本身（不走 multipart），边收边写进 FILES_DIR/tmp 的临时文件，同时算 sha256，不整个读进内存；
@@ -32,7 +34,7 @@ from ..errors import ApiError, not_found
 from ..storage.sniff import HEAD_BYTES, sniff
 
 router = APIRouter()
-a, e = db.attachments, db.entries
+a, e, ct = db.attachments, db.entries, db.car_trips
 
 MAX_SIZE = 15 * 1024 * 1024
 NAME_MAX = 100
@@ -54,10 +56,14 @@ def _clean_name(raw: str) -> str:
     return name[:NAME_MAX]
 
 
-def _take_existing(conn: sa.Connection, existing, entry_id: uuid.UUID, kind: str):
-    """同一个附件 id 重传（上次其实存上了、只是没收到响应）：挂的记账必须一样；类型以这次请求为准
+def _owner_of(row, owner: str) -> uuid.UUID | None:
+    return row.entry_id if owner == "entry" else row.car_trip_id
+
+
+def _take_existing(conn: sa.Connection, existing, owner: str, owner_id: uuid.UUID, kind: str):
+    """同一个附件 id 重传（上次其实存上了、只是没收到响应）：挂的记账（或车补）必须一样；类型以这次请求为准
     （用户可能在「没传上」的缩略图上把发票切成了凭证，不能悄悄留着旧类型）。"""
-    if existing.entry_id != entry_id:
+    if _owner_of(existing, owner) != owner_id:
         raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
     if existing.kind != kind:
         existing = conn.execute(
@@ -66,16 +72,20 @@ def _take_existing(conn: sa.Connection, existing, entry_id: uuid.UUID, kind: str
     return existing
 
 
-def _precheck(user_id: uuid.UUID, entry_id: uuid.UUID, att_id: uuid.UUID, kind: str) -> dict | None:
-    """记账必须是自己的（否则 404）；同一个附件 id 已经传过就直接返回那条（不再收文件，类型按这次的）。"""
+def _precheck(user_id: uuid.UUID, owner: str, owner_id: uuid.UUID, att_id: uuid.UUID, kind: str) -> dict | None:
+    """记账 / 车补必须是自己的（否则 404）；同一个附件 id 已经传过就直接返回那条（不再收文件，类型按这次的）。"""
+    parent = e if owner == "entry" else ct
     with db.tx() as conn:
-        if conn.execute(sa.select(e.c.id).where(e.c.user_id == user_id, e.c.id == entry_id)).first() is None:
+        if (
+            conn.execute(sa.select(parent.c.id).where(parent.c.user_id == user_id, parent.c.id == owner_id)).first()
+            is None
+        ):
             raise not_found()
         # 判重按 (user_id, id)：别人的附件 id 在这里查不到，落到写库时的主键冲突上返回 409
         existing = conn.execute(sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id).with_for_update()).first()
         if existing is None:
             return None
-        return ledger.attachment_json(_take_existing(conn, existing, entry_id, kind))
+        return ledger.attachment_json(_take_existing(conn, existing, owner, owner_id, kind))
 
 
 WRITE_BATCH = 1024 * 1024
@@ -124,6 +134,7 @@ async def _receive(request: Request, dst: Path) -> tuple[int, str, bytes]:
 
 
 def _insert(values: dict) -> tuple[sa.Row | None, bool]:
+    owner = "entry" if values.get("entry_id") is not None else "car_trip"
     try:
         with db.tx() as conn:
             row = conn.execute(
@@ -135,11 +146,12 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
             mine = conn.execute(
                 sa.select(a).where(a.c.user_id == values["user_id"], a.c.id == values["id"]).with_for_update()
             ).first()
-            if mine is not None and mine.entry_id == values["entry_id"]:
-                mine = _take_existing(conn, mine, values["entry_id"], values["kind"])
+            owner_id = values[f"{owner}_id"]
+            if mine is not None and _owner_of(mine, owner) == owner_id:
+                mine = _take_existing(conn, mine, owner, owner_id, values["kind"])
             return mine, False
     except sa.exc.IntegrityError:
-        # 收文件期间这笔记账被删了（组合外键挂不上）
+        # 收文件期间这笔记账 / 这条车补被删了（组合外键挂不上）
         raise not_found() from None
 
 
@@ -153,15 +165,34 @@ async def upload(
     kind: Literal["invoice", "other"] = "invoice",
     name: str = "",
 ) -> dict:
-    eid = ledger.parse_id(entry_id)
+    """记账的发票 / 其他凭证（车补的过路费记账也一样能加，L4）。"""
+    return await _upload("entry", ledger.parse_id(entry_id), request, response, user, id, kind, name)
+
+
+@router.post("/api/car-trips/{car_id}/attachments", status_code=201)
+async def upload_nav(
+    car_id: str,
+    request: Request,
+    response: Response,
+    user: Me,
+    id: str,  # noqa: A002 —— 客户端生成的附件 id
+    name: str = "",
+) -> dict:
+    """车补的导航截图（kind 固定 nav，不计单据张数）。"""
+    return await _upload("car_trip", ledger.parse_id(car_id), request, response, user, id, "nav", name)
+
+
+async def _upload(
+    owner: str, owner_id: uuid.UUID, request: Request, response: Response, user, raw_id: str, kind: str, name: str
+) -> dict:
     try:
-        att_id = uuid.UUID(id)
+        att_id = uuid.UUID(raw_id)
     except ValueError:
         raise ApiError(422, "invalid", "附件编号不对", fields=["id"]) from None
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_SIZE:
         raise too_large()
-    existing = await run_in_threadpool(_precheck, user.id, eid, att_id, kind)
+    existing = await run_in_threadpool(_precheck, user.id, owner, owner_id, att_id, kind)
     if existing is not None:
         response.status_code = 200
         return existing
@@ -188,7 +219,7 @@ async def upload(
     values = {
         "id": att_id,
         "user_id": user.id,
-        "entry_id": eid,
+        f"{owner}_id": owner_id,
         "kind": kind,
         "orig_name": _clean_name(name),
         "mime": mime,
@@ -205,7 +236,7 @@ async def upload(
     if not created:
         # 同一个附件 id 的两次上传同时到了：留先到的那份，删掉这份
         st.delete(key)
-        if row is None or row.entry_id != eid:
+        if row is None or _owner_of(row, owner) != owner_id:
             raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
         response.status_code = 200
     return ledger.attachment_json(row)

@@ -10,6 +10,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { AdminUsersPage } from '@/pages/AdminUsersPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { MePage } from '@/pages/MePage'
+import { EditCarTripPage, NewCarTripPage } from '@/pages/CarTripPage'
 import { EntriesTablePage } from '@/pages/EntriesTablePage'
 import { EditEntryPage, NewEntryPage } from '@/pages/EntryPage'
 import { HomePage } from '@/pages/HomePage'
@@ -51,6 +52,8 @@ const router = createBrowserRouter([
       { path: '/new', element: <NewEntryPage /> },
       { path: '/entries', element: <EntriesTablePage /> },
       { path: '/entries/:id', element: <EditEntryPage /> },
+      { path: '/car/new', element: <NewCarTripPage /> },
+      { path: '/car/:id', element: <EditCarTripPage /> },
       { path: '/trips/new', element: <TripNewPage /> },
       { path: '/trips/:id', element: <TripDetailPage /> },
       { path: '/settle', element: <SettlePage /> },

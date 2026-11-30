@@ -86,7 +86,9 @@ export type AttachmentKind = 'invoice' | 'other'
 export interface Attachment {
   id: string
   entry_id: string | null
-  kind: AttachmentKind
+  car_trip_id: string | null
+  /** nav：车补的导航截图（不计单据张数、不能切换） */
+  kind: AttachmentKind | 'nav'
   mime: string
   size: number
   orig_name: string
@@ -125,6 +127,7 @@ export interface Summary {
   row_count: number
   car_km: string
   car_amount: string
+  car_rate: string
   ongoing: OngoingTrip[]
   recent: Entry[]
 }
@@ -172,9 +175,9 @@ export const keys = {
   entry: (id: string) => ['entry', id] as const,
 }
 
-/** 记账、行程、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计都跟着变） */
+/** 记账、行程、车补、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计、过路费都跟着变） */
 export function invalidateLedger(qc: QueryClient) {
-  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry']) void qc.invalidateQueries({ queryKey: [k] })
+  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip']) void qc.invalidateQueries({ queryKey: [k] })
 }
 
 export function useSummary(month?: string) {
@@ -367,19 +370,30 @@ export function fileUrl(id: string): string {
   return `/api/attachments/${encodeURIComponent(id)}/file`
 }
 
+/** 附件挂在哪：记账（发票、其他凭证）或车补（导航截图） */
+export type AttachmentOwner = 'entry' | 'car_trip'
+
+export function uploadPath(owner: AttachmentOwner, ownerId: string, params: { id: string; kind: AttachmentKind; name: string }): string {
+  if (owner === 'car_trip') {
+    const qs = new URLSearchParams({ id: params.id, name: params.name })
+    return `/api/car-trips/${encodeURIComponent(ownerId)}/attachments?${qs}`
+  }
+  const qs = new URLSearchParams(params)
+  return `/api/entries/${encodeURIComponent(ownerId)}/attachments?${qs}`
+}
+
 /**
  * 上传一个附件（请求体就是文件本身）。用 XHR 是为了拿上传进度。
  * 附件 id 由调用方生成并在重试时复用：上一次其实传成功了只是没收到响应，重试不会多一张。
  */
 export function uploadAttachment(
-  entryId: string,
+  ownerId: string,
   file: Blob,
-  opts: { id: string; kind: AttachmentKind; name: string; onProgress?: (ratio: number) => void; signal?: AbortSignal },
+  opts: { id: string; kind: AttachmentKind; name: string; owner?: AttachmentOwner; onProgress?: (ratio: number) => void; signal?: AbortSignal },
 ): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    const qs = new URLSearchParams({ id: opts.id, kind: opts.kind, name: opts.name })
-    xhr.open('POST', `/api/entries/${encodeURIComponent(entryId)}/attachments?${qs}`)
+    xhr.open('POST', uploadPath(opts.owner ?? 'entry', ownerId, { id: opts.id, kind: opts.kind, name: opts.name }))
     xhr.withCredentials = true
     xhr.setRequestHeader('X-Requested-With', 'baoxiao')
     xhr.setRequestHeader('Accept', 'application/json')

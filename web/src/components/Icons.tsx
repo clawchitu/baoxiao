@@ -61,6 +61,12 @@ const paths = {
       <circle cx="16.5" cy="13.5" r="1" />
     </>
   ),
+  map: (
+    <>
+      <path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" />
+      <path d="M9 4v14M15 6v14" />
+    </>
+  ),
   cam: (
     <>
       <path d="M4 8h3l2-3h6l2 3h3v11H4z" />

@@ -38,12 +38,12 @@ def parse_id(raw: str) -> uuid.UUID:
         raise not_found() from None
 
 
-def parse_amount(field: str, raw: str) -> Decimal:
+def parse_amount(field: str, raw: str, label: str | None = None) -> Decimal:
     """一个金额框：空串算 0；只收不带符号的十进制数，最多两位小数（多了拒绝，plan.md PR7 验收）。"""
     s = raw.strip()
     if s == "":
         return ZERO
-    label = AMOUNT_LABELS[field]
+    label = label or AMOUNT_LABELS[field]
     if not _AMOUNT_RE.fullmatch(s):
         if re.fullmatch(r"[0-9]+\.[0-9]{3,}", s):
             msg = f"{label}最多两位小数"
@@ -264,6 +264,7 @@ def attachment_json(x) -> dict:
     return {
         "id": str(x.id),
         "entry_id": str(x.entry_id) if x.entry_id else None,
+        "car_trip_id": str(x.car_trip_id) if x.car_trip_id else None,
         "kind": x.kind,
         "mime": x.mime,
         "size": x.size,
