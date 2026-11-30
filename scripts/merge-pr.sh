@@ -6,13 +6,15 @@
 # 合并条件（缺一样就拒绝）：
 #   1. PR 是 open、不是草稿、没有冲突，目标分支是 main。
 #   2. server-ci、web-ci：PR 当前 head 上最近一次运行必须成功。
-#   3. image：head 上出现过就必须成功（每个 PR 都会触发）。
+#   3. image：head 上必须成功（每个 PR 都会触发；镜像构建和空闲内存验收在这里）。
 #   4. PR 评论里，在当前 head 推上来之后，有以「Codex 审核：通过」开头的评论和以「Opus 审核：通过」开头的评论。
+#      只认评审账号（REVIEWER，默认 clawchitu）发的评论：仓库是公开的，别人发的「审核：通过」不算（PR #1 Codex 建议 1）。
 #      每一方以最后一条「X 审核：」开头的评论为准（后来又写了「不通过」就不算过）。有新提交后旧的通过作废。
 #   合并方式：squash，--match-head-commit 防止检查和合并之间有人再推。
 set -euo pipefail
 
 REPO="${REPO:-clawchitu/baoxiao}"
+REVIEWER="${REVIEWER:-clawchitu}"
 pr="${1:-}"
 dry=0
 shift || true
@@ -73,7 +75,7 @@ check_ci() {
 }
 check_ci server-ci 1
 check_ci web-ci 1
-check_ci image 0
+check_ci image 1
 
 # ---- 评审评论 ----
 # 「当前 head 推上来的时间」：取 head 提交上最早的 check suite 创建时间；拿不到就退回用提交时间。
@@ -83,7 +85,8 @@ if [ -z "$pushed_at" ]; then
 fi
 echo "  head 推送时间约 $pushed_at"
 
-comments=$(gh api --paginate "repos/$REPO/issues/$pr/comments?per_page=100" --jq '.[] | {created_at, body}' | jq -s .)
+comments=$(gh api --paginate "repos/$REPO/issues/$pr/comments?per_page=100" --jq '.[] | {created_at, body, user: .user.login}' \
+  | jq -s --arg r "$REVIEWER" '[.[] | select(.user == $r)]')
 
 last_review() {
   jq -r --arg who "$1" --arg t "$pushed_at" '

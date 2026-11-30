@@ -213,7 +213,7 @@ LLM 评审最常见的两个毛病：把小事当大事提；凭函数名或想�
 
 React + Vite + Tailwind 4 + shadcn/ui 前端，FastAPI + Postgres 16 服务端，一个容器部署在 huang-shop ECS（和元辉账本共用一台机器、一个 Postgres 实例，单独的库和角色）。用户是几个人，手机优先。计划和裁决见 `docs/plan.md`（与设计稿冲突时以 plan 为准），业务规则见 `docs/design/design.md` 第 4、5、6、8 节。把关人：Chitu。
 
-CI：`server-ci`（ruff、pytest 连真实 Postgres 16）、`web-ci`（oxlint、tsc、vitest、vite build）、`image`（构建生产镜像、起容器冒烟、空闲内存 < 120 MB）。`main` 开了分支保护：必须走 PR、`server-ci` 和 `web-ci` 必须绿、管理员也不能直接推。合并只用 `scripts/merge-pr.sh <PR号>`（它另外检查 `image` 和两路评审评论）。
+CI：`server-ci`（ruff、pytest 连真实 Postgres 16）、`web-ci`（oxlint、tsc、vitest、vite build）、`image`（构建生产镜像、起容器冒烟、空闲内存 < 120 MB）。`main` 开了分支保护：必须走 PR、`server-ci`、`web-ci`、`image` 必须绿、管理员也不能直接推。合并只用 `scripts/merge-pr.sh <PR号>`（它另外检查两路评审评论）。
 
 ### 12.1 必须修类别（五类）
 
@@ -263,7 +263,7 @@ CI：`server-ci`（ruff、pytest 连真实 Postgres 16）、`web-ci`（oxlint、
 
 ### 12.7 和 `scripts/merge-pr.sh` 的对应
 
-- 合并脚本要求：PR open、非草稿、无冲突、目标 `main`；`server-ci`、`web-ci` 在当前 head 上成功；`image` 在 head 上出现过就必须成功；当前 head 推上来之后有以「Codex 审核：通过」开头的评论和以「Opus 审核：通过」开头的评论，每一方以最后一条「X 审核：」开头的评论为准。
+- 合并脚本要求：PR open、非草稿、无冲突、目标 `main`；`server-ci`、`web-ci`、`image` 在当前 head 上成功；当前 head 推上来之后有以「Codex 审核：通过」开头的评论和以「Opus 审核：通过」开头的评论，每一方以最后一条「X 审核：」开头的评论为准，且只认评审账号 `clawchitu` 发的评论（仓库公开，别人发的不算）。
 - 通过评论第一行写「X 审核：通过（第 N 轮，<head 短号>）」，第二行起写「必须修 N 条，建议 M 条……」和正文。不通过第一行写「X 审核：不通过」。
 - 每一路最多 3 轮；第 3 轮后仍有必须修按第 6.1 节收口。
 - 纯文档的 PR（不含任何代码、脚本、工作流）可以只走 Opus 只读审，Codex 那条写「Codex 审核：通过（纯文档，免代码评审）」让脚本放行。
