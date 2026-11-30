@@ -31,7 +31,7 @@ async function signUp(page: Page, phone: string) {
 test('记往返车补带过路费 → 账本出现「来自车补」的交通费 → 改过路费 → 清空过路费后那笔消失', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
   const shots = `e2e-screenshots/${info.project.name}`
-  await signUp(page, isMobile ? '13800000701' : '13800000801')
+  await signUp(page, isMobile ? '13800000901' : '13800001001')
   const today = shanghaiToday()
   const month = today.slice(0, 7)
   const start = addDays(today, -1)
@@ -125,7 +125,7 @@ test('记往返车补带过路费 → 账本出现「来自车补」的交通费
 
 test('高德算（接口用录好的结果代替）：有候选先点选 → 往返填 279、切单程变 140 → 保存记成 amap', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
-  await signUp(page, isMobile ? '13800000702' : '13800000802')
+  await signUp(page, isMobile ? '13800000902' : '13800001002')
   // e2e 服务端没配 Key：开关和算距离的接口在浏览器里拦下来，回服务端同样格式的结果（服务端逻辑见 tests/test_amap.py）
   await page.route('**/api/config', (route) => route.fulfill({ json: { amap: true } }))
   const asked: Record<string, unknown>[] = []
@@ -189,4 +189,27 @@ test('高德算（接口用录好的结果代替）：有候选先点选 → 往
   await expect(page.getByTestId('car-card')).toContainText('285 公里')
   const after = await (await page.request.get(`/api/car-trips?month=${month}`)).json()
   expect(after.items[0]).toMatchObject({ km: '285', km_source: 'amap_edited' })
+})
+
+test('导航截图没传上后又改了公里数：点「先不传了」时改动也存上（同记一笔，PR #6 评审的同类位置）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000903' : '13800001003')
+  const today = shanghaiToday()
+  await page.goto('/car/new')
+  await page.getByLabel('起点').fill('无锡')
+  await page.getByLabel('终点').fill('苏州')
+  await page.getByLabel('行驶公里数').fill('100')
+  await page.getByLabel('工作内容').fill('送样品')
+  await page.getByTestId('pick-nav').setInputFiles({ name: '导航.png', mimeType: 'image/png', buffer: PNG })
+  await page.route('**/api/car-trips/*/attachments?*', (route) => route.abort('internetdisconnected'))
+  await page.getByTestId('save-car').click()
+  await expect(page.getByText('1 张没传上')).toBeVisible()
+  await expect(page.getByRole('button', { name: '先不传了' })).toBeVisible()
+  // 车补已经存上；这时又改了公里数
+  await page.getByLabel('行驶公里数').fill('120')
+  await page.getByRole('button', { name: '先不传了' }).click()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  const list = await (await page.request.get(`/api/car-trips?month=${today.slice(0, 7)}`)).json()
+  expect(list.items).toHaveLength(1)
+  expect(list.items[0]).toMatchObject({ km: '120', nav_count: 0, amount: '180.00' })
 })
