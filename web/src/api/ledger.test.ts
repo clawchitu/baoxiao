@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest'
+import { sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
+
+const entry: Entry = {
+  id: 'e1',
+  mode: 'trip',
+  trip_id: 't1',
+  trip: null,
+  client: null,
+  date: '2026-11-30',
+  amt_transport: '128.50',
+  amt_lodging: '0.00',
+  amt_entertain: '0.00',
+  amt_office: '0.00',
+  total: '128.50',
+  description: '售后',
+  car_trip_id: null,
+  invoice_count: 0,
+  other_count: 0,
+  created_at: '',
+  updated_at: '',
+}
+const input: EntryInput = {
+  mode: 'trip',
+  trip_id: 't1',
+  client: null,
+  date: '2026-11-30',
+  amt_transport: '128.50',
+  amt_lodging: '',
+  amt_entertain: '',
+  amt_office: '',
+  description: ' 售后 ',
+}
+
+describe('sameAsInput：重试时 POST 返回的旧记录和现在要存的是否一样', () => {
+  it('空框等于 0、摘要去首尾空格后一样', () => {
+    expect(sameAsInput(entry, input)).toBe(true)
+  })
+  it('改了金额、日期、模式都算不一样（要再 PUT 一次）', () => {
+    expect(sameAsInput(entry, { ...input, amt_transport: '128.60' })).toBe(false)
+    expect(sameAsInput(entry, { ...input, date: '2026-11-29' })).toBe(false)
+    expect(sameAsInput(entry, { ...input, mode: 'local', trip_id: null, client: '客户' })).toBe(false)
+  })
+})
+
+describe('sameInputs：保存后表单又改过没有', () => {
+  it('空框和 0.00、摘要首尾空格不算改过', () => {
+    expect(sameInputs(input, { ...input, amt_lodging: '', description: '售后' })).toBe(true)
+  })
+  it('改了金额、客户、日期算改过', () => {
+    expect(sameInputs(input, { ...input, amt_office: '99.00' })).toBe(false)
+    expect(sameInputs(input, { ...input, date: '2026-11-01' })).toBe(false)
+    const local = { ...input, mode: 'local' as const, trip_id: null, client: '甲' }
+    expect(sameInputs(local, { ...local, client: ' 甲 ' })).toBe(true)
+    expect(sameInputs(local, { ...local, client: '乙' })).toBe(false)
+  })
+})
+
+describe('sameTrip：POST 拿回的是不是这次要存的行程', () => {
+  const t = { region: '南京', start_date: '2026-11-10', end_date: '2026-11-10' }
+  it('返回日留空等于出发日、地点去空格', () => {
+    expect(sameTrip(t, { region: ' 南京 ', start_date: '2026-11-10', end_date: null })).toBe(true)
+    expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: '2026-11-11' })).toBe(false)
+  })
+})

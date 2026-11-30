@@ -1,0 +1,111 @@
+/** 记账页面共用的小块：分段切换、快捷选项、月份切换、统计小格、一笔记账的类别行。 */
+import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { AMOUNT_FIELDS, CATEGORY_SHORT, type Entry } from '@/api/ledger'
+import { Icon } from '@/components/Icons'
+import { addMonths, monthLabel } from '@/lib/dates'
+import { formatMoney } from '@/lib/money'
+import { cn } from '@/lib/utils'
+
+/** 分段切换（设计稿 .seg） */
+export function Seg<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  className,
+}: {
+  value: T
+  options: { value: T; label: string; disabled?: boolean }[]
+  onChange: (v: T) => void
+  label: string
+  className?: string
+}) {
+  return (
+    <div role="tablist" aria-label={label} className={cn('flex rounded-[10px] bg-muted p-1', className)}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="tab"
+          aria-selected={o.value === value}
+          disabled={o.disabled}
+          onClick={() => onChange(o.value)}
+          className={cn(
+            'flex h-11 flex-1 items-center justify-center rounded-[7px] text-base font-semibold text-muted-foreground disabled:opacity-50',
+            o.value === value && 'bg-card text-foreground shadow-[0_1px_3px_rgba(0,0,0,.1)]',
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** 快捷选项（设计稿 .chip） */
+export function Chip({ on, children, onClick, className }: { on?: boolean; children: ReactNode; onClick?: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn(
+        'flex h-9 items-center rounded-lg border border-border bg-card px-3.5 text-[15px]',
+        on && 'border-primary bg-[#f2faf7] font-semibold text-primary-dark',
+        className,
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** 月份切换（设计稿 .month-pick） */
+export function MonthPicker({ month, onChange, className }: { month: string; onChange: (m: string) => void; className?: string }) {
+  return (
+    <div className={cn('mb-3 flex h-14 items-center justify-between rounded-[10px] border border-border bg-card px-2.5', className)}>
+      <button type="button" aria-label="上个月" className="flex size-11 items-center justify-center rounded-xl bg-muted" onClick={() => onChange(addMonths(month, -1))}>
+        <Icon name="left" size={18} />
+      </button>
+      <b className="text-[19px] tabular-nums">{monthLabel(month)}</b>
+      <button type="button" aria-label="下个月" className="flex size-11 items-center justify-center rounded-xl bg-muted" onClick={() => onChange(addMonths(month, 1))}>
+        <Icon name="right" size={18} />
+      </button>
+    </div>
+  )
+}
+
+export function Stat({ label, value, className }: { label: string; value: ReactNode; className?: string }) {
+  return (
+    <div className={cn('rounded-xl bg-muted p-2.5', className)}>
+      <span className="text-sm text-muted-foreground">{label}</span>
+      <b className="mt-0.5 block text-lg tabular-nums">{value}</b>
+    </div>
+  )
+}
+
+/** 一笔记账按类别拆成几行（设计稿 .line）：「交通 售后 · 去程机票  680.00」，点进去改 */
+export function EntryLines({ entry, className }: { entry: Entry; className?: string }) {
+  const cats = AMOUNT_FIELDS.filter((f) => !/^0+(\.0+)?$/.test(entry[f]))
+  return (
+    <Link to={`/entries/${entry.id}`} className={cn('block hover:bg-muted/60', className)} aria-label={`改这笔：${entry.description || entry.total}`}>
+      {cats.map((f) => (
+        <div key={f} className="flex items-center justify-between gap-2 border-t border-[#f3f4f6] px-4 py-2.5 text-[15.5px]">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="flex-none rounded-md bg-[#f1f2f4] px-2 py-0.5 text-[12.5px] font-bold text-[#374151]">{CATEGORY_SHORT[f]}</span>
+            <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
+            {entry.car_trip_id && <span className="flex-none rounded-md bg-[#fef3c7] px-1.5 text-xs font-semibold text-[#b45309]">来自车补</span>}
+          </span>
+          <b className="flex-none tabular-nums">{formatMoney(entry[f], { symbol: false })}</b>
+        </div>
+      ))}
+    </Link>
+  )
+}
+
+export function AttachCounts({ invoices, others, className }: { invoices: number; others: number; className?: string }) {
+  if (!invoices && !others) return <span className={cn('text-[#b45309]', className)}>还没有发票</span>
+  const parts = [invoices ? `发票 ${invoices} 张` : '', others ? `凭证 ${others} 份` : ''].filter(Boolean)
+  return <span className={className}>{parts.join(' · ')}</span>
+}

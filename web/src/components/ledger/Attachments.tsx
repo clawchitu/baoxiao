@@ -1,0 +1,305 @@
+/*
+ * 附件（plan.md PR8、L6-11、O5、O7；design.md 第 7 节、第 8 节第 14 条）：
+ * - 手机：「拍发票」「拍其他凭证」（调后置相机）、「从相册选」（多选）、「选文件（PDF）」；
+ *   电脑：在这一笔的编辑框里拖拽或点选（不做全局拖拽区）。
+ * - 先在浏览器里压缩（lib/shrink.ts），再逐个上传、带进度；附件 id 客户端生成，重试不会多一张。
+ *   新记一笔时先存记账再传附件；传失败的显示「N 张没传上，点重试」。
+ * - 已传的显示缩略图（点进一笔才加载，服务端不做缩略图），标签点一下「发票 ⇄ 凭证」切换，PDF 点开在新页里看。
+ */
+import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type Ref } from 'react'
+import { fileUrl, useDeleteAttachment, useSetAttachmentKind, type Attachment, type AttachmentKind } from '@/api/ledger'
+import { Icon, type IconName } from '@/components/Icons'
+import { Seg } from '@/components/ledger/Bits'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
+import type { PendingFile, UploadQueue } from '@/lib/uploadQueue'
+import { cn } from '@/lib/utils'
+
+const KIND_LABEL: Record<AttachmentKind, string> = { invoice: '发票', other: '凭证' }
+
+function isPdf(f: { type?: string; mime?: string; name?: string }): boolean {
+  return (f.type ?? f.mime ?? '') === 'application/pdf' || /\.pdf$/i.test(f.name ?? '')
+}
+
+export function AttachmentPanel({
+  queue,
+  attachments,
+  entryId,
+  onAdded,
+  inlineRetry = true,
+}: {
+  queue: UploadQueue
+  /** 已经传上去的（编辑一笔时） */
+  attachments: Attachment[]
+  /** 记账已经存过（编辑时）：选了文件马上传；新记一笔时为 undefined，等保存后再传 */
+  entryId?: string
+  onAdded?: () => void
+  /** 页面自己放了「重试上传」按钮（要先存改动）时为 false，这里只报数不放重试 */
+  inlineRetry?: boolean
+}) {
+  const inputs = {
+    camInvoice: useRef<HTMLInputElement>(null),
+    camOther: useRef<HTMLInputElement>(null),
+    album: useRef<HTMLInputElement>(null),
+    pdf: useRef<HTMLInputElement>(null),
+    desk: useRef<HTMLInputElement>(null),
+  }
+  const [dropKind, setDropKind] = useState<AttachmentKind>('invoice')
+  const [dragging, setDragging] = useState(false)
+  const [toDelete, setToDelete] = useState<Attachment | null>(null)
+  const setKind = useSetAttachmentKind()
+  const del = useDeleteAttachment()
+
+  const addFiles = (files: FileList | null, kind: AttachmentKind) => {
+    if (!files || !files.length) return
+    queue.add(files, kind)
+    onAdded?.()
+  }
+  // 编辑已存在的一笔：选了就传
+  useEffect(() => {
+    if (entryId && queue.items.some((x) => x.status === 'waiting')) void queue.run(entryId)
+  }, [entryId, queue])
+
+  const failed = queue.items.filter((x) => x.status === 'failed')
+  const retryable = failed.filter((x) => !x.fatal)
+
+  const onDrop = (ev: DragEvent) => {
+    ev.preventDefault()
+    setDragging(false)
+    addFiles(ev.dataTransfer.files, dropKind)
+  }
+
+  return (
+    <div>
+      <HiddenPicker ref={inputs.camInvoice} accept="image/*" capture="environment" testid="pick-cam-invoice" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker ref={inputs.camOther} accept="image/*" capture="environment" testid="pick-cam-other" onFiles={(f) => addFiles(f, 'other')} />
+      <HiddenPicker ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker ref={inputs.pdf} accept="application/pdf,.pdf" multiple testid="pick-pdf" onFiles={(f) => addFiles(f, 'invoice')} />
+      <HiddenPicker ref={inputs.desk} accept="image/*,application/pdf,.pdf" multiple testid="pick-desk" onFiles={(f) => addFiles(f, dropKind)} />
+
+      {/* 手机 */}
+      <div className="grid grid-cols-2 gap-2.5 lg:hidden">
+        <PickButton icon="cam" title="拍发票" sub="算单据张数" soft onClick={() => inputs.camInvoice.current?.click()} />
+        <PickButton icon="clip" title="拍其他凭证" sub="付款截图等，不计数" onClick={() => inputs.camOther.current?.click()} />
+        <PickButton icon="image" title="从相册选" sub="可多选，默认算发票" onClick={() => inputs.album.current?.click()} />
+        <PickButton icon="file" title="选文件（PDF）" sub="电子发票" onClick={() => inputs.pdf.current?.click()} />
+      </div>
+
+      {/* 电脑：只在这一笔的编辑框里拖拽 */}
+      <div className="hidden lg:block">
+        <Seg
+          label="拖进来的算"
+          className="mb-2.5"
+          value={dropKind}
+          onChange={setDropKind}
+          options={[
+            { value: 'invoice', label: '发票' },
+            { value: 'other', label: '其他凭证' },
+          ]}
+        />
+        <button
+          type="button"
+          data-testid="drop-zone"
+          onClick={() => inputs.desk.current?.click()}
+          onDragOver={(ev) => {
+            ev.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+          className={cn(
+            'w-full rounded-2xl border-2 border-dashed border-[#9fd3c4] bg-[#f2faf7] p-5 text-center text-primary-dark',
+            dragging && 'border-primary bg-accent',
+          )}
+        >
+          <Icon name="dl" size={30} className="mx-auto" />
+          <b className="mb-0.5 mt-1.5 block text-base">把{KIND_LABEL[dropKind]}拖到这里</b>
+          <span className="text-[13.5px]">或点击选择文件（图片、PDF）</span>
+        </button>
+      </div>
+
+      {(attachments.length > 0 || queue.items.length > 0) && (
+        <div className="mt-3 flex flex-wrap gap-2.5" data-testid="thumbs">
+          {attachments.map((a) => (
+            <Thumb
+              key={a.id}
+              name={a.orig_name}
+              pdf={isPdf(a)}
+              src={isPdf(a) ? undefined : fileUrl(a.id)}
+              href={fileUrl(a.id)}
+              kind={a.kind}
+              busy={setKind.isPending && setKind.variables?.id === a.id}
+              onToggle={() => setKind.mutate({ id: a.id, kind: a.kind === 'invoice' ? 'other' : 'invoice' })}
+              onRemove={() => setToDelete(a)}
+            />
+          ))}
+          {queue.items.map((p) => (
+            <Thumb
+              key={p.key}
+              name={p.file.name}
+              pdf={isPdf(p.file)}
+              src={p.preview}
+              kind={p.kind}
+              pending={p}
+              onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
+              onRemove={p.status === 'uploading' ? undefined : () => void queue.discard(p.key)}
+            />
+          ))}
+        </div>
+      )}
+
+      {failed.length > 0 && (
+        <div role="alert" className="mt-3 rounded-xl bg-[#fef3c7] px-3 py-2.5 text-[14px] leading-relaxed text-[#78350f]" data-testid="upload-failed">
+          {failed.length} 张没传上
+          {retryable.length > 0 && entryId && inlineRetry && (
+            <>
+              ，
+              <button
+                type="button"
+                className="font-bold underline"
+                onClick={() => {
+                  queue.requeueFailed()
+                  void queue.run(entryId)
+                }}
+              >
+                点重试
+              </button>
+            </>
+          )}
+          {failed.some((x) => x.fatal) && <span className="block">格式不对或太大的传不了，请删掉换一张。</span>}
+        </div>
+      )}
+
+      <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
+        <DialogContent>
+          <DialogTitle>删除这张{toDelete ? KIND_LABEL[toDelete.kind] : ''}？</DialogTitle>
+          <DialogDescription>删了不能恢复。</DialogDescription>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="ghost" size="sm">
+                取消
+              </Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={del.isPending}
+              onClick={() => toDelete && del.mutate(toDelete.id, { onSuccess: () => setToDelete(null) })}
+            >
+              删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+function PickButton({ icon, title, sub, soft, onClick }: { icon: IconName; title: string; sub: string; soft?: boolean; onClick: () => void }) {
+  return (
+    <Button variant={soft ? 'soft' : 'ghost'} className="h-16 flex-col gap-0.5 px-2 text-[15px]" onClick={onClick}>
+      <span className="flex items-center gap-1.5">
+        <Icon name={icon} size={20} />
+        {title}
+      </span>
+      <small className="text-xs font-medium text-muted-foreground">{sub}</small>
+    </Button>
+  )
+}
+
+function Thumb({
+  name,
+  pdf,
+  src,
+  href,
+  kind,
+  pending,
+  busy,
+  onToggle,
+  onRemove,
+}: {
+  name: string
+  pdf: boolean
+  src?: string
+  href?: string
+  kind: AttachmentKind
+  pending?: PendingFile
+  busy?: boolean
+  onToggle?: () => void
+  onRemove?: () => void
+}) {
+  const img = (
+    <div className="relative size-[78px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
+      {src && !pdf ? (
+        <img src={src} alt={name || '附件'} loading="lazy" className="size-full object-cover" />
+      ) : (
+        <span className="flex size-full flex-col items-center justify-center text-xs font-bold text-[#4b5563]">
+          <Icon name="file" size={26} />
+          PDF
+        </span>
+      )}
+      {pending && pending.status !== 'failed' && (
+        <span className="absolute inset-x-1.5 bottom-1.5 h-1.5 overflow-hidden rounded bg-white/80">
+          <span className="block h-full bg-primary transition-[width]" style={{ width: `${Math.round(pending.progress * 100)}%` }} />
+        </span>
+      )}
+      {pending?.status === 'failed' && <span className="absolute inset-0 flex items-center justify-center bg-white/70 text-xs font-bold text-destructive">没传上</span>}
+    </div>
+  )
+  return (
+    <div className="relative w-[78px]" data-testid={pending ? 'thumb-pending' : 'thumb'} title={pending?.error}>
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer" aria-label={`查看 ${name || '附件'}`}>
+          {img}
+        </a>
+      ) : (
+        img
+      )}
+      {onRemove && (
+        <button
+          type="button"
+          aria-label={`删除 ${name || '附件'}`}
+          onClick={onRemove}
+          className="absolute -right-2 -top-2 flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-xs"
+        >
+          <Icon name="x" size={14} />
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={!onToggle || busy}
+        onClick={onToggle}
+        aria-label={`${KIND_LABEL[kind]}，点一下改成${KIND_LABEL[kind === 'invoice' ? 'other' : 'invoice']}`}
+        data-kind={kind}
+        className={cn(
+          'mt-1.5 block w-full rounded-lg py-1 text-center text-[12.5px] font-bold disabled:opacity-60',
+          kind === 'invoice' ? 'bg-accent text-primary-dark' : 'bg-[#f1f2f4] text-[#4b5563]',
+        )}
+      >
+        {KIND_LABEL[kind]} ⇄
+      </button>
+      {pending?.error && <p className="mt-1 text-[11px] leading-tight text-destructive">{pending.error}</p>}
+    </div>
+  )
+}
+
+function HiddenPicker({
+  ref,
+  testid,
+  onFiles,
+  ...props
+}: { ref: Ref<HTMLInputElement>; testid: string; onFiles: (f: FileList | null) => void } & InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      ref={ref}
+      type="file"
+      className="hidden"
+      data-testid={testid}
+      onChange={(ev) => {
+        onFiles(ev.target.files)
+        ev.target.value = ''
+      }}
+      {...props}
+    />
+  )
+}

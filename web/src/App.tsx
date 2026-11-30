@@ -10,7 +10,13 @@ import { Toaster } from '@/components/ui/sonner'
 import { AdminUsersPage } from '@/pages/AdminUsersPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { MePage } from '@/pages/MePage'
-import { HomePage, LedgerPage, NewEntryPage, NoAccess, NotFound, SettlePage } from '@/pages/Placeholders'
+import { EntriesTablePage } from '@/pages/EntriesTablePage'
+import { EditEntryPage, NewEntryPage } from '@/pages/EntryPage'
+import { HomePage } from '@/pages/HomePage'
+import { LedgerPage } from '@/pages/LedgerPage'
+import { NoAccess, NotFound, SettlePage } from '@/pages/Placeholders'
+import { TripDetailPage } from '@/pages/TripDetailPage'
+import { TripNewPage } from '@/pages/TripNewPage'
 import { SetPasswordPage } from '@/pages/SetPasswordPage'
 
 /** 要登录的页面：先取当前用户；401 时 api 客户端已经跳去 /login（带上原地址） */
@@ -43,6 +49,10 @@ const router = createBrowserRouter([
       { path: '/', element: <WithMe render={(me) => <HomePage me={me} />} /> },
       { path: '/ledger', element: <LedgerPage /> },
       { path: '/new', element: <NewEntryPage /> },
+      { path: '/entries', element: <EntriesTablePage /> },
+      { path: '/entries/:id', element: <EditEntryPage /> },
+      { path: '/trips/new', element: <TripNewPage /> },
+      { path: '/trips/:id', element: <TripDetailPage /> },
       { path: '/settle', element: <SettlePage /> },
       { path: '/me', element: <WithMe render={(me) => <MePage me={me} />} /> },
       { path: '/admin/*', element: <WithMe admin render={(me) => <AdminUsersPage me={me} />} /> },

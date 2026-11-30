@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import errors, logredact
 from .auth.csrf import csrf_guard
-from .routes import admin_users, auth, me, password_links
+from .routes import admin_users, attachments, auth, entries, me, password_links, suggest, summary, trips
 
 WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).resolve().parents[2] / "web" / "dist"))
 
@@ -53,7 +53,17 @@ def healthz() -> dict:
     return {"ok": True}
 
 
-for r in (auth.router, me.router, password_links.router, admin_users.router):
+for r in (
+    auth.router,
+    me.router,
+    password_links.router,
+    admin_users.router,
+    trips.router,
+    entries.router,
+    attachments.router,
+    suggest.router,
+    summary.router,
+):
     app.include_router(r)
 
 

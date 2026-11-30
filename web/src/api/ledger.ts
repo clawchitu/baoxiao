@@ -1,0 +1,411 @@
+/** 记账相关接口（server/app/routes/trips.py、entries.py、attachments.py、suggest.py、summary.py）和 TanStack Query 钩子。
+ *  金额全部是字符串（"450.50"），补贴、合计、发票张数都由服务端算好。 */
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { api, ApiError, NETWORK_MESSAGE } from './client'
+
+export type AmountField = 'amt_transport' | 'amt_lodging' | 'amt_entertain' | 'amt_office'
+export const AMOUNT_FIELDS: AmountField[] = ['amt_transport', 'amt_lodging', 'amt_entertain', 'amt_office']
+export const AMOUNT_LABELS: Record<AmountField, string> = {
+  amt_transport: '交通费',
+  amt_lodging: '住宿费',
+  amt_entertain: '招待费',
+  amt_office: '办公费',
+}
+export const CATEGORY_SHORT: Record<AmountField, string> = {
+  amt_transport: '交通',
+  amt_lodging: '住宿',
+  amt_entertain: '招待',
+  amt_office: '办公',
+}
+
+export interface SubsidyInfo {
+  nights: number
+  subsidy: string
+  subsidy_month: string
+  cross_month: boolean
+}
+
+export interface Trip extends SubsidyInfo {
+  id: string
+  region: string
+  start_date: string
+  end_date: string
+  created_at: string
+  updated_at: string
+}
+
+export interface Totals {
+  amt_transport: string
+  amt_lodging: string
+  amt_entertain: string
+  amt_office: string
+  expense: string
+  invoice_count: number
+  other_count: number
+}
+
+export interface TripTotals extends Totals {
+  subsidy: string
+  total: string
+}
+
+export interface TripListItem extends Trip {
+  entry_count: number
+  totals: TripTotals
+}
+
+export interface TripBrief {
+  id: string
+  region: string
+  start_date: string
+  end_date: string
+}
+
+export interface Entry {
+  id: string
+  mode: 'trip' | 'local'
+  trip_id: string | null
+  trip: TripBrief | null
+  client: string | null
+  date: string
+  amt_transport: string
+  amt_lodging: string
+  amt_entertain: string
+  amt_office: string
+  total: string
+  description: string
+  car_trip_id: string | null
+  invoice_count: number
+  other_count: number
+  created_at: string
+  updated_at: string
+}
+
+export type AttachmentKind = 'invoice' | 'other'
+
+export interface Attachment {
+  id: string
+  entry_id: string | null
+  kind: AttachmentKind
+  mime: string
+  size: number
+  orig_name: string
+  created_at: string
+}
+
+export interface EntryDetail extends Entry {
+  attachments: Attachment[]
+}
+
+export interface TripDetail {
+  trip: Trip
+  days: { date: string; in_trip: boolean; totals: Totals; entries: Entry[] }[]
+  totals: TripTotals
+}
+
+export interface EntryList {
+  month: string | null
+  trip_groups: { trip: Trip; totals: Totals; entries: Entry[] }[]
+  local_groups: { client: string; date: string; totals: Totals; entries: Entry[] }[]
+  totals: Totals
+}
+
+export interface OngoingTrip extends Trip {
+  day_index: number
+  expense_total: string
+}
+
+export interface Summary {
+  month: string
+  today: string
+  total: string
+  expense: string
+  subsidy: string
+  invoice_count: number
+  row_count: number
+  car_km: string
+  car_amount: string
+  ongoing: OngoingTrip[]
+  recent: Entry[]
+}
+
+export interface DeletePreview {
+  entries: number
+  attachments: number
+  car_trips: number
+}
+
+export interface TripInput {
+  region: string
+  start_date: string
+  end_date: string | null
+}
+
+export interface EntryInput {
+  mode: 'trip' | 'local'
+  trip_id: string | null
+  client: string | null
+  date: string
+  amt_transport: string
+  amt_lodging: string
+  amt_entertain: string
+  amt_office: string
+  description: string
+}
+
+/** 客户端生成的 id（记账、附件）：重试时用同一个，服务端不会记两次 */
+export function newId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  // 老 iOS（< 15.4）没有 randomUUID：按 RFC 4122 v4 自己拼
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+export const keys = {
+  summary: (month?: string) => ['summary', month ?? 'current'] as const,
+  trips: ['trips'] as const,
+  trip: (id: string) => ['trip', id] as const,
+  entries: (month: string) => ['entries', month] as const,
+  entry: (id: string) => ['entry', id] as const,
+}
+
+/** 记账、行程、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计都跟着变） */
+export function invalidateLedger(qc: QueryClient) {
+  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry']) void qc.invalidateQueries({ queryKey: [k] })
+}
+
+export function useSummary(month?: string) {
+  return useQuery({
+    queryKey: keys.summary(month),
+    queryFn: ({ signal }) => api<Summary>(`/summary${month ? `?month=${month}` : ''}`, { signal }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useTrips() {
+  return useQuery({ queryKey: keys.trips, queryFn: ({ signal }) => api<{ trips: TripListItem[] }>('/trips', { signal }) })
+}
+
+export function useTrip(id: string) {
+  return useQuery({
+    queryKey: keys.trip(id),
+    queryFn: ({ signal }) => api<TripDetail>(`/trips/${encodeURIComponent(id)}`, { signal }),
+    meta: { inline: true },
+  })
+}
+
+export function useEntries(month: string) {
+  return useQuery({
+    queryKey: keys.entries(month),
+    queryFn: ({ signal }) => api<EntryList>(`/entries?month=${month}`, { signal }),
+    placeholderData: keepPreviousData,
+  })
+}
+
+export function useEntry(id: string | undefined) {
+  return useQuery({
+    queryKey: keys.entry(id ?? ''),
+    queryFn: ({ signal }) => api<EntryDetail>(`/entries/${encodeURIComponent(id!)}`, { signal }),
+    enabled: !!id,
+    meta: { inline: true },
+  })
+}
+
+export function useSubsidyPreview(start: string, end: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['subsidy', start, end],
+    queryFn: ({ signal }) => api<SubsidyInfo>(`/rules/subsidy?start_date=${start}&end_date=${end}`, { signal }),
+    enabled,
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
+    meta: { inline: true },
+  })
+}
+
+export function useSuggest(kind: 'clients' | 'regions', q: string) {
+  return useQuery({
+    queryKey: ['suggest', kind, q],
+    queryFn: ({ signal }) => api<{ items: string[] }>(`/suggest/${kind}?q=${encodeURIComponent(q)}`, { signal }),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    meta: { inline: true },
+  })
+}
+
+export function useDeletePreview(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['trip-delete-preview', id],
+    queryFn: ({ signal }) => api<DeletePreview>(`/trips/${encodeURIComponent(id)}/delete-preview`, { signal }),
+    enabled,
+    staleTime: 0,
+  })
+}
+
+/** 服务端返回的行程和要存的内容是否一样 */
+export function sameTrip(t: Pick<Trip, 'region' | 'start_date' | 'end_date'>, body: TripInput): boolean {
+  return t.region === body.region.trim() && t.start_date === body.start_date && t.end_date === (body.end_date || body.start_date)
+}
+
+/**
+ * 存行程。新建（existing=false）用客户端 id：响应丢了再点「保存」不会多出一个行程（同月过夜的行程会多算一份补贴）；
+ * POST 拿回的是之前存下的旧内容时，再 PUT 一次存成现在的。
+ */
+export function useSaveTrip(id: string, existing = true) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: TripInput) => {
+      const put = () => api<Trip>(`/trips/${encodeURIComponent(id)}`, { method: 'PUT', body })
+      if (existing) return put()
+      const created = await api<Trip>('/trips', { method: 'POST', body: { ...body, id } })
+      return sameTrip(created, body) ? created : put()
+    },
+    onSuccess: () => invalidateLedger(qc),
+    meta: { inline: true },
+  })
+}
+
+export function useDeleteTrip(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api<{ deleted: DeletePreview }>(`/trips/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.removeQueries({ queryKey: keys.trip(id) })
+      invalidateLedger(qc)
+    },
+  })
+}
+
+/** 两份要存的内容是否一样（保存后又改过没有） */
+export function sameInputs(a: EntryInput, b: EntryInput): boolean {
+  const norm = (x: EntryInput) => ({
+    mode: x.mode,
+    trip_id: x.mode === 'trip' ? x.trip_id : null,
+    client: x.mode === 'local' ? (x.client ?? '').trim() : null,
+    date: x.date,
+    ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x[f] === '' ? '0.00' : x[f]])),
+    description: x.description.trim(),
+  })
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
+}
+
+/** 服务端返回的这一笔和要存的内容是否一样（金额按两位小数比） */
+export function sameAsInput(e: Entry, body: EntryInput): boolean {
+  const amt = (v: string) => (v === '' ? '0.00' : v)
+  return (
+    e.mode === body.mode &&
+    (e.trip_id ?? null) === (body.mode === 'trip' ? body.trip_id : null) &&
+    (e.client ?? null) === (body.mode === 'local' ? (body.client ?? '').trim() : null) &&
+    e.date === body.date &&
+    AMOUNT_FIELDS.every((f) => e[f] === amt(body[f])) &&
+    e.description === body.description.trim()
+  )
+}
+
+/**
+ * 新增用客户端 id：失败后重试用同一个 id，服务端不会记两笔。
+ * 上一次其实存上了（只是没收到响应）、用户又改了内容再点保存时，POST 会返回旧的那条：这时再 PUT 一次，存成现在的内容。
+ */
+export function useSaveEntry(id: string, existing: boolean) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: EntryInput) => {
+      const put = () => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body })
+      if (existing) return put()
+      const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
+      return sameAsInput(created, body) ? created : put()
+    },
+    onSuccess: () => invalidateLedger(qc),
+    meta: { inline: true },
+  })
+}
+
+export function useDeleteEntry(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api<void>(`/entries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.removeQueries({ queryKey: keys.entry(id) })
+      invalidateLedger(qc)
+    },
+  })
+}
+
+export function useSetAttachmentKind() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, kind }: { id: string; kind: AttachmentKind }) =>
+      api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kind } }),
+    onSuccess: () => invalidateLedger(qc),
+  })
+}
+
+export function useDeleteAttachment() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    onSuccess: () => invalidateLedger(qc),
+  })
+}
+
+/** 删一个附件；本来就不在（404）也算删掉了 */
+export async function deleteAttachment(id: string): Promise<void> {
+  try {
+    await api<void>(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e
+  }
+}
+
+export function setAttachmentKind(id: string, kind: AttachmentKind): Promise<Attachment> {
+  return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kind } })
+}
+
+export function fileUrl(id: string): string {
+  return `/api/attachments/${encodeURIComponent(id)}/file`
+}
+
+/**
+ * 上传一个附件（请求体就是文件本身）。用 XHR 是为了拿上传进度。
+ * 附件 id 由调用方生成并在重试时复用：上一次其实传成功了只是没收到响应，重试不会多一张。
+ */
+export function uploadAttachment(
+  entryId: string,
+  file: Blob,
+  opts: { id: string; kind: AttachmentKind; name: string; onProgress?: (ratio: number) => void; signal?: AbortSignal },
+): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    const qs = new URLSearchParams({ id: opts.id, kind: opts.kind, name: opts.name })
+    xhr.open('POST', `/api/entries/${encodeURIComponent(entryId)}/attachments?${qs}`)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('X-Requested-With', 'baoxiao')
+    xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && opts.onProgress) opts.onProgress(ev.loaded / ev.total)
+    }
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {}
+      try {
+        data = JSON.parse(xhr.responseText || '{}')
+      } catch {
+        data = {}
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data as unknown as Attachment)
+      const message =
+        typeof data.message === 'string' && data.message
+          ? data.message
+          : xhr.status === 413
+            ? '文件太大了，单个不能超过 15 MB'
+            : `上传失败（${xhr.status}）`
+      reject(new ApiError(xhr.status, typeof data.error === 'string' ? data.error : 'http', message, data))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'network', NETWORK_MESSAGE))
+    xhr.onabort = () => reject(new DOMException('aborted', 'AbortError'))
+    opts.signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(file)
+  })
+}

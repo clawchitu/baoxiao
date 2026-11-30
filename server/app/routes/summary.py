@@ -1,0 +1,90 @@
+"""首页概览和补贴试算。
+
+合计、费用、补贴、发票张数一律由 PR3 的 `build_rows` 算（policy 用生产默认 boss），不另写一套：
+首页合计 == 该月主报销单所有行的小计之和（tests/test_summary.py 断言）。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from decimal import Decimal
+
+import sqlalchemy as sa
+from fastapi import APIRouter
+
+from .. import clock, db, ledger
+from ..auth.sessions import Me
+from ..errors import ApiError
+
+router = APIRouter(prefix="/api")
+RECENT = 5
+
+
+@router.get("/summary")
+def summary(user: Me, month: str | None = None) -> dict:
+    today = clock.today()
+    month_v = ledger.parse_month(month, today)
+    e, t = db.entries, db.trips
+    with db.tx() as conn:
+        rows = ledger.month_rows(conn, user.id, month_v)
+        ongoing = conn.execute(
+            sa.select(t)
+            .where(t.c.user_id == user.id, t.c.start_date <= today, t.c.end_date >= today)
+            .order_by(t.c.start_date.desc(), t.c.created_at.desc())
+        ).all()
+        spent = {}
+        if ongoing:
+            spent = dict(
+                conn.execute(
+                    sa.select(
+                        e.c.trip_id,
+                        sa.func.sum(e.c.amt_transport + e.c.amt_lodging + e.c.amt_entertain + e.c.amt_office),
+                    )
+                    .where(e.c.user_id == user.id, e.c.trip_id.in_([x.id for x in ongoing]))
+                    .group_by(e.c.trip_id)
+                ).all()
+            )
+        recent = conn.execute(
+            sa.select(e).where(e.c.user_id == user.id).order_by(e.c.created_at.desc(), e.c.id.desc()).limit(RECENT)
+        ).all()
+        counts = ledger.attachment_counts(conn, user.id, [x.id for x in recent])
+        trip_ids = {x.trip_id for x in recent if x.trip_id}
+        trips = (
+            {x.id: x for x in conn.execute(sa.select(t).where(t.c.user_id == user.id, t.c.id.in_(trip_ids))).all()}
+            if trip_ids
+            else {}
+        )
+    zero = Decimal("0")
+    expense = sum((r.transport + r.lodging + r.entertain + r.office for r in rows), zero)
+    subsidy = sum((r.subsidy for r in rows), zero)
+    return {
+        "month": month_v,
+        "today": today.isoformat(),
+        "total": ledger.money_str(sum((r.subtotal for r in rows), zero)),
+        "expense": ledger.money_str(expense),
+        "subsidy": ledger.money_str(subsidy),
+        "invoice_count": sum(r.invoice_count for r in rows),
+        "row_count": len(rows),
+        # 车补（PR9 之前没有车补记录，恒为 0）
+        "car_km": "0",
+        "car_amount": "0.00",
+        "ongoing": [
+            {
+                **ledger.trip_json(x),
+                "day_index": (today - x.start_date).days + 1,
+                "expense_total": ledger.money_str(spent.get(x.id) or zero),
+            }
+            for x in ongoing
+        ],
+        "recent": [ledger.entry_json(x, counts.get(x.id, (0, 0)), trips.get(x.trip_id)) for x in recent],
+    }
+
+
+@router.get("/rules/subsidy")
+def subsidy_preview(user: Me, start_date: dt.date, end_date: dt.date | None = None) -> dict:
+    """新建 / 改行程时的补贴卡：过夜、补贴、归属月由服务端按规则算，前端不自己算钱。"""
+    ledger.check_date("start_date", "出发日期", start_date)
+    end = ledger.check_date("end_date", "返回日期", end_date) if end_date is not None else start_date
+    if end < start_date:
+        raise ApiError(422, "invalid", "返回日期不能早于出发日期", fields=["end_date"])
+    return ledger.subsidy_info(start_date, end)
