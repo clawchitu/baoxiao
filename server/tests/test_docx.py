@@ -67,15 +67,16 @@ def test_header_fill_date_sign_and_totals():
     assert c[("table", 21, 2)] == c[("table", 22, 2)] == "签字：日期："
 
 
-def test_amount_rounds_total_not_rows():
-    """L6-14：对总数四舍五入到分。三行 0.1 公里 × 1.25：总数 0.375 → 0.38；逐行舍入再加会是 0.39。"""
-    rows = [trip(km="0.1"), trip(km="0.1"), trip(km="0.1")]
-    assert car_amount(car_km_total(rows), D("1.25")) == D("0.38")
+def test_amount_rounds_total_not_rows_half_up():
+    """L6-14：对总数四舍五入到分（ROUND_HALF_UP）。五行 0.1 公里 × 1.25：总数 0.625 → 0.63（四舍六入五成双会是 0.62）；
+    逐行舍入再加会是 0.13 × 5 = 0.65。"""
+    rows = [trip(km="0.1") for _ in range(5)]
+    assert car_amount(car_km_total(rows), D("1.25")) == D("0.63")
     c = cells(fill(rows, rate="1.25"))
-    assert c[("table", 18, 1)] == "公里总计：0.3"
+    assert c[("table", 18, 1)] == "公里总计：0.5"
     assert c[("table", 18, 2)] == "车补标准：1.25元/公里"
-    assert c[("table", 19, 3)] == "0.38元"
-    assert c[("table", 19, 2)] == "大写：叁角捌分"
+    assert c[("table", 19, 3)] == "0.63元"
+    assert c[("table", 19, 2)] == "大写：陆角叁分"
 
 
 @pytest.mark.parametrize(

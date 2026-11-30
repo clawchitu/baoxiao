@@ -8,7 +8,7 @@ import zipfile
 from collections.abc import Callable
 
 # XML 1.0 允许的字符之外的一律去掉（保留 \t \n \r）
-_ILLEGAL_XML = re.compile(r"[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
+_ILLEGAL_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 def xml_text(s: str) -> str:

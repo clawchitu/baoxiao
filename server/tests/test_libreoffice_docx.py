@@ -1,9 +1,11 @@
 """车补单用 LibreOffice 渲染成 PDF 核对（plan.md L6-2、3.3、PR4 验收）。
 
-- 13 行常规数据（每行工作内容 10 个字）是 1 页。
-- 20 行数据能正常转换：页数 ≥ 1，每行的时间、工作内容都在。
-- 工作内容 20 字的一行转出来文字完整（明细行最小行高，字多换行，不被截掉）。作对照，同一份文件把明细行改回
-  样例的固定行高（exact）再转一次，打印出来看差别（不作断言依据）。
+LibreOffice 的排版和 Word / WPS 不一致：样例原文件在 CI 里本身就是 2 页（WPS 记的是 1 页）。所以不拿绝对页数当依据，
+和样例原文件在同一环境里的页数比（把关人裁定）；「13 行常规数据一页」以电脑 Word、WPS 真机为准。
+
+- 13 行常规数据（每行工作内容 10 个字）、20 字工作内容的一行：页数 ≤ 样例原文件的页数。
+- 20 行数据能转：页数 ≥ 样例页数，20 个时间按顺序出现，「公里总计」在最后一个明细之后。
+- 工作内容 20 字的一行转出来文字完整（明细行最小行高，字多换行）；对照：改回固定行高（exact）时被截掉。
 本机没装 LibreOffice 时跳过；CI 上必须跑（没装就失败）。页数、文字用 poppler 的 pdfinfo / pdftotext。
 """
 
@@ -91,38 +93,40 @@ def rendered(tmp_path_factory) -> dict[str, tuple[int, str]]:
         text = subprocess.run([pdftotext, "-raw", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
         result[name] = (pages, re.sub(r"\s+", "", text))
         print(name, "页数", pages)
-        for pg in range(1, pages + 1):
-            t = subprocess.run(
-                [pdftotext, "-raw", "-f", str(pg), "-l", str(pg), str(pdf), "-"], capture_output=True, text=True
-            ).stdout
-            print(f"  第 {pg} 页：", re.sub(r"\s+", "", t)[-120:] if pg == 1 else re.sub(r"\s+", "", t))
     return result
 
 
-def test_sample_itself(rendered):
-    """对照：样例原文件在同一环境里的页数（只打印，看环境本身的排版偏差）。"""
-    print("样例原文件页数", rendered["sample"][0])
-
-
-def test_13_regular_rows_fit_one_page(rendered):
+def test_13_regular_rows_no_more_pages_than_sample(rendered):
+    """13 行常规数据（工作内容 10 字、换行）的页数不多于样例原文件在同一环境里的页数。
+    LibreOffice 的排版和 Word / WPS 不一致（样例原文件在 CI 里就是 2 页，WPS 记的是 1 页），不拿绝对页数当依据；
+    「13 行一页」以电脑 Word、WPS 真机为准（docs/device-checklist.md）。"""
     pages, text = rendered["rows13"]
-    assert pages == 1
+    assert pages <= rendered["sample"][0]
     for t in regular_rows(13):
         assert t.work_content in text
 
 
-def test_20_rows_convert_and_all_text_present(rendered):
+def test_20_rows_convert_in_order(rendered):
+    """20 行数据能转、页数不少于样例；20 个时间按顺序出现；「公里总计」在最后一个明细之后。"""
     pages, text = rendered["rows20"]
-    assert pages >= 1
+    assert pages >= rendered["sample"][0]
+    pos = 0
     for t in regular_rows(20):
-        assert time_text(t.start_date, t.end_date) in text
-        assert t.work_content in text
-    assert "公里总计" in text and "总经理" in text
+        i = text.find(time_text(t.start_date, t.end_date) + t.origin, pos)
+        assert i >= 0, (time_text(t.start_date, t.end_date), text[pos : pos + 80])
+        j = text.find(t.work_content, i)
+        assert j >= 0, t.work_content
+        pos = j + len(t.work_content)
+    assert text.find("公里总计", pos) >= 0
+    assert "公里总计" not in text[:pos]
+    assert "总经理" in text[pos:]
 
 
 def test_20_char_work_content_not_truncated(rendered):
+    """最小行高、字多换行：20 字的工作内容完整出现。对照：明细行改回样例的固定行高（exact）时会被截掉，
+    说明这条检查确实分得出截断。"""
     assert len(WORK_20) == 20
     pages, text = rendered["long_work"]
-    assert pages == 1
+    assert pages <= rendered["sample"][0]
     assert WORK_20 in text
-    print("对照（固定行高）里有完整文字：", WORK_20 in rendered["long_work_exact"][1])
+    assert WORK_20 not in rendered["long_work_exact"][1]
