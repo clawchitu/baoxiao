@@ -7,7 +7,10 @@
 - D25–J25、A28、C28 的缓存值和类型（plan.md L1 / D10：新版写了缓存值，原版是空的）；公式和样式照比。
 - 第 4–24 行的行序：非「跨月行程补贴」的行按顺序逐行比；「跨月行程补贴」行按内容配对（原版把它们追加在最后，
   新版按返回日排，L6-4）。样式号仍按位置比。
-- E15：模板缺这个格，原版写不进去（静默丢掉交通费），新版补上（刻意差异，单独测试）。
+- E15（plan.md D11）：模板缺这个格，原版写不进去（静默丢掉交通费），新版补上。只放过「原版没有这一格」：
+  新版第 15 行有内容时 E15 必须存在、样式号 23、值 = D15 − F15 − G15 − H15 − I15（为 0 时是字符串 `-`）；
+  第 15 行没内容时 E15 不许出现。按内容配对行时，原版第 15 行缺的 E 用它自己的 D − F − G − H − I 补出来再比，
+  不用通配，同一行的其他列照常比。原版要是有 E15，就照普通格比。
 """
 
 from __future__ import annotations
@@ -24,8 +27,8 @@ CACHE_EXEMPT = {"D25", "E25", "F25", "G25", "H25", "I25", "J25", "A28", "C28"}
 E15 = "E15"
 DETAIL_ROWS = range(4, 25)
 DETAIL_COLS = "ABCDEFGHI"
+E15_STYLE = "23"
 CROSS = "跨月行程补贴"
-WILDCARD = object()
 
 
 def _col(ref: str) -> int:
@@ -73,26 +76,47 @@ def _outside_sheet_data(xml: bytes) -> bytes:
     return re.sub(rb"<sheetData>[\s\S]*</sheetData>", b"<sheetData/>", xml)
 
 
+BLANK = ("n", None, "")
+
+
+def _num(cell: tuple) -> Decimal:
+    """明细格的数值：数字取值，`-` 和空格算 0。"""
+    return cell[2] if isinstance(cell[2], Decimal) else Decimal(0)
+
+
+def _implied_e15(cells: dict) -> tuple:
+    """第 15 行的交通费 = D15 − F15 − G15 − H15 − I15（小计 = 四类 + 补助）。为 0 时导出写 `-`。"""
+    get = {c: cells.get(f"{c}15", (None, *BLANK)) for c in "DFGHI"}
+    v = _num(get["D"][1:]) - sum((_num(get[c][1:]) for c in "FGHI"), Decimal(0))
+    return ("inlineStr", None, "-") if v == 0 else ("n", None, v)
+
+
 def _detail_row(cells: dict, r: int) -> tuple | None:
     vals = []
     for col in DETAIL_COLS:
         ref = f"{col}{r}"
-        if ref == E15:
-            vals.append(WILDCARD)
-            continue
-        _s, t, _f, v = cells.get(ref, (None, "n", None, ""))
-        vals.append((t, v))
-    if all(x is WILDCARD or x == ("n", "") for x in vals):
+        _s, t, f, v = cells.get(ref, (None, *BLANK))
+        vals.append((t, f, v))
+    if all(x == BLANK for x in vals):
         return None
+    if f"E{r}" == E15 and E15 not in cells:
+        vals[DETAIL_COLS.index("E")] = _implied_e15(cells)
     return tuple(vals)
 
 
-def _same_row(a: tuple, b: tuple) -> bool:
-    return all(x is WILDCARD or y is WILDCARD or x == y for x, y in zip(a, b, strict=True))
-
-
 def _is_cross(row: tuple) -> bool:
-    return row[2] == ("inlineStr", CROSS)
+    return row[2] == ("inlineStr", None, CROSS)
+
+
+def _check_new_e15(cells_n: dict) -> list[str]:
+    row15_filled = any(cells_n.get(f"{c}15", (None, *BLANK))[1:] != BLANK for c in DETAIL_COLS if c != "E")
+    e15 = cells_n.get(E15)
+    if not row15_filled:
+        return [] if e15 is None else [f"新版第 15 行没内容却有 E15：{e15}"]
+    if e15 is None:
+        return ["新版第 15 行有内容但缺 E15"]
+    want = (E15_STYLE, *_implied_e15(cells_n))
+    return [] if e15 == want else [f"新版 E15 不对：{e15}，应为 {want}"]
 
 
 def compare_xlsx(orig: bytes, new: bytes) -> list[str]:
@@ -112,8 +136,11 @@ def compare_xlsx(orig: bytes, new: bytes) -> list[str]:
         diffs.append(f"行属性不同：{rows_o} vs {rows_n}")
 
     detail_refs = {f"{c}{r}" for r in DETAIL_ROWS for c in DETAIL_COLS}
+    e15_exempt = E15 not in cells_o
+    if e15_exempt:
+        diffs.extend(_check_new_e15(cells_n))
     for ref in sorted(set(cells_o) | set(cells_n)):
-        if ref == E15:
+        if ref == E15 and e15_exempt:
             continue
         a, b = cells_o.get(ref), cells_n.get(ref)
         if a is None or b is None:
@@ -140,11 +167,11 @@ def compare_xlsx(orig: bytes, new: bytes) -> list[str]:
         return diffs
     plain_o = [x for x in do if not _is_cross(x)]
     plain_n = [x for x in dn if not _is_cross(x)]
-    if len(plain_o) != len(plain_n) or not all(_same_row(a, b) for a, b in zip(plain_o, plain_n, strict=True)):
+    if plain_o != plain_n:
         diffs.append(f"明细行不同：\n原版 {plain_o}\n新版 {plain_n}")
     rest = [x for x in dn if _is_cross(x)]
     for a in (x for x in do if _is_cross(x)):
-        hit = next((i for i, b in enumerate(rest) if _same_row(a, b)), None)
+        hit = next((i for i, b in enumerate(rest) if a == b), None)
         if hit is None:
             diffs.append(f"原版的跨月补贴行在新版里找不到：{a}")
         else:

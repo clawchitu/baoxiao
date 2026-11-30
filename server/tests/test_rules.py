@@ -59,6 +59,16 @@ def test_trip_end_before_start_rejected():
         trip("t", "2026-11-05", "2026-11-04")
 
 
+def test_trip_region_trimmed_like_original():
+    """原版 add_trip 对地点 strip；规则层同样去首尾空格，空的拒绝。"""
+    t = trip("t1", "2026-11-03", "2026-11-04", region=" 杭州 ")
+    assert t.region == "杭州"
+    [row] = build_rows("2026-11", [t], [te("e1", "t1", "2026-11-03", transport="1")], [])
+    assert row.region == "杭州"
+    with pytest.raises(ValueError, match="请填出差地点"):
+        trip("t2", "2026-11-03", region="  ")
+
+
 def test_float_amount_rejected():
     with pytest.raises(TypeError):
         Entry("e", "local", day("2026-11-01"), T0, client="甲", amt_transport=1.5)  # type: ignore[arg-type]

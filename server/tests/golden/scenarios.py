@@ -197,6 +197,19 @@ def no_entries_only_cross_subsidy() -> Scenario:
     return s
 
 
+def subsidy_row_at_row_15() -> Scenario:
+    """新版第 15 行（第 12 行明细）正好是「跨月行程补贴」行；原版把它追加在最后，第 15 行是一笔本地交通费。
+    行程地点带首尾空格（原版 add_trip 会 strip）。"""
+    s = Scenario("第 15 行是补贴行、地点带空格", ["2026-11"])
+    t = s.trip("  嘉兴 ", "2026-10-28", "2026-11-12")
+    s.entry("2026-10-28", trip=t, t="99", desc="去程")
+    for i in range(11):
+        s.att(s.entry(f"2026-11-{1 + i:02d}", client=f"客户{i + 1:02d}", t=f"{20 + i}", desc="打车"))
+    for i in range(4):
+        s.entry(f"2026-11-{13 + i:02d}", client=f"客户{i + 1:02d}", t=f"{50 + i}.5", o="3", desc="打车")
+    return s
+
+
 ALL = [
     multi_day_trip,
     same_day_trip,
@@ -211,4 +224,5 @@ ALL = [
     rows_22,
     xml_special_chars,
     no_entries_only_cross_subsidy,
+    subsidy_row_at_row_15,
 ]

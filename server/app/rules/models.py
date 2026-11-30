@@ -33,6 +33,11 @@ class Trip:
     created_at: dt.datetime
 
     def __post_init__(self) -> None:
+        # 地点去首尾空格（和原版 add_trip 的 strip、本地客户名一致）；空的拒绝
+        region = (self.region or "").strip()
+        if not region:
+            raise ValueError("请填出差地点")
+        object.__setattr__(self, "region", region)
         if self.end_date < self.start_date:
             raise ValueError("返回日期不能早于出发日期")
 

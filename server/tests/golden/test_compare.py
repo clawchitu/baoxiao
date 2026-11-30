@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 
 import pytest
@@ -22,6 +23,13 @@ def rewrite(xlsx: bytes, name: str, fn) -> bytes:
             data = src.read(info)
             dst.writestr(info, fn(data) if info.filename == name else data)
     return out.getvalue()
+
+
+def make_pair(tmp_path, make, month="2026-11", index=0):
+    sc = make()
+    orig = Original(tmp_path, scenarios.TODAY)
+    orig.load(sc)
+    return orig.settle(month), new_xlsx(sc, month)[index]
 
 
 @pytest.fixture
@@ -90,3 +98,57 @@ def test_structure_errors_detected(pair, old, new, expect):
     orig, mine = pair
     with pytest.raises(AssertionError, match=expect):
         compare_xlsx(orig, rewrite(mine, SHEET, _sub(old, new)))
+
+
+def test_detail_formula_detected(pair):
+    """明细格也比公式：新版 D4 多出 <f>1+1</f> → 报差异。"""
+    orig, mine = pair
+    patched = rewrite(mine, SHEET, _sub(b'<c r="D4" s="17"><v>', b'<c r="D4" s="17"><f>1+1</f><v>'))
+    assert any("明细行不同" in d for d in compare_xlsx(orig, patched))
+
+
+@pytest.mark.parametrize("make", [scenarios.exactly_21_rows, scenarios.rows_22, scenarios.subsidy_row_at_row_15])
+def test_e15_scenarios_pass(tmp_path, make):
+    """第 15 行有交通费（21 行、22 行的第一张）和第 15 行是补贴行（E15 为 `-`）都过比对。"""
+    orig, mine = make_pair(tmp_path, make)
+    assert compare_xlsx(orig, mine) == []
+    assert b'r="E15"' not in zipfile.ZipFile(io.BytesIO(orig)).read(SHEET)
+
+
+def test_e15_wrong_value_detected(tmp_path):
+    orig, mine = make_pair(tmp_path, scenarios.rows_22)
+    patched = rewrite(mine, SHEET, lambda d: re.sub(rb'(<c r="E15" s="23"><v>)[^<]*', rb"\g<1>99999", d))
+    assert patched != mine
+    assert any("E15 不对" in d for d in compare_xlsx(orig, patched))
+
+
+def test_e15_wrong_style_detected(tmp_path):
+    orig, mine = make_pair(tmp_path, scenarios.exactly_21_rows)
+    diffs = compare_xlsx(orig, rewrite(mine, SHEET, _sub(b'<c r="E15" s="23">', b'<c r="E15" s="24">')))
+    assert any("E15 不对" in d for d in diffs)
+
+
+def test_e15_dash_on_subsidy_row(tmp_path):
+    """第 15 行是补贴行时 E15 必须是 `-`；改成数字 → 报差异。"""
+    orig, mine = make_pair(tmp_path, scenarios.subsidy_row_at_row_15)
+    e15 = b'<c r="E15" s="23" t="inlineStr"><is><t>-</t></is></c>'
+    assert e15 in zipfile.ZipFile(io.BytesIO(mine)).read(SHEET)
+    diffs = compare_xlsx(orig, rewrite(mine, SHEET, _sub(e15, b'<c r="E15" s="23"><v>5</v></c>')))
+    assert any("E15 不对" in d for d in diffs)
+
+
+def test_e15_missing_or_extra_detected(tmp_path):
+    orig, mine = make_pair(tmp_path, scenarios.exactly_21_rows)
+    dropped = rewrite(mine, SHEET, lambda d: re.sub(rb'<c r="E15" s="23"><v>[^<]*</v></c>', b"", d))
+    assert any("缺 E15" in d for d in compare_xlsx(orig, dropped))
+    orig, mine = make_pair(tmp_path / "b", scenarios.same_day_trip)
+    extra = rewrite(mine, SHEET, _sub(b'<c r="F15" s="23"', b'<c r="E15" s="23" t="n"></c><c r="F15" s="23"'))
+    assert any("没内容却有 E15" in d for d in compare_xlsx(orig, extra))
+
+
+def test_row_matched_to_original_row_15_compares_transport(tmp_path):
+    """原版第 15 行（缺 E 格）的内容在新版挪到第 16 行：它的交通费照样要比，不能被通配放过。"""
+    orig, mine = make_pair(tmp_path, scenarios.subsidy_row_at_row_15)
+    patched = rewrite(mine, SHEET, lambda d: re.sub(rb'(<c r="E16" s="32"><v>)[^<]*', rb"\g<1>12345", d))
+    assert patched != mine
+    assert any("明细行不同" in d for d in compare_xlsx(orig, patched))
