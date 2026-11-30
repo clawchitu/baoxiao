@@ -113,7 +113,9 @@ def history(user: Me) -> dict:
             }
             for r in latest
         ]
-    return {"months": months}
+        rate = car.plain(car.get_rate(conn))
+    # current_rate：「重新生成」前提示「将按现在的 X 元/公里计算」（L6-13）
+    return {"months": months, "current_rate": rate}
 
 
 def _get(conn: sa.Connection, user_id: uuid.UUID, sid: uuid.UUID):

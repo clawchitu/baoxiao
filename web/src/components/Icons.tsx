@@ -97,6 +97,18 @@ const paths = {
   x: <path d="M6 6l12 12M18 6 6 18" />,
   trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
   left: <path d="M15 5l-7 7 7 7" />,
+  share: (
+    <>
+      <path d="M12 15V3M8 7l4-4 4 4" />
+      <path d="M5 12v8h14v-8" />
+    </>
+  ),
+  arch: (
+    <>
+      <rect x="3" y="4" width="18" height="5" rx="1" />
+      <path d="M5 9v11h14V9M10 13h4" />
+    </>
+  ),
   link: (
     <>
       <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" />

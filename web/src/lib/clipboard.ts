@@ -20,3 +20,25 @@ export async function copyText(text: string, fallbackEl?: HTMLTextAreaElement | 
   }
   return false
 }
+
+/**
+ * 先向服务端要链接、再复制。iOS Safari 只允许在点按的那一刻写剪贴板，等完网络再写会被拒：
+ * 支持 ClipboardItem 的浏览器把「还在路上的链接」直接交给剪贴板（点按时就调用），拿到后自动写入；
+ * 不支持的退回「拿到链接再 writeText」。返回是否复制成功；失败时调用方显示可长按选中的文本框。
+ */
+export async function copyFromPromise(text: Promise<string>): Promise<boolean> {
+  try {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      const item = new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })
+      await navigator.clipboard.write([item])
+      return true
+    }
+  } catch {
+    // 往下退
+  }
+  try {
+    return await copyText(await text)
+  } catch {
+    return false
+  }
+}

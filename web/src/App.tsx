@@ -15,7 +15,10 @@ import { EntriesTablePage } from '@/pages/EntriesTablePage'
 import { EditEntryPage, NewEntryPage } from '@/pages/EntryPage'
 import { HomePage } from '@/pages/HomePage'
 import { LedgerPage } from '@/pages/LedgerPage'
-import { NoAccess, NotFound, SettlePage } from '@/pages/Placeholders'
+import { NoAccess, NotFound } from '@/pages/Placeholders'
+import { SettleHistoryPage, SettleVersionsPage } from '@/pages/SettleHistoryPage'
+import { SettlePage, SettleRedirect } from '@/pages/SettlePage'
+import { SettleResultPage } from '@/pages/SettleResultPage'
 import { TripDetailPage } from '@/pages/TripDetailPage'
 import { TripNewPage } from '@/pages/TripNewPage'
 import { SetPasswordPage } from '@/pages/SetPasswordPage'
@@ -56,7 +59,11 @@ const router = createBrowserRouter([
       { path: '/car/:id', element: <EditCarTripPage /> },
       { path: '/trips/new', element: <TripNewPage /> },
       { path: '/trips/:id', element: <TripDetailPage /> },
-      { path: '/settle', element: <SettlePage /> },
+      { path: '/settle', element: <SettleRedirect /> },
+      { path: '/settle/history', element: <SettleHistoryPage /> },
+      { path: '/settle/history/:month', element: <SettleVersionsPage /> },
+      { path: '/settle/:month', element: <SettlePage /> },
+      { path: '/settlements/:id', element: <SettleResultPage /> },
       { path: '/me', element: <WithMe render={(me) => <MePage me={me} />} /> },
       { path: '/admin/*', element: <WithMe admin render={(me) => <AdminUsersPage me={me} />} /> },
       { path: '*', element: <NotFound /> },

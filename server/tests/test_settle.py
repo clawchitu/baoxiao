@@ -362,7 +362,7 @@ def test_nothing_refused(user_a):
     assert p["can_generate"] is False and p["problems"][0]["message"] == "该月没有消费记录"
     r = gen(c)
     assert r.status_code == 422 and r.json()["message"] == "该月没有消费记录"
-    assert c.get("/api/settlements").json()["months"] == []
+    assert c.get("/api/settlements").json() == {"months": [], "current_rate": "1.5"}
 
 
 def test_same_month_trip_without_entries_alone_generates(user_a):
@@ -547,7 +547,7 @@ def test_settlement_isolation(user_a, user_b):
         ("POST", f"/api/settlements/{s['id']}/link", {"json": {"file": "zip"}}),
     ):
         assert_cross_user_404(user_b.client, method, url, **kw)
-    assert assert_cross_user_404 and user_b.client.get("/api/settlements").json() == {"months": []}
+    assert assert_cross_user_404 and user_b.client.get("/api/settlements").json()["months"] == []
     assert user_b.client.get(f"/api/settle/{MONTH}/versions").json()["versions"] == []
     pb = user_b.client.get(f"/api/settle/{MONTH}/preview").json()
     assert pb["rows"] == [] and pb["latest"] is None and pb["remark_default"] == ""

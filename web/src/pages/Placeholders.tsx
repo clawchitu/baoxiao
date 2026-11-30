@@ -1,15 +1,5 @@
 import { PageHeader } from '@/components/Shell'
-import { UnderConstruction } from '@/components/States'
 import { Card } from '@/components/ui/card'
-
-export function SettlePage() {
-  return (
-    <>
-      <PageHeader title="月底结算" />
-      <UnderConstruction what="结算" />
-    </>
-  )
-}
 
 export function NoAccess() {
   return (
