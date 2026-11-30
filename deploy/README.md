@@ -14,7 +14,13 @@
 ## 首次部署
 
 1. `ssh huang-shop 'bash -s' < deploy/bootstrap-ecs.sh`：建目录、在 ECS 上生成 `.env` 口令（不经过本机）、建库和角色、收回 PUBLIC 的 CONNECT。幂等，可重跑。
-2. 发布（见下）。
+2. 发布（见下）。发布时 `remote-deploy.sh` 会跑 `python -m app.cli migrate`（Alembic `upgrade head`，已是最新时输出「没有新的迁移」）。
+3. 首次建管理员（首批用户名单到了再做，PR12）：
+   ```bash
+   ssh huang-shop 'docker compose -p baoxiao -f /opt/baoxiao/compose.yml --project-directory /opt/baoxiao --env-file /opt/baoxiao/.env run --rm migrate python -m app.cli create-admin --phone <11 位手机号> --name <姓名>'
+   ```
+   终端里打印一次性设置密码链接（7 天有效、只能用一次、只显示这一次，库里只存哈希），通过微信发给本人。其他成员由管理员在「我的 → 成员管理」里建。
+   链接丢了或过期：同样的命令把 `create-admin --phone … --name …` 换成 `reset-link --phone …`，出一条新链接，旧的作废。
 
 ## 发布
 
@@ -28,6 +34,7 @@
 
 - 用上一个提交号再跑一次 `deploy/deploy.sh <提交号> --execute`（artifact 过期了先 `gh workflow run image.yml --ref <那个提交的分支或标签>` 重打）。ECS 上留着最近 4 个镜像。
 - 数据库迁移只做向后兼容的改动（加表、加列），回滚不动库。
+- 第一个迁移 `0001`（建全部表）的 `downgrade` 会删掉全部表，只在还没有正式数据时用（`docker compose … run --rm migrate python -c "from alembic import command; from app.cli import alembic_config; command.downgrade(alembic_config(), 'base')"`）；上线后不要跑。
 
 ## 冒烟
 

@@ -22,6 +22,7 @@ RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && echo Asia/Shangha
     && groupadd -g 1000 app && useradd -u 1000 -g app -M -d /app -s /usr/sbin/nologin app
 COPY --from=py /app/venv /app/venv
 COPY server/app /app/server/app
+COPY server/migrations /app/server/migrations
 COPY templates /app/templates
 COPY --from=web /src/web/dist /app/web
 WORKDIR /app/server

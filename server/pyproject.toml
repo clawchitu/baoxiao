@@ -4,8 +4,11 @@ version = "0.1.0"
 description = "出差报销小助手 云端版 服务端"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.13",
+    "argon2-cffi>=23.1",
     "fastapi>=0.115",
     "psycopg[binary]>=3.2",
+    "sqlalchemy>=2.0",
     "uvicorn>=0.32",
 ]
 
