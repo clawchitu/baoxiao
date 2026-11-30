@@ -21,6 +21,7 @@ import pytest
 from app.export.docx import fill_car_docx, time_text
 from tests.golden.car import (
     DOCUMENT,
+    SAMPLE,
     SAMPLE_HEADER,
     SAMPLE_RATE,
     SAMPLE_TODAY,
@@ -70,6 +71,7 @@ def rendered(tmp_path_factory) -> dict[str, tuple[int, str]]:
         "rows20": make(regular_rows(20)),
         "long_work": make(long_work_row()),
         "long_work_exact": to_exact(make(long_work_row())),
+        "sample": SAMPLE.read_bytes(),  # 对照：样例原文件本身
     }
     for name, data in files.items():
         (src / f"{name}.docx").write_bytes(data)
@@ -88,8 +90,18 @@ def rendered(tmp_path_factory) -> dict[str, tuple[int, str]]:
         pages = int(re.search(r"^Pages:\s+(\d+)", info, re.M).group(1))  # type: ignore[union-attr]
         text = subprocess.run([pdftotext, "-raw", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
         result[name] = (pages, re.sub(r"\s+", "", text))
-        print(name, "页数", pages, "文字", result[name][1][:400])
+        print(name, "页数", pages)
+        for pg in range(1, pages + 1):
+            t = subprocess.run(
+                [pdftotext, "-raw", "-f", str(pg), "-l", str(pg), str(pdf), "-"], capture_output=True, text=True
+            ).stdout
+            print(f"  第 {pg} 页：", re.sub(r"\s+", "", t)[-120:] if pg == 1 else re.sub(r"\s+", "", t))
     return result
+
+
+def test_sample_itself(rendered):
+    """对照：样例原文件在同一环境里的页数（只打印，看环境本身的排版偏差）。"""
+    print("样例原文件页数", rendered["sample"][0])
 
 
 def test_13_regular_rows_fit_one_page(rendered):
