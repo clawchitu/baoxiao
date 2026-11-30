@@ -6,6 +6,8 @@
 import http.client
 import json
 import logging
+import threading
+import time
 import urllib.error
 from decimal import Decimal
 from pathlib import Path
@@ -242,23 +244,72 @@ def test_fixtures_contain_no_key_material():
         assert "key=" not in text and '"key"' not in text, p.name
 
 
-def test_slow_drip_response_cut_at_deadline(monkeypatch):
-    """对方一点一点慢慢回数据：每次读都没超时，但总时间到了就停（urlopen 的超时只管单次读写）。"""
-    now = [0.0]
-    monkeypatch.setattr(amap, "_clock", lambda: now[0])
+class _SlowServer:
+    """本机真 socket 的 HTTP 服务：按路径决定怎么回——/ok 正常回，/slow-head 响应头每 0.1 秒回 1 字节，
+    /slow-body 响应头正常、响应体每 0.1 秒回 1 字节。每一次读都不超过 socket 超时，但总时间会远超期限。"""
 
-    class Slow:
-        def __enter__(self):
-            return self
+    def __init__(self):
+        import socketserver
 
-        def __exit__(self, *a):
-            return False
+        outer = self
+        self.closed_early = threading.Event()
 
-        def read(self, n):
-            now[0] += 3  # 每块 3 秒
-            return b"x"
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    part = self.request.recv(4096)
+                    if not part:
+                        return
+                    req += part
+                path = req.split(b" ", 2)[1].split(b"?")[0]
+                body = b'{"status":"1"}'
+                head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+                try:
+                    if path == b"/ok":
+                        self.request.sendall(head % len(body) + body)
+                    elif path == b"/slow-head":
+                        for b in head % 1000:
+                            self.request.sendall(bytes([b]))
+                            time.sleep(0.1)
+                    elif path == b"/slow-body":
+                        self.request.sendall(head % 1000)
+                        for _ in range(1000):
+                            self.request.sendall(b" ")
+                            time.sleep(0.1)
+                except OSError:
+                    outer.closed_early.set()  # 客户端到点把连接关了
 
-    monkeypatch.setattr(amap.urllib.request, "urlopen", lambda req, timeout: Slow())
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}?key=x"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def slow_server():
+    s = _SlowServer()
+    yield s
+    s.close()
+
+
+def test_open_reads_normal_response(slow_server):
+    assert amap._open(slow_server.url("/ok"), 3) == b'{"status":"1"}'
+
+
+@pytest.mark.parametrize("path", ["/slow-head", "/slow-body"])
+def test_open_total_deadline_against_slow_drip(slow_server, path):
+    """对方一点一点慢慢回（响应头或响应体）：每次读都没超时，但总时间到了就停，并把连接关掉。"""
+    started = time.monotonic()
     with pytest.raises(TimeoutError):
-        amap._open("https://restapi.amap.com/v3/geocode/geo?key=x", 8)
-    assert now[0] <= 12
+        amap._open(slow_server.url(path), 1.0)
+    assert time.monotonic() - started < 1.6
+    # 工作线程那边的连接也断了（服务端写不进去），不会一直挂着
+    assert slow_server.closed_early.wait(3)

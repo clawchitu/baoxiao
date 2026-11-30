@@ -16,11 +16,13 @@ import json
 import logging
 import os
 import re
+import socket
+import threading
 import time
 import urllib.error
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_HALF_UP, Decimal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 GEO_URL = "https://restapi.amap.com/v3/geocode/geo"
 DRIVING_URL = "https://restapi.amap.com/v3/direction/driving"
@@ -80,12 +82,28 @@ def new_deadline() -> float:
     return _clock() + TIMEOUT
 
 
-def _open(url: str, timeout: float) -> bytes:
-    """真发请求（测试里换掉）。urlopen 的超时是每次读写各算一次：分块读，每块之后看总时间有没有用完，
-    对方一点一点慢慢回数据也不会超过期限。"""
-    deadline = _clock() + timeout
-    req = urllib.request.Request(url, headers={"User-Agent": "baoxiao/1"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # 只请求上面两个固定的 https 地址
+_pool: ThreadPoolExecutor | None = None
+_pool_lock = threading.Lock()
+
+
+def _executor() -> ThreadPoolExecutor:
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="amap")
+        return _pool
+
+
+def _fetch(url: str, timeout: float, holder: dict) -> bytes:
+    parts = urlsplit(url)
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    conn = cls(parts.hostname, parts.port, timeout=timeout)
+    holder["conn"] = conn
+    try:
+        conn.request("GET", f"{parts.path}?{parts.query}", headers={"User-Agent": "baoxiao/1"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise OSError(f"HTTP {resp.status}")
         chunks: list[bytes] = []
         size = 0
         while size <= MAX_BYTES:
@@ -94,9 +112,29 @@ def _open(url: str, timeout: float) -> bytes:
                 break
             chunks.append(chunk)
             size += len(chunk)
-            if _clock() > deadline:
-                raise TimeoutError("高德响应太慢")
         return b"".join(chunks)
+    finally:
+        conn.close()
+
+
+def _open(url: str, timeout: float) -> bytes:
+    """真发请求（测试里换掉），最多等 timeout 秒，从连上、发请求、收响应头到收完响应体一起算。
+
+    socket 的超时只管单次读写，对方一点一点慢慢回（响应头或响应体）时卡不住，所以请求放到工作线程里，
+    这边按总时长等；到点了就把连接的 socket 关掉（工作线程里阻塞的读马上出错退出），抛 TimeoutError。"""
+    holder: dict = {}
+    fut = _executor().submit(_fetch, url, timeout, holder)
+    try:
+        return fut.result(timeout=timeout)
+    except TimeoutError:
+        conn = holder.get("conn")
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise TimeoutError("高德请求超时") from None
 
 
 def _call(base: str, params: dict, deadline: float) -> dict:
