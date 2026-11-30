@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addMonths, dateRange, dayLabel, daysBetween, isDate, monthLabel, shortDate, todayShanghai } from './dates'
+import { addMonths, dateRange, dayLabel, daysBetween, isDate, isMonth, monthLabel, shortDate, todayShanghai } from './dates'
 
 describe('日期格式', () => {
   it('上海时区的今天（手机在别的时区也一样）', () => {
@@ -21,6 +21,9 @@ describe('日期格式', () => {
     expect(isDate('2026-02-29')).toBe(false)
     expect(isDate('2028-02-29')).toBe(true)
     expect(isDate('2026-1-1')).toBe(false)
+    expect(isMonth('2026-11')).toBe(true)
+    expect(isMonth('9999-12')).toBe(false)
+    expect(isMonth('2026-13')).toBe(false)
   })
   it('行程内的每一天', () => {
     expect(daysBetween('2026-11-29', '2026-12-01')).toEqual(['2026-11-29', '2026-11-30', '2026-12-01'])

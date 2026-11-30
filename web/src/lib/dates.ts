@@ -59,7 +59,7 @@ export function addMonths(month: string, n: number): string {
 }
 
 export function isMonth(s: string | null | undefined): s is string {
-  return !!s && /^\d{4}-(0[1-9]|1[0-2])$/.test(s)
+  return !!s && /^20\d{2}-(0[1-9]|1[0-2])$/.test(s) // 和服务端一致：2000–2099
 }
 
 /** 起止之间的每一天（含两头）；超过 limit 天返回 null（不出日期快捷按钮） */

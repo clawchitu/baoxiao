@@ -68,12 +68,31 @@ def _precheck(user_id: uuid.UUID, entry_id: uuid.UUID, att_id: uuid.UUID) -> dic
     return ledger.attachment_json(existing)
 
 
+WRITE_BATCH = 1024 * 1024
+
+
+def _write(f, data: bytes) -> None:
+    f.write(data)
+
+
+def _sync_close(f) -> None:
+    try:
+        f.flush()
+        os.fsync(f.fileno())
+    finally:
+        f.close()
+
+
 async def _receive(request: Request, dst: Path) -> tuple[int, str, bytes]:
-    """把请求体流式写进 dst，返回 (字节数, sha256, 文件头)。超过上限抛 413。"""
+    """把请求体流式写进 dst，返回 (字节数, sha256, 文件头)。超过上限抛 413。
+
+    内存里最多攒 1 MB 就写一次盘；写盘和 fsync 放到线程池里（生产只有 1 个 worker，不能让事件循环等磁盘）。"""
     size = 0
     digest = hashlib.sha256()
     head = b""
-    with open(dst, "wb") as f:
+    buf = bytearray()
+    f = await run_in_threadpool(open, dst, "wb")
+    try:
         async for chunk in request.stream():
             if not chunk:
                 continue
@@ -83,9 +102,14 @@ async def _receive(request: Request, dst: Path) -> tuple[int, str, bytes]:
             if len(head) < HEAD_BYTES:
                 head += chunk[: HEAD_BYTES - len(head)]
             digest.update(chunk)
-            f.write(chunk)
-        f.flush()
-        os.fsync(f.fileno())
+            buf += chunk
+            if len(buf) >= WRITE_BATCH:
+                await run_in_threadpool(_write, f, bytes(buf))
+                buf.clear()
+        if buf:
+            await run_in_threadpool(_write, f, bytes(buf))
+    finally:
+        await run_in_threadpool(_sync_close, f)
     return size, digest.hexdigest(), head
 
 

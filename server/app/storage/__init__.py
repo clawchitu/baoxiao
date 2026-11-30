@@ -12,11 +12,13 @@ import datetime as dt
 import logging
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Protocol
 
 log = logging.getLogger(__name__)
+STALE_PART_SECONDS = 24 * 3600
 
 EXTS = ("jpg", "png", "webp", "pdf")
 KEY_RE = re.compile(
@@ -64,9 +66,18 @@ class DiskStorage:
         return p
 
     def temp_path(self) -> Path:
-        """上传过程中的临时文件位置（和正式位置同一个文件系统，`put` 用 rename 原子挪过去）。"""
+        """上传过程中的临时文件位置（和正式位置同一个文件系统，`put` 用 rename 原子挪过去）。
+
+        顺手删掉一天前的 `.part`：进程在上传中途被杀（比如超内存）时留下的半截文件。"""
         d = self.root / "tmp"
         d.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - STALE_PART_SECONDS
+        for p in d.glob("*.part"):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
         return d / f"{uuid.uuid4()}.part"
 
     def put(self, key: str, src: Path) -> None:

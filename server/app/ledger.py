@@ -22,7 +22,7 @@ AMOUNT_FIELDS = ("amt_transport", "amt_lodging", "amt_entertain", "amt_office")
 AMOUNT_LABELS = {"amt_transport": "交通费", "amt_lodging": "住宿费", "amt_entertain": "招待费", "amt_office": "办公费"}
 # 只认 ASCII 数字（Python 的 \d 会匹配全角和别的文字的数字），最多两位小数；单项上限 1 亿以内
 _AMOUNT_RE = re.compile(r"^[0-9]{1,8}(\.[0-9]{1,2})?$")
-_MONTH_RE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+_MONTH_RE = re.compile(r"^20[0-9]{2}-(0[1-9]|1[0-2])$")  # 和日期范围一致：2000–2099
 DATE_MIN = dt.date(2000, 1, 1)
 DATE_MAX = dt.date(2099, 12, 31)
 REGION_MAX = 50
@@ -65,7 +65,7 @@ def parse_month(raw: str | None, today: dt.date) -> str:
     if raw is None or raw == "":
         return rules.month_of(today)
     if not _MONTH_RE.fullmatch(raw):
-        raise ApiError(422, "invalid", "月份格式应为 YYYY-MM", fields=["month"])
+        raise ApiError(422, "invalid", "月份不对（格式 YYYY-MM，2000–2099 年）", fields=["month"])
     return raw
 
 
@@ -257,17 +257,6 @@ def month_rows(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[rule
         [to_rule_entry(x) for x in ents],
         [rules.Attachment(id=str(x.id), kind=x.kind, entry_id=str(x.entry_id)) for x in atts],
         policy="boss",
-    )
-
-
-def attachment_keys_for_entries(conn: sa.Connection, user_id: uuid.UUID, where) -> list[str]:
-    a, e = db.attachments, db.entries
-    return list(
-        conn.execute(
-            sa.select(a.c.storage_key)
-            .select_from(a.join(e, sa.and_(e.c.user_id == a.c.user_id, e.c.id == a.c.entry_id)))
-            .where(a.c.user_id == user_id, where)
-        ).scalars()
     )
 
 

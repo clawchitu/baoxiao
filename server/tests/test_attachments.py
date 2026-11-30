@@ -280,3 +280,17 @@ def test_storage_put_get_delete(tmp_path):
     st.delete(key)  # 再删一次不报错
     with pytest.raises(FileNotFoundError):
         st.get(key)
+
+
+def test_stale_part_files_cleaned(tmp_path):
+    import os
+    import time
+
+    st = storage.DiskStorage(tmp_path)
+    old = st.temp_path()
+    old.write_bytes(b"half")
+    os.utime(old, (time.time() - 2 * 86400, time.time() - 2 * 86400))
+    fresh = st.temp_path()
+    fresh.write_bytes(b"in progress")
+    st.temp_path()
+    assert not old.exists() and fresh.exists()

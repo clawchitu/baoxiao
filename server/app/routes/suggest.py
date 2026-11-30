@@ -25,7 +25,8 @@ def _suggest(col, used_at, user_col, user_id, q: str, extra=()) -> list[str]:
         .order_by(sa.func.max(used_at).desc(), col)
         .limit(LIMIT)
     )
-    q = (q or "").strip()[:50]
+    # 查询参数不走请求体的 Str 校验：NUL 去掉（Postgres 的 text 存不了，会 500）
+    q = (q or "").replace("\x00", "").strip()[:50]
     if q:
         stmt = stmt.where(col.ilike(_like(q), escape="\\"))
     with db.tx() as conn:

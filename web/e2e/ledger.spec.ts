@@ -116,14 +116,35 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await expect(page.getByTestId('trip-subsidy')).toContainText('补贴 ¥160.00')
   await expect(page.getByTestId('trip-summary')).toContainText('¥734.50')
 
-  // 5. 本地记一笔
+  // 5. 本地记一笔，带一张凭证；第一次上传断网（L6-11）：记账已存上，提示「1 张没传上」，点重试后只有一张
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('无锡测试公司')
   await page.getByLabel('办公费').fill('12.3')
+  const receipt = { name: '付款截图.png', mimeType: 'image/png', buffer: PNG }
+  if (isMobile) await page.getByTestId('pick-cam-other').setInputFiles(receipt)
+  else {
+    await page.getByRole('tab', { name: '其他凭证' }).click()
+    await page.getByTestId('pick-desk').setInputFiles(receipt)
+  }
+  let failOnce = true
+  // 第一次：请求到了服务端、文件其实存上了，但手机没收到响应（最难缠的断网时机）；重试用同一个附件 id，不会多一张
+  await page.route('**/api/entries/*/attachments?*', async (route) => {
+    if (failOnce) {
+      failOnce = false
+      await route.fetch()
+      return route.abort('internetdisconnected')
+    }
+    return route.continue()
+  })
   await page.getByTestId('save-entry').click()
+  await expect(page.getByTestId('upload-failed')).toContainText('1 张没传上')
+  await page.screenshot({ path: `${shots}-upload-retry.png`, fullPage: true })
+  await page.getByRole('button', { name: '重试上传' }).click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  await page.unroute('**/api/entries/*/attachments?*')
   await expect(page.getByTestId('local-group')).toContainText('无锡测试公司')
   await expect(page.getByTestId('local-group')).toContainText('¥12.30')
+  await expect(page.getByTestId('local-group')).toContainText('凭证 1 份')
 
   // 6. 首页：合计 = 本月记账 + 本月归属的补贴（全部来自接口，这里按规则独立算一遍核对）
   const expenseCents = 48850 + 1230 + (start.startsWith(month) ? 8600 : 0)

@@ -65,6 +65,13 @@ describe('shrinkImage（假 canvas）', () => {
     const f = file(1_000_000)
     expect(await shrinkImage(f, deps)).toBe(f)
   })
+  it('浏览器能解码的 HEIC：再小也转成 JPEG（服务端不收 HEIC）', async () => {
+    const { deps, calls } = fakeDeps(800, 600, 200_000)
+    const out = await shrinkImage(file(100_000, 'image/heic', 'IMG_0001.HEIC'), deps)
+    expect(out.type).toBe('image/jpeg')
+    expect(out.name).toBe('IMG_0001.jpg')
+    expect(calls.canvas).toEqual([[800, 600]])
+  })
   it('PDF、GIF 不碰；解不了的（HEIC）原样传', async () => {
     const { deps } = fakeDeps(3000, 3000, 10)
     const pdf = file(9_000_000, 'application/pdf', 'a.pdf')

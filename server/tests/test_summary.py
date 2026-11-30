@@ -156,3 +156,15 @@ def test_month_rows_only_reads_own_data(user_a, user_b):
         rows = month_rows(conn, user_a.id, "2026-11")
     assert [(r.region, r.subtotal) for r in rows] == [("甲的", Decimal("81.00"))]
     assert uuid.UUID(rows[0].trip_id) == uuid.UUID(t["id"])
+
+
+def test_query_params_with_nul_or_out_of_range_month_are_not_500(user_a):
+    """查询参数里的 NUL、年份越界的月份：422 或照常返回，不 500（自审必须修 1 的回归测试）。"""
+    c = user_a.client
+    local_entry(c)
+    assert c.get("/api/suggest/clients", params={"q": "a\x00b"}).status_code == 200
+    assert c.get("/api/suggest/regions", params={"q": "\x00"}).status_code == 200
+    for month in ("0000-01", "9999-12", "1999-12", "2100-01"):
+        assert c.get("/api/entries", params={"month": month}).status_code == 422, month
+        assert c.get("/api/summary", params={"month": month}).status_code == 422, month
+    assert c.get("/api/summary", params={"month": "2099-12"}).status_code == 200

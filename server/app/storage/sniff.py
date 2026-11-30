@@ -27,7 +27,3 @@ def sniff(head: bytes) -> tuple[str, str] | None:
     else:
         return None
     return _TYPES[ext], ext
-
-
-def mime_of(ext: str) -> str:
-    return _TYPES[ext]
