@@ -6,7 +6,7 @@
  * 高度只用 dvh/svh 和内容撑开，不写死，键盘弹出时页面可以滚动。
  */
 import type { ReactNode } from 'react'
-import { NavLink, Link } from 'react-router-dom'
+import { NavLink, Link, useLocation } from 'react-router-dom'
 import type { Me } from '@/api/account'
 import { Icon, type IconName } from '@/components/Icons'
 import { LogoutButton } from '@/components/LogoutDialog'
@@ -16,13 +16,15 @@ interface NavItem {
   to: string
   label: string
   icon: IconName
+  /** 这些路径下也亮这个标签（统计的入口在「结算」里，手机上进统计时「结算」亮着） */
+  also?: string[]
 }
 
 const TABS: NavItem[] = [
   { to: '/', label: '首页', icon: 'home' },
   { to: '/ledger', label: '账本', icon: 'book' },
   { to: '/new', label: '记一笔', icon: 'plus' },
-  { to: '/settle', label: '结算', icon: 'box' },
+  { to: '/settle', label: '结算', icon: 'box', also: ['/stats'] },
   { to: '/me', label: '我的', icon: 'user' },
 ]
 
@@ -31,11 +33,14 @@ const SIDE: NavItem[] = [
   { to: '/ledger', label: '账本', icon: 'plane' },
   { to: '/entries', label: '账目明细', icon: 'book' },
   { to: '/settle', label: '月度结算', icon: 'box' },
+  { to: '/stats', label: '统计', icon: 'chart' },
   { to: '/me', label: '我的', icon: 'user' },
 ]
 
 export function Shell({ me, children }: { me: Me; children: ReactNode }) {
   const side = me.is_admin ? [...SIDE, { to: '/admin/users', label: '成员管理', icon: 'team' as const }] : SIDE
+  const { pathname } = useLocation()
+  const alsoActive = (it: NavItem) => !!it.also?.some((p) => pathname === p || pathname.startsWith(p + '/'))
   return (
     <div className="min-h-dvh lg:pl-[224px]">
       <aside
@@ -106,7 +111,7 @@ export function Shell({ me, children }: { me: Me; children: ReactNode }) {
                 className={({ isActive }) =>
                   cn(
                     'flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 text-[12.5px] text-[#a1a1aa]',
-                    isActive && 'font-semibold text-primary',
+                    (isActive || alsoActive(it)) && 'font-semibold text-primary',
                   )
                 }
               >

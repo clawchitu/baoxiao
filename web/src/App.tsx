@@ -19,6 +19,7 @@ import { NoAccess, NotFound } from '@/pages/Placeholders'
 import { SettleHistoryPage, SettleVersionsPage } from '@/pages/SettleHistoryPage'
 import { SettlePage, SettleRedirect } from '@/pages/SettlePage'
 import { SettleResultPage } from '@/pages/SettleResultPage'
+import { StatsPage, StatsRedirect } from '@/pages/StatsPage'
 import { TripDetailPage } from '@/pages/TripDetailPage'
 import { TripNewPage } from '@/pages/TripNewPage'
 import { SetPasswordPage } from '@/pages/SetPasswordPage'
@@ -64,6 +65,8 @@ const router = createBrowserRouter([
       { path: '/settle/history/:month', element: <SettleVersionsPage /> },
       { path: '/settle/:month', element: <SettlePage /> },
       { path: '/settlements/:id', element: <SettleResultPage /> },
+      { path: '/stats', element: <StatsRedirect /> },
+      { path: '/stats/:key', element: <StatsPage /> },
       { path: '/me', element: <WithMe render={(me) => <MePage me={me} />} /> },
       { path: '/admin/*', element: <WithMe admin render={(me) => <AdminUsersPage me={me} />} /> },
       { path: '*', element: <NotFound /> },
