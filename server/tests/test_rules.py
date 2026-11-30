@@ -66,6 +66,11 @@ def test_float_amount_rejected():
         Entry("e", "local", day("2026-11-01"), T0, client="甲", amt_transport=D("-1"))
     with pytest.raises(ValueError):
         Entry("e", "local", day("2026-11-01"), T0, client="  ", amt_transport=D("1"))
+    with pytest.raises(ValueError, match="最多两位小数"):
+        Entry("e", "local", day("2026-11-01"), T0, client="甲", amt_transport=D("0.005"))
+    with pytest.raises(ValueError, match="至少填一项"):
+        Entry("e", "local", day("2026-11-01"), T0, client="甲", amt_transport=D("0.00"))
+    Entry("e", "local", day("2026-11-01"), T0, client="甲", amt_transport=D("12.50"))  # 两位小数可以
 
 
 def test_trip_row_groups_whole_trip_and_sums():

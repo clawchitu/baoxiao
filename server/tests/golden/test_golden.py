@@ -56,6 +56,15 @@ def test_golden(tmp_path, make):
             assert len(new) == 1
 
 
+@pytest.mark.parametrize("make", scenarios.ALL, ids=lambda f: f.__name__)
+def test_boss_equals_original_outside_same_month_empty_trip(make):
+    """生产默认 policy="boss" 和原版只在「同月行程本月无记账、过夜 > 0」时不同；黄金场景里没有这种行程，
+    所以两个口径的结果必须完全一样（也就间接和原版一致）。"""
+    sc = make()
+    for month in sc.months:
+        assert new_sheets(sc, month, "boss") == new_sheets(sc, month, "original")
+
+
 def test_cross_month_rows_and_subsidy(tmp_path):
     """跨月行程：出发月补助 `-`，返回月带补贴；返回月无记账时补一行「跨月行程补贴」。"""
     sc = scenarios.cross_month_return_month_empty()

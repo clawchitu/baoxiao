@@ -76,3 +76,17 @@ def test_only_cache_values_are_exempt(pair):
     # 普通格的值不同 → 抓到
     diffs = compare_xlsx(orig, rewrite(mine, SHEET, _sub("市场部".encode(), "销售部".encode())))
     assert any("E2" in d for d in diffs)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expect"),
+    [
+        (b'<c r="A5" s="20"', b'<c r="I5" s="18" t="n"></c><c r="A5" s="20"', "乱序或重复"),  # I5 挪到 A 前
+        (b'<c r="B5" s="15"', b'<c r="A5" s="20" t="n"></c><c r="B5" s="15"', "乱序或重复"),  # A5 重复
+        (b'<c r="B5" s="15"', b'<c r="B6" s="15" t="n"></c><c r="B5" s="15"', "别的行的格"),
+    ],
+)
+def test_structure_errors_detected(pair, old, new, expect):
+    orig, mine = pair
+    with pytest.raises(AssertionError, match=expect):
+        compare_xlsx(orig, rewrite(mine, SHEET, _sub(old, new)))

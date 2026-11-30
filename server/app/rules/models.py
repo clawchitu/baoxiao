@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Literal
 
 ZERO = Decimal("0")
+CENT = Decimal("0.01")
 
 EntryMode = Literal["trip", "local"]
 AttachmentKind = Literal["invoice", "other", "nav"]
@@ -19,6 +20,8 @@ def _check_amount(name: str, v: object) -> None:
         raise TypeError(f"{name} 必须是 Decimal，收到 {type(v).__name__}")
     if not v.is_finite() or v < 0:
         raise ValueError(f"{name} 必须是不小于 0 的有限数：{v}")
+    if v != v.quantize(CENT):
+        raise ValueError(f"{name} 最多两位小数：{v}")
 
 
 @dataclass(frozen=True)
@@ -59,8 +62,11 @@ class Entry:
                 raise ValueError("本地记账必须填客户")
         else:
             raise ValueError(f"未知的记账模式：{self.mode}")
-        for name in ("amt_transport", "amt_lodging", "amt_entertain", "amt_office"):
-            _check_amount(name, getattr(self, name))
+        amounts = (self.amt_transport, self.amt_lodging, self.amt_entertain, self.amt_office)
+        for name, v in zip(("amt_transport", "amt_lodging", "amt_entertain", "amt_office"), amounts, strict=True):
+            _check_amount(name, v)
+        if sum(amounts) == 0:
+            raise ValueError("请至少填一项大于 0 的金额")
 
 
 @dataclass(frozen=True)

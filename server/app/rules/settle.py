@@ -15,13 +15,12 @@ from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from .models import ZERO, Attachment, Entry, Row, Sheet, Trip
+from .models import CENT, ZERO, Attachment, Entry, Row, Sheet, Trip
 
 SUBSIDY_PER_NIGHT = Decimal("80")
 ROWS_PER_SHEET = 21  # 模板第 4–24 行
 CROSS_MONTH_SUMMARY = "跨月行程补贴"
 SAME_MONTH_SUMMARY = "出差补贴"
-CENT = Decimal("0.01")
 
 Policy = Literal["boss", "original"]
 _MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")

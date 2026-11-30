@@ -28,13 +28,30 @@ CROSS = "跨月行程补贴"
 WILDCARD = object()
 
 
+def _col(ref: str) -> int:
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):  # type: ignore[union-attr]
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
 def parse_cells(xml: bytes) -> tuple[dict[str, dict], dict[str, tuple]]:
+    """同时检查结构：行号递增、行内单元格属于本行且列号递增、没有重复的格（否则 Excel 会报修复）。"""
     root = ET.fromstring(xml)
     rows: dict[str, dict] = {}
     cells: dict[str, tuple] = {}
+    last_row = 0
     for row in root.iter(NS + "row"):
+        r = int(row.get("r"))
+        assert r > last_row, f"行号不递增：{r}"
+        last_row = r
         rows[row.get("r")] = dict(row.attrib)
+        last_col = 0
         for c in row.findall(NS + "c"):
+            ref = c.get("r")
+            assert ref.endswith(str(r)) and ref[: -len(str(r))].isalpha(), f"第 {r} 行里有别的行的格 {ref}"
+            assert _col(ref) > last_col, f"第 {r} 行的格乱序或重复：{ref}"
+            last_col = _col(ref)
             t = c.get("t", "n")
             f = c.find(NS + "f")
             if t == "inlineStr":
