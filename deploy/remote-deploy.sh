@@ -66,7 +66,7 @@ rollback() {
 
 cp "$IN/compose.yml" "$D/compose.yml"
 set_image "$NEW"
-"${C[@]}" run --rm -T --no-deps app python -m app.cli migrate || rollback
+"${C[@]}" run --rm -T migrate || rollback
 "${C[@]}" up -d || rollback
 healthy || rollback
 echo "$TAG" > "$D/current-tag"

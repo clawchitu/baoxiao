@@ -21,6 +21,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: 部署脚本语法、shellcheck、compose 配置解析
+        run: |
+          for f in deploy/*.sh scripts/*.sh scripts/test/*.sh; do bash -n "$f"; done
+          shellcheck -S warning deploy/*.sh scripts/*.sh scripts/test/*.sh
+          printf 'DB_PASSWORD=0123456789abcdef0123\nSESSION_SECRET=0123456789abcdef0123456789abcdef\nAPP_IMAGE=local/baoxiao/app:ci\n' > /tmp/ci.env
+          docker network create yuanhui_edge --subnet 172.30.0.0/24 >/dev/null
+          docker network create --internal yuanhui_db >/dev/null
+          docker compose -p baoxiao -f deploy/compose.yml --env-file /tmp/ci.env --profile tools config -q
+          docker compose -p baoxiao -f deploy/compose.yml --env-file /tmp/ci.env --profile tools config --format json > /tmp/compose.json
+          # app 固定 172.30.0.4、256 MB 不许 swap、不映射端口；migrate 只接 db、没有固定地址
+          jq -e '.services.app.networks.edge.ipv4_address == "172.30.0.4" and .services.app.mem_limit == "268435456" and .services.app.memswap_limit == "268435456" and (.services.app.ports // [] | length == 0)' /tmp/compose.json
+          jq -e '(.services.migrate.networks | keys) == ["db"] and .services.migrate.networks.db.ipv4_address == null' /tmp/compose.json
       - name: 构建镜像
         run: docker build -t local/baoxiao/app:${{ github.sha }} .
       - name: 冒烟：起容器，/healthz 200，空闲内存 < 120 MB

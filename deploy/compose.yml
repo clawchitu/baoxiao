@@ -20,6 +20,11 @@ networks:
     external: true
     name: yuanhui_db
 
+x-app-env: &app-env
+  TZ: Asia/Shanghai
+  # 口令只许字母数字（openssl rand -hex 24），原样拼进连接串；remote-deploy.sh 发布前检查
+  DATABASE_URL: postgresql+psycopg://baoxiao:${DB_PASSWORD:?}@postgres:5432/baoxiao
+
 services:
   app:
     image: ${APP_IMAGE:?发布脚本写入 .env}
@@ -29,9 +34,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     logging: *logging
     environment:
-      TZ: Asia/Shanghai
-      # 口令只许字母数字（openssl rand -hex 24），原样拼进连接串；remote-deploy.sh 发布前检查
-      DATABASE_URL: postgresql+psycopg://baoxiao:${DB_PASSWORD:?}@postgres:5432/baoxiao
+      <<: *app-env
       FILES_DIR: /data/files
       SESSION_SECRET: ${SESSION_SECRET:?}
       PUBLIC_ORIGIN: https://baoxiao.yuanhuishop.cn
@@ -42,3 +45,15 @@ services:
     networks:
       edge: { ipv4_address: 172.30.0.4 }
       db: {}
+  # 只在发布时由 remote-deploy.sh 跑：docker compose run --rm migrate。只接 db 网络、没有固定地址：
+  # 用 app 服务 run 会去抢 172.30.0.4，正在跑的 app 占着这个地址，会报 Address already in use（PR2 部署实测）。
+  migrate:
+    profiles: [tools]
+    image: ${APP_IMAGE:?发布脚本写入 .env}
+    command: ["python", "-m", "app.cli", "migrate"]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment: *app-env
+    networks: [db]
