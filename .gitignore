@@ -9,3 +9,6 @@ __pycache__/
 .env.*
 !.env.example
 .DS_Store
+web/test-results/
+web/playwright-report/
+web/e2e-screenshots/
