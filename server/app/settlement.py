@@ -559,8 +559,9 @@ def _lock_key(user_id: uuid.UUID, month: str) -> int:
 
 
 @contextmanager
-def _snapshot_tx() -> Iterator[sa.Connection]:
-    """REPEATABLE READ：生成过程里的每条查询看到的是同一份数据（data_hash 和文件内容对得上）。"""
+def snapshot_tx() -> Iterator[sa.Connection]:
+    """REPEATABLE READ：生成过程里的每条查询看到的是同一份数据（data_hash 和文件内容对得上）。统计（PR-F）也用它：
+    一年 12 个月在同一个快照里算。"""
     with db.engine().connect() as conn:
         conn.execution_options(isolation_level="REPEATABLE READ")
         with conn.begin():
@@ -638,7 +639,7 @@ def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: s
     st = storage.storage()
     stored: list[str] = []
     try:
-        with _snapshot_tx() as conn:
+        with snapshot_tx() as conn:
             got = conn.execute(sa.select(sa.func.pg_try_advisory_xact_lock(_lock_key(user_id, month)))).scalar_one()
             if not got:
                 raise busy()

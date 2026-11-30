@@ -81,6 +81,7 @@ const paths = {
     </>
   ),
   dl: <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />,
+  chart: <path d="M4 20h16M7 16v-4M12 16V6M17 16V9" />,
   image: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />

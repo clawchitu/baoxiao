@@ -177,7 +177,7 @@ export const keys = {
 
 /** 记账、行程、车补、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计、过路费都跟着变） */
 export function invalidateLedger(qc: QueryClient) {
-  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip']) void qc.invalidateQueries({ queryKey: [k] })
+  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip', 'stats-year', 'stats-month']) void qc.invalidateQueries({ queryKey: [k] })
 }
 
 export function useSummary(month?: string) {
