@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from urllib.parse import quote
 
+import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
@@ -583,7 +584,9 @@ def test_public_link(user_a, fake_clock):
     assert "filename*=UTF-8''" in r.headers["content-disposition"]
     # 只能下绑定的那个文件：查询参数、别的路径都拿不到别的文件
     assert anon.get(f"/d/{token}", params={"file": "zip"}).content == r.content
-    assert anon.get(f"/d/{token}/zip").status_code == 404
+    # 多一段路径不是下载链接（落到前端页面或 404），拿不到任何存档文件
+    other = anon.get(f"/d/{token}/zip")
+    assert other.content != r.content and "attachment" not in other.headers.get("content-disposition", "")
     assert anon.get(f"/d/{token}x").status_code == 404
     bad = anon.get("/d/" + "A" * 43)
     assert bad.status_code == 404 and "链接已过期，请回到小助手重新生成" in bad.text
@@ -637,3 +640,85 @@ def test_month_totals_matches_summary_and_preview(user_a):
     assert t.car_rate == Decimal("1.5")
     assert t.transport + t.lodging + t.entertain + t.office == t.expense
     assert all(isinstance(v, Decimal) for v in (t.total, t.subsidy, t.car_amount, t.car_km))
+
+
+def _edit_trip(c, ids):
+    body = {"region": "南京江宁", "start_date": "2026-11-10", "end_date": "2026-11-14"}
+    r = c.put(f"/api/trips/{ids['trip']}", json=body)
+    assert r.status_code == 200, r.text
+
+
+def _edit_car(c, ids):
+    car = c.get(f"/api/car-trips/{ids['car']}").json()
+    body = {
+        k: car[k] for k in ("start_date", "end_date", "origin", "destination", "round_trip", "work_content", "remark")
+    }
+    r = c.put(f"/api/car-trips/{ids['car']}", json={**body, "km": "280", "toll_amount": ""})
+    assert r.status_code == 200, r.text
+
+
+def _add_attachment(c, ids):
+    uploaded(c, ids["entry"], img("new"), "other")
+
+
+def _delete_attachment(c, ids):
+    assert c.delete(f"/api/attachments/{ids['att']}").status_code == 204
+
+
+def _add_nav(c, ids):
+    assert upload_nav(c, ids["car"], PNG + b"nav2").status_code == 201
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _edit_trip,
+        _edit_car,
+        _add_attachment,
+        _delete_attachment,
+        _add_nav,
+        lambda c, ids: set_header(c, name="测试甲改"),
+        lambda c, ids: set_header(c, title="经理"),
+        lambda c, ids: set_header(c, phone_display="13900000000"),
+        lambda c, ids: ids["admin"].put("/api/settings/car-rate", json={"rate": "1.6"}),
+        lambda c, ids: local_entry(c, date="2026-11-20"),
+        lambda c, ids: new_trip(c, region="常州", start="2026-10-28", end="2026-11-01"),
+    ],
+    ids=[
+        "trip",
+        "car_km",
+        "add_att",
+        "del_att",
+        "add_nav",
+        "name",
+        "title",
+        "phone",
+        "rate",
+        "new_entry",
+        "new_cross_trip",
+    ],
+)
+def test_each_input_change_marks_changed(user_a, admin, fake_clock, change):
+    """data_hash 覆盖参与计算的每一项：任何一项单独变了，存档都标「有改动」。"""
+    c = user_a.client
+    set_header(c)
+    trip = new_trip(c)
+    e = trip_entry(c, trip["id"])
+    att = uploaded(c, e["id"])
+    car = new_car_trip(c)
+    s = generated(c)
+    assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is False
+    fake_clock.advance(seconds=1)
+    change(c, {"trip": trip["id"], "entry": e["id"], "att": att["id"], "car": car["id"], "admin": admin.client})
+    assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is True
+
+
+def test_unrelated_changes_do_not_mark_changed(user_a, fake_clock):
+    """别的月份的账、本月备注不算「数据」，不让存档变成「有改动」。"""
+    c = user_a.client
+    set_header(c)
+    local_entry(c)
+    s = generated(c, remark="一")
+    local_entry(c, date="2026-10-05")
+    new_car_trip(c, start_date="2026-12-01", end_date="2026-12-01")
+    assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is False

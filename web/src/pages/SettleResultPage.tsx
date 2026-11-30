@@ -84,15 +84,15 @@ function Result({ s }: { s: SettlementDetail }) {
         {env.wechat ? (
           <>
             <CopyLink s={s} primary />
-            <Singles s={s} files={singles} primary onDownload={onDownload} />
-            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} className={btn('ghost', 'mt-2.5')} data-testid="download-zip">
+            <Singles s={s} env={env} files={singles} primary onDownload={onDownload} />
+            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} {...dlProps(env)} className={btn('ghost', 'mt-2.5')} data-testid="download-zip">
               <Icon name="dl" size={18} />
               下载报销包 zip（{sizeText(zip.size)}）
             </a>
           </>
         ) : (
           <>
-            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} className={btn('primary')} data-testid="download-zip">
+            <a href={downloadUrl(s.id, 'zip')} onClick={onDownload} {...dlProps(env)} className={btn('primary')} data-testid="download-zip">
               <Icon name="dl" size={20} />
               下载报销包 zip
             </a>
@@ -111,7 +111,7 @@ function Result({ s }: { s: SettlementDetail }) {
                 <CopyLink s={s} />
               </div>
             )}
-            <Singles s={s} files={singles} onDownload={onDownload} />
+            <Singles s={s} env={env} files={singles} onDownload={onDownload} />
           </>
         )}
         {env.wechat && hint && (
@@ -133,6 +133,11 @@ function Result({ s }: { s: SettlementDetail }) {
   )
 }
 
+/** iOS 加到主屏的独立窗口里下载不稳定（design.md 第 10 节）：下载链接在 Safari 里打开 */
+function dlProps(env: Env) {
+  return env.standalone ? { target: '_blank', rel: 'noopener' } : {}
+}
+
 function btn(kind: 'primary' | 'ghost' | 'soft', extra?: string) {
   return cn(
     'flex w-full select-none items-center justify-center gap-2 font-semibold',
@@ -143,14 +148,14 @@ function btn(kind: 'primary' | 'ghost' | 'soft', extra?: string) {
   )
 }
 
-function Singles({ s, files, primary, onDownload }: { s: SettlementDetail; files: SettlementDetail['files']; primary?: boolean; onDownload: () => void }) {
+function Singles({ s, env, files, primary, onDownload }: { s: SettlementDetail; env: Env; files: SettlementDetail['files']; primary?: boolean; onDownload: () => void }) {
   if (!files.length) return null
   return (
     <div className={cn('mt-3', primary && 'mt-2.5')}>
       {!primary && <p className="mb-1.5 text-[14px] text-muted-foreground">也能只下单个文件：</p>}
       <div className="grid gap-2 sm:grid-cols-2">
         {files.map((f) => (
-          <a key={f.file} href={downloadUrl(s.id, f.file)} onClick={onDownload} className={btn(primary ? 'soft' : 'ghost')} data-testid={`download-${f.file}`}>
+          <a key={f.file} href={downloadUrl(s.id, f.file)} onClick={onDownload} {...dlProps(env)} className={btn(primary ? 'soft' : 'ghost')} data-testid={`download-${f.file}`}>
             <Icon name="file" size={18} />
             {primary ? '单独下载' : ''}
             {fileLabel(f)}
@@ -184,7 +189,7 @@ function ShareButton({ s, env }: { s: SettlementDetail; env: Env }) {
     return () => ctl.abort()
   }, [prefetch, url, zip.name])
   if (!supported) return null
-  const fallback = () => window.location.assign(url)
+  const fallback = () => (env.standalone ? window.open(url, '_blank', 'noopener') : window.location.assign(url))
   const onClick = () => {
     setErr(null)
     if (st.status !== 'ready') return fallback()

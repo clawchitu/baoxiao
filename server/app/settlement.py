@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -33,11 +34,11 @@ from .export.docx import fill_car_docx, note_text, place_text, plain_number, tim
 from .export.rmb import upper_car_form, upper_xlsx_template
 from .export.xlsx import fill_xlsx
 from .export.xlsx import totals as sheet_totals
+from .routes.attachments import EXT_OF_MIME
 
 ZERO = Decimal("0")
 REMARK_MAX = 100
 LINK_FILES_RE = r"^(zip|docx|xlsx([2-9]|[1-9][0-9])?)$"
-EXT_OF_MIME = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf"}
 MEDIA = {
     "zip": "application/zip",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -609,12 +610,22 @@ def _car_files(data: MonthData) -> list[package.CarFiles]:
     ]
 
 
+def _fsync(path: Path) -> None:
+    """文件内容先落盘再挪到正式位置、再提交存档行：提交之后断电，存档文件不会变成空的或半截的。"""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _put_bytes(st: storage.DiskStorage, key: str, data: bytes) -> None:
     tmp = st.temp_path()
     try:
         with open(tmp, "wb") as f:
             f.write(data)
             f.flush()
+            os.fsync(f.fileno())
         st.put(key, tmp)
     finally:
         tmp.unlink(missing_ok=True)
@@ -683,6 +694,7 @@ def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: s
                     raise ApiError(
                         409, "file_missing", "有一张附件的文件读不到，请稍后重试；一直这样请联系管理员"
                     ) from None
+                _fsync(tmp)
                 st.put(zip_key, tmp)
             finally:
                 tmp.unlink(missing_ok=True)
