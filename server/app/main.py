@@ -1,0 +1,42 @@
+"""出差报销小助手 云端版：FastAPI 入口。
+
+前端构建产物（web/dist）由这里直接提供：/api/* 和 /healthz 之外的路径都回落到 index.html（前端路由）。
+"""
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).resolve().parents[2] / "web" / "dist"))
+
+app = FastAPI(title="baoxiao", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"ok": True}
+
+
+@app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+def api_not_found(rest: str) -> JSONResponse:
+    # 没有匹配到的 /api 路径一律 404 JSON，不回落到前端页面
+    return JSONResponse({"error": "not_found"}, status_code=404)
+
+
+if (WEB_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    index = WEB_DIST / "index.html"
+    # 构建产物根目录下的静态文件（图标等）直接给；其余回落到 index.html
+    candidate = (WEB_DIST / path).resolve()
+    if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+        return FileResponse(candidate)
+    if index.is_file():
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    return JSONResponse({"error": "web_not_built"}, status_code=404)

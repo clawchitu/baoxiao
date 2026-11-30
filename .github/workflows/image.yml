@@ -1,0 +1,58 @@
+name: image
+
+# 构建生产镜像，起一个容器做冒烟（/healthz、空闲内存），打成 tar 上传为 artifact（发布时传到 ECS docker load）。
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建镜像
+        run: docker build -t local/baoxiao/app:${{ github.sha }} .
+      - name: 冒烟：起容器，/healthz 200，空闲内存 < 120 MB
+        run: |
+          docker run -d --name bx -p 8000:8000 --memory 256m --memory-swap 256m local/baoxiao/app:${{ github.sha }}
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8000/healthz | grep -q '"ok":true'
+          curl -fsS http://127.0.0.1:8000/ | grep -q '出差报销小助手'
+          test "$(docker exec bx id -u)" = 1000
+          test "$(docker exec bx date +%Z)" = CST
+          sleep 5
+          docker stats --no-stream bx
+          mem=$(docker stats --no-stream --format '{{.MemUsage}}' bx | awk '{print $1}')
+          echo "idle mem: $mem"
+          python3 - "$mem" <<'PY'
+          import re, sys
+          m = re.match(r'([\d.]+)([KMG]i?B)', sys.argv[1])
+          v, u = float(m.group(1)), m.group(2)
+          mb = v / 1024 if u.startswith('K') else v * 1024 if u.startswith('G') else v
+          print(f'{mb:.1f} MB')
+          sys.exit(0 if mb < 120 else 1)
+          PY
+          docker rm -f bx
+      - name: 打包 tar
+        if: github.event_name != 'pull_request'
+        run: |
+          docker save local/baoxiao/app:${{ github.sha }} | gzip -1 > baoxiao-image-${{ github.sha }}.tar.gz
+          sha256sum baoxiao-image-${{ github.sha }}.tar.gz > baoxiao-image-${{ github.sha }}.tar.gz.sha256
+          ls -la baoxiao-image-*
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: baoxiao-image-${{ github.sha }}
+          path: baoxiao-image-${{ github.sha }}.tar.gz*
+          retention-days: 7

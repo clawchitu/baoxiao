@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-180.png">
+<title>出差报销小助手</title>
+<style>
+:root{
+  --bg:#f4f6f9; --card:#ffffff; --text:#1f2430; --sub:#7a8290;
+  --primary:#2563eb; --primary-l:#eaf1ff; --danger:#e05252; --line:#e8ebf0;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:15px;line-height:1.5;
+}
+header{
+  position:sticky;top:0;z-index:10;background:var(--primary);color:#fff;
+  padding:calc(env(safe-area-inset-top) + 14px) 18px 14px;
+  box-shadow:0 2px 8px rgba(37,99,235,.25);
+}
+header h1{margin:0;font-size:18px;font-weight:600}
+header p{margin:2px 0 0;font-size:12px;opacity:.85}
+main{padding:14px 14px calc(78px + env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+.page{display:none;animation:fade .18s ease}
+.page.on{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:0 1px 4px rgba(20,30,50,.06)}
+.card h2{margin:0 0 12px;font-size:15px;font-weight:600}
+label{display:block;font-size:13px;color:var(--sub);margin:12px 0 6px}
+label:first-child{margin-top:0}
+input,select,textarea,button{
+  font-family:inherit;font-size:15px;color:var(--text);
+}
+input[type=text],input[type=number],input[type=date],input[type=month],select,textarea{
+  width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;
+  background:#fff;outline:none;
+}
+/* 月份/日期框：真机 iOS Safari 会忽略 box-sizing 覆盖（仍按 padding+边框往外撑），
+   导致 width:100% 之外多出约 24px、右边框戳出卡片。用 WebKit 的 fill-available
+   按“实际可用宽度”撑满，可绕开盒模型差异；border-box 作为其它引擎兜底。 */
+input[type=month],input[type=date]{
+  -webkit-box-sizing:border-box;box-sizing:border-box;
+  width:100%;width:-webkit-fill-available;max-width:100%;
+  margin:0;text-align:center;text-align:-webkit-center;
+}
+input[type=month]::-webkit-datetime-edit,input[type=date]::-webkit-datetime-edit{text-align:center}
+/* 隐藏浏览器自带的日历小图标，避免框内右侧多出一个小控件 */
+input[type=month]::-webkit-calendar-picker-indicator,input[type=date]::-webkit-calendar-picker-indicator{display:none !important;opacity:0}
+input:focus,select:focus,textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-l)}
+textarea{min-height:64px;resize:vertical}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.btn{
+  display:block;width:100%;padding:13px;border:0;border-radius:11px;
+  background:var(--primary);color:#fff;font-weight:600;cursor:pointer;
+}
+.btn:active{opacity:.85}
+.btn.secondary{background:var(--primary-l);color:var(--primary)}
+.btn.danger{background:#fdecec;color:var(--danger)}
+.btn.danger.confirming{background:var(--danger);color:#fff;font-weight:700;animation:blinkConfirm 1s ease-in-out infinite}
+@keyframes blinkConfirm{0%,100%{opacity:1}50%{opacity:.6}}
+.btn.small{width:auto;padding:8px 14px;font-size:13px;font-weight:500}
+.btn-row{display:flex;gap:10px;margin-top:10px}
+.btn-row .btn{flex:1}
+.invoice-btns{display:flex;gap:10px}
+.invoice-btns .btn{flex:1}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--primary-l);
+  border-radius:10px;padding:3px 6px;margin:6px 6px 0 0;font-size:12px;max-width:100%;color:#33475b;
+}
+.chip-name{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip b.tag-toggle,.chip b.tag-del{
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  min-height:32px;line-height:1;border-radius:8px;font-weight:600;
+  -webkit-tap-highlight-color:transparent;user-select:none;
+}
+.chip b.tag-toggle{min-width:46px;padding:0 9px;font-size:12px;background:var(--primary-l);color:var(--primary)}
+.chip b.tag-toggle.is-other{background:#eef0f3;color:#888}
+.chip b.tag-del{min-width:34px;padding:0 8px;font-size:17px;background:#fdecec;color:var(--danger)}
+.chip b.tag-toggle:active,.chip b.tag-del:active{opacity:.55}
+.empty{text-align:center;color:var(--sub);padding:26px 0;font-size:14px}
+.item-card{background:var(--card);border-radius:12px;padding:13px 14px;margin-bottom:10px;box-shadow:0 1px 3px rgba(20,30,50,.05)}
+.item-card .amt{color:var(--primary);font-weight:700;font-size:17px}
+.item-card .meta{color:var(--sub);font-size:12px;margin-top:4px}
+.item-card .ops{display:flex;gap:8px;margin-top:9px}
+.item-card .ops .btn{flex:1;min-width:0;padding:8px 4px;font-size:12px}
+.item-card .del{margin-top:8px}
+.grp{background:var(--card);border-radius:12px;margin-bottom:10px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow:hidden}
+.grp-head{display:flex;align-items:center;gap:8px;padding:12px 14px;cursor:pointer;flex-wrap:wrap}
+.grp-head:active{background:var(--bg)}
+.grp-arrow{color:var(--sub);font-size:12px;width:14px;flex:0 0 14px}
+.grp-title{font-weight:600;font-size:14px;flex:1;min-width:110px}
+.grp-title small{font-weight:400;color:var(--sub);font-size:12px}
+.grp-sum{font-size:12px;color:var(--primary);white-space:nowrap;margin-left:8px}
+.grp-ops{display:flex;gap:6px;width:100%;justify-content:flex-end;margin-top:2px}
+.grp-tools{display:flex;gap:8px;margin-top:4px}
+.grp-empty{padding:2px 14px 14px;color:var(--sub);font-size:12px}
+.grp-body{padding:0 10px 10px}
+.grp-body .item-card{box-shadow:none;background:var(--bg);margin-bottom:8px}
+.total-row{display:flex;justify-content:space-between;font-weight:700;font-size:16px;padding-top:12px;border-top:1px dashed var(--line);margin-top:10px}
+.total-row b{color:var(--primary)}
+.hint{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.6}
+.tabbar{
+  position:fixed;left:0;right:0;bottom:0;z-index:20;background:#fff;
+  display:flex;border-top:1px solid var(--line);
+  padding-bottom:env(safe-area-inset-bottom);
+}
+.tab{
+  flex:1;text-align:center;padding:9px 2px 7px;color:var(--sub);
+  font-size:11px;cursor:pointer;border:0;background:none;
+}
+.tab .ico{display:block;font-size:20px;line-height:1.2}
+.tab.on{color:var(--primary)}
+#toast{
+  position:fixed;left:50%;bottom:90px;transform:translateX(-50%) translateY(10px);
+  background:rgba(30,36,48,.92);color:#fff;padding:10px 18px;border-radius:22px;
+  font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:50;
+  max-width:86vw;white-space:normal;text-align:center;line-height:1.45;
+}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.setting-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.setting-row label{margin:0;flex:0 0 96px;font-size:13px}
+.setting-row input{margin:0}
+.seg{display:flex;background:var(--bg);border-radius:11px;padding:4px;margin-bottom:4px}
+.seg-btn{flex:1;padding:10px 4px;border:0;border-radius:8px;background:none;color:var(--sub);font-weight:600;cursor:pointer;font-size:14px}
+.seg-btn.on{background:#fff;color:var(--primary);box-shadow:0 1px 4px rgba(20,30,50,.1)}
+.sub-list{margin-top:8px}
+.sub-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--sub);padding:7px 0;border-bottom:1px dashed var(--line)}
+.sub-row:last-child{border-bottom:0}
+.cat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cat-box{background:var(--bg);border-radius:10px;padding:10px}
+.cat-box label{margin:0 0 6px;font-size:12px}
+.cat-box input{padding:10px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>出差报销小助手</h1>
+  <p>随手记 · 拍照存发票 · 月底一键打包</p>
+</header>
+
+<main>
+
+  <!-- 记一笔 -->
+  <section class="page on" id="page-add">
+    <div class="card">
+      <h2>记一笔费用</h2>
+      <div class="seg" id="modeSwitch">
+        <button class="seg-btn on" data-mode="trip">✈️ 出差</button>
+        <button class="seg-btn" data-mode="local">🏠 本地费用</button>
+      </div>
+      <div class="hint" id="modeHint" style="margin:4px 0 10px"></div>
+
+      <div id="mode-trip">
+        <label>选择出差行程（没有就先建一个）</label>
+        <div class="row" style="gap:8px">
+          <select id="tripSelect" style="flex:1"></select>
+          <button class="btn secondary small" id="btnNewTrip">新建</button>
+        </div>
+        <div class="hint" id="tripHint" style="margin:6px 0 0"></div>
+        <div id="newTripForm" style="display:none;border:1px dashed var(--line);border-radius:10px;padding:12px;margin-top:10px">
+          <label>出差地点</label>
+          <input type="text" id="newRegion" placeholder="例如：贵阳保利香槟花园">
+          <div class="grid2">
+            <div><label>出发日期</label><input type="date" id="newStart"></div>
+            <div><label>返回日期</label><input type="date" id="newEnd"></div>
+          </div>
+          <div class="hint">当天往返：返回日期留空或与出发日相同</div>
+          <div class="btn-row"><button class="btn secondary" id="btnSaveTrip">保存行程</button></div>
+        </div>
+        <label>这笔消费的日期</label>
+        <input type="date" id="dateInput">
+        <label>各类金额（填了哪几项就记哪几笔，没有的留空）</label>
+        <div class="cat-grid" id="tripCatGrid"></div>
+        <label>摘要</label>
+        <input type="text" id="descInput" placeholder="例如：售后 / 打车 / 客户餐">
+      </div>
+
+      <div id="mode-local" style="display:none">
+        <label>客户 / 地点</label>
+        <input type="text" id="localRegionInput" placeholder="例如：无锡XX公司">
+        <label>日期</label>
+        <input type="date" id="localDateInput">
+        <label>各类金额（填了哪几项就记哪几笔，没有的留空）</label>
+        <div class="cat-grid" id="localCatGrid"></div>
+        <label>摘要</label>
+        <input type="text" id="localDescInput" placeholder="例如：客户晚餐 / 娱乐 / 安排住宿">
+        <div class="hint">吃饭、娱乐记“招待费”；安排住宿记“住宿费”。同一客户同一天会合并到报销单同一行。</div>
+      </div>
+
+      <label style="margin-top:14px">发票（会算进报销单“单据张数”）</label>
+      <div class="invoice-btns">
+        <button class="btn secondary" id="btnCamera">📷 拍发票</button>
+        <button class="btn secondary" id="btnFile">📁 选发票</button>
+      </div>
+      <input type="file" id="cameraInput" accept="image/*" capture="environment" multiple hidden>
+      <input type="file" id="fileInput" accept="image/*,.pdf" multiple hidden>
+      <label style="margin-top:10px">付款截图 / 其他凭证（可选，不计入单据数）</label>
+      <div class="invoice-btns">
+        <button class="btn secondary" id="btnOther">🧾 添加截图/凭证</button>
+      </div>
+      <input type="file" id="otherInput" accept="image/*,.pdf" multiple hidden>
+      <div id="pendingBox"></div>
+      <div class="btn-row">
+        <button class="btn" id="btnAdd">保存这笔费用</button>
+      </div>
+      <div class="hint">发票计入“单据张数”，截图/凭证不计数；点文件旁类型标签可切换。数据只存在这台手机上。</div>
+    </div>
+  </section>
+
+  <!-- 明细 -->
+  <section class="page" id="page-list">
+    <div class="card">
+      <h2>费用明细 <small style="font-size:11px;color:#98a2b3;font-weight:400">v13</small></h2>
+      <label>只看哪个月</label>
+      <input type="month" id="listMonth">
+      <div id="listBox" style="margin-top:12px"></div>
+    </div>
+  </section>
+  <!-- 补票据用的隐藏文件选择框 -->
+  <input type="file" id="addInvInput" accept="image/*,.pdf" multiple hidden>
+
+  <!-- 统计 -->
+  <section class="page" id="page-stats">
+    <div class="card">
+      <h2>费用统计</h2>
+      <label>统计哪个月</label>
+      <input type="month" id="statsMonth">
+      <div id="statsBox" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <!-- 结算 -->
+  <section class="page" id="page-settle">
+    <div class="card">
+      <h2>月底打包报销</h2>
+      <div class="hint" style="margin:0 0 12px">自动填入科希家报销单模板（交通费/住宿费/招待费/办公费/出差补助分列），合计和大写金额由表格自动计算，再把报销单和所有发票打包成 zip 下载。<br><b>出差</b>：一个行程一行，补助按「过夜天数 × 80 元」算（1号出发3号返回=2晚=160元）。跨月行程的补助统一计入<b>返回月份</b>，出发月份不再重复算（例如 10.30–11.2 的补助算在 11 月；若 11 月没记消费，也会单独生成一行补助）。<br><b>本地费用</b>：同客户同一天合并一行，不算补助。发票计入单据张数，截图/凭证不计数但会一起打包。</div>
+      <label>结算月份</label>
+      <input type="month" id="settleMonth">
+      <label>报销人姓名</label>
+      <input type="text" id="settleName" placeholder="你的名字">
+      <div class="btn-row">
+        <button class="btn" id="btnSettle">生成报销单并打包</button>
+      </div>
+      <div class="hint" id="settleHint"></div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section class="page" id="page-settings">
+    <div class="card">
+      <h2>报销单表头信息</h2>
+      <div class="hint" style="margin:0 0 10px">这些信息会填到报销单顶部，只需设置一次，之后自动带出。</div>
+      <label>员工姓名</label>
+      <input type="text" id="setName" placeholder="例如：任加明">
+      <label>部门</label>
+      <input type="text" id="setDept" placeholder="例如：技术服务部">
+      <label>本月备注（可选）</label>
+      <textarea id="setRemark" placeholder="例如：贵阳机票上个月已报完…"></textarea>
+      <div class="btn-row">
+        <button class="btn" id="btnSaveHeader">保存表头信息</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>报销模板</h2>
+      <div class="hint" style="margin:0 0 10px" id="tplInfo">当前使用：无锡科希家日常费用报销单模板（含合计、大写金额自动计算）</div>
+    </div>
+    <div class="card">
+      <h2>数据备份</h2>
+      <div class="hint" style="margin:0 0 10px">数据只存在本机浏览器，建议定期导出备份，换手机或清缓存后可恢复。</div>
+      <div class="btn-row">
+        <button class="btn secondary" id="btnExport">导出备份</button>
+        <button class="btn secondary" id="btnImport">恢复备份</button>
+      </div>
+      <input type="file" id="importInput" accept=".zip" hidden>
+      <div class="btn-row">
+        <button class="btn danger" id="btnClear">清空所有费用记录</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<nav class="tabbar">
+  <button class="tab on" data-page="add"><span class="ico">➕</span>记一笔</button>
+  <button class="tab" data-page="list"><span class="ico">📋</span>明细</button>
+  <button class="tab" data-page="stats"><span class="ico">📊</span>统计</button>
+  <button class="tab" data-page="settle"><span class="ico">📦</span>结算</button>
+  <button class="tab" data-page="settings"><span class="ico">⚙️</span>设置</button>
+</nav>
+
+<div id="toast"></div>
+
+<script src="lib/xlsx.full.min.js"></script>
+<script src="lib/jszip.min.js"></script>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+
+const CATEGORIES = ['交通费','住宿费','招待费','办公费'];
+const CAT_COL = {'交通费':'E','住宿费':'F','招待费':'G','办公费':'H'};
+const DETAIL_START = 4, DETAIL_END = 24;
+const TEMPLATE_FILE = '科希家报销单模板.xlsx';
+const SUBSIDY_PER_NIGHT = 80;
+
+let db = null, pendingFiles = [], currentTripId = null, currentMode = 'trip';
+let addInvTargetId = null, addInvKind = 'invoice';
+let collapsedGroups = {};   // 明细分组折叠状态：true=收起
+let pendingDelTripId = null, delTripTimer = null;  // 删除行程二级确认状态/定时器
+let invToggleQueue = Promise.resolve();  // 票据类型切换串行队列：保证每次点击都按顺序执行，不丢弃、不竞态
+let diagLog = null;                      // 诊断日志钩子（bindDiag 中赋值），切换函数用它记录内部执行
+
+
+/* ---------- IndexedDB（带连接自愈：iOS Safari 后台会关闭连接，导致 UnknownError） ---------- */
+let dbOpenPromise=null;
+function isConnError(e){const n=(e&&e.name)||'';return /InvalidStateError|UnknownError|TransactionInactiveError|AbortError|NotFoundError/.test(n);}
+function openDB(){
+  if(db)return Promise.resolve(db);
+  if(dbOpenPromise)return dbOpenPromise;
+  dbOpenPromise=new Promise((resolve,reject)=>{
+    let req;
+    try{req=indexedDB.open('expense_helper',3);}catch(e){dbOpenPromise=null;return reject(e);}
+    req.onupgradeneeded=e=>{
+      const d=e.target.result;
+      ['expenses','invoices','settings','trips'].forEach(n=>{
+        if(!d.objectStoreNames.contains(n))d.createObjectStore(n,{keyPath:n==='settings'?'key':'id'});
+      });
+    };
+    req.onsuccess=e=>{
+      db=e.target.result;
+      // 连接被系统/其他页面关闭时清掉，下次操作自动重连
+      db.onclose=()=>{db=null;dbOpenPromise=null;};
+      db.onversionchange=()=>{try{db.close();}catch(_){}db=null;dbOpenPromise=null;};
+      dbOpenPromise=null;resolve(db);
+    };
+    req.onerror=e=>{dbOpenPromise=null;reject(e.target.error);};
+  });
+  return dbOpenPromise;
+}
+// 统一执行：连接失效自动重连并重试（最多3次），解决 iOS Safari 的 UnknownError
+async function idbRun(store,mode,work){
+  let lastErr;
+  for(let attempt=0;attempt<3;attempt++){
+    try{
+      const d=await openDB();
+      return await new Promise((res,rej)=>{
+        let t,os;
+        try{t=d.transaction(store,mode);}catch(e){return rej(e);}
+        try{os=t.objectStore(store);}catch(e){return rej(e);}
+        let result;
+        try{work(os,v=>{result=v;});}catch(e){return rej(e);}
+        t.oncomplete=()=>res(result);
+        t.onerror=e=>rej((e.target&&e.target.error)||new Error('tx error'));
+        t.onabort=e=>rej((e.target&&e.target.error)||new Error('tx abort'));
+      });
+    }catch(e){
+      lastErr=e;
+      if(attempt<2&&isConnError(e)){diagLog&&diagLog('连接失效自动重连#'+(attempt+1)+'('+((e&&e.name)||e)+')');db=null;dbOpenPromise=null;continue;}
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+function idbGetAll(store){return idbRun(store,'readonly',(os,set)=>{const r=os.getAll();r.onsuccess=()=>set(r.result);});}
+function idbPut(store,val){return idbRun(store,'readwrite',(os)=>{os.put(val);});}
+function idbGet(store,key){return idbRun(store,'readonly',(os,set)=>{const r=os.get(key);r.onsuccess=()=>set(r.result);});}
+function idbDel(store,key){return idbRun(store,'readwrite',(os)=>{os.delete(key);});}
+function idbClear(store){return idbRun(store,'readwrite',(os)=>{os.clear();});}
+
+/* ---------- 票据类型的权威层（localStorage） ----------
+   iOS Safari 上把「含发票文件(Blob)的整条记录」重新写回 IndexedDB 经常报 UnknownError，
+   于是出现"切了但没真正存进去，折叠一下又变回去"。
+   这里把「这张票是发票还是凭证」单独存进 localStorage：同步写入、即时生效、几乎不会失败，
+   渲染/统计/打包一律以它为准；IndexedDB 里的 kind 只作备份，写失败也不影响一致性。 */
+const KIND_KEY='inv_kind_v1';
+let kindOverlay={};
+try{kindOverlay=JSON.parse(localStorage.getItem(KIND_KEY)||'{}')||{};}catch(_){kindOverlay={};}
+function kindOf(inv){return kindOverlay[inv.id]||inv.kind||'invoice';}
+function setKind(id,kind){
+  kindOverlay[id]=kind;
+  try{localStorage.setItem(KIND_KEY,JSON.stringify(kindOverlay));}catch(_){}
+}
+function dropKind(id){
+  if(kindOverlay[id]===undefined)return;
+  delete kindOverlay[id];
+  try{localStorage.setItem(KIND_KEY,JSON.stringify(kindOverlay));}catch(_){}
+}
+function resetKindOverlay(){kindOverlay={};try{localStorage.removeItem(KIND_KEY);}catch(_){}}
+// 统一读发票元数据：叠加权威层 kind，并剥离文件数据（避免把上百 MB base64 拉进内存）
+async function getInvoices(){
+  const list=await idbGetAll('invoices');
+  return list.map(i=>({id:i.id,expenseId:i.expenseId,name:i.name,type:i.type,size:i.size,kind:kindOf(i)}));
+}
+
+/* ---------- 发票文件存储层 ----------
+   根因：iOS Safari 往 IndexedDB 直接写 Blob 极易 UnknownError，重连也没用。
+   方案：图片先压缩 → 转 base64 字符串入库（字符串写入极稳）→ 读取时还原成 Blob。
+   旧记录仍是 blob 字段，读取时自动兼容，不需要迁移。 */
+const IMG_MAX_SIDE=1600, IMG_QUALITY=0.82;
+function blobToDataUrl(blob){
+  return new Promise((res,rej)=>{
+    const r=new FileReader();
+    r.onload=()=>res(r.result);
+    r.onerror=()=>rej(r.error||new Error('读取文件失败'));
+    r.readAsDataURL(blob);
+  });
+}
+function dataUrlToBlob(dataUrl){
+  try{
+    const m=/^data:([^;,]*)(;base64)?,/.exec(dataUrl||'');
+    if(!m)return null;
+    const mime=m[1]||'application/octet-stream',body=dataUrl.slice(m[0].length);
+    if(!m[2])return new Blob([decodeURIComponent(body)],{type:mime});
+    const bin=atob(body),len=bin.length,u8=new Uint8Array(len);
+    for(let i=0;i<len;i++)u8[i]=bin.charCodeAt(i);
+    return new Blob([u8],{type:mime});
+  }catch(_){return null;}
+}
+// 图片压缩：长边超 1600 等比缩小并转 JPEG；非图片、动图、压缩无效则原样返回
+async function shrinkImage(file){
+  if(!/^image\//.test(file.type||''))return file;
+  if(/gif|svg/i.test(file.type))return file;
+  let url=null;
+  try{
+    url=URL.createObjectURL(file);
+    const img=await new Promise((res,rej)=>{
+      const im=new Image();
+      im.onload=()=>res(im);
+      im.onerror=()=>rej(new Error('图片解码失败'));
+      im.src=url;
+    });
+    const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
+    if(!w||!h)return file;
+    const scale=Math.min(1,IMG_MAX_SIDE/Math.max(w,h));
+    if(scale>=1&&file.size<=400*1024)return file;    // 本来就小，不动它
+    const cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+    const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;
+    const cx=cv.getContext('2d');
+    cx.fillStyle='#fff';cx.fillRect(0,0,cw,ch);      // 透明底转白，避免发票变黑块
+    cx.drawImage(img,0,0,cw,ch);
+    const out=await new Promise(res=>cv.toBlob(b=>res(b),'image/jpeg',IMG_QUALITY));
+    if(!out||out.size>=file.size)return file;
+    const base=(file.name||'invoice').replace(/\.[^.]+$/,'');
+    return new File([out],base+'.jpg',{type:'image/jpeg'});
+  }catch(_){return file;}
+  finally{if(url)URL.revokeObjectURL(url);}
+}
+// 文件 → 可安全入库的片段（压缩 + base64）
+async function packInvoiceFile(file){
+  const small=await shrinkImage(file);
+  const data=await blobToDataUrl(small);
+  return {data,name:small.name||file.name,type:small.type||file.type||'',size:small.size||0};
+}
+// 取回发票文件：新记录走 data，旧记录走 blob
+async function getInvoiceFile(inv){
+  if(!inv)return null;
+  if(inv.data)return dataUrlToBlob(inv.data);
+  if(inv.blob)return inv.blob;
+  return null;
+}
+// 按 id 取完整记录（含文件数据），调用方用完即弃，不要长期持有
+async function getInvoiceRecord(id){return (await idbGet('invoices',id))||null;}
+// 带退避重试的发票写入：字符串入库极稳，仍失败则重连后重试 3 次
+async function putInvoice(rec){
+  let lastErr=null;
+  for(let i=0;i<3;i++){
+    try{await idbPut('invoices',rec);return true;}
+    catch(err){
+      lastErr=err;
+      diagLog&&diagLog('发票写入失败#'+(i+1)+'('+((err&&err.name)||err)+')');
+      await new Promise(r=>setTimeout(r,300*(i+1)));
+      db=null;dbOpenPromise=null;
+    }
+  }
+  throw lastErr||new Error('写入失败');
+}
+
+/* ---------- 工具 ---------- */
+function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function xmlEsc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function fmt(n){return Number(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,',');}
+function xmlNum(n){return Math.round(Number(n)*100)/100;}
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2800);}
+function uid(p){return p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+function download(blob,name){const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);}
+function shortDate(d){const p=(d||'').split('-');return p.length<3?d||'':parseInt(p[1],10)+'.'+parseInt(p[2],10);}
+function fillDate(d){const p=(d||'').split('-');return p.length<3?d||'':p[0].slice(2)+'-'+p[1]+'-'+p[2];}
+function nightsBetween(s,e){if(!s||!e)return 0;const a=new Date(s+'T00:00:00'),b=new Date(e+'T00:00:00');const d=Math.round((b-a)/86400000);return d>0?d:0;}
+function dateRange(s,e){if(!e||e===s)return shortDate(s);return shortDate(s)+'-'+shortDate(e);}
+function tripNights(t){return nightsBetween(t.startDate,t.endDate||t.startDate);}
+function tripSubsidy(t){return tripNights(t)*SUBSIDY_PER_NIGHT;}
+// 补贴归属月份：统一按"返回日期"所在月份。跨月行程的补贴算到下个月，不在出发月重复结算
+function subsidyMonthOf(t){return ((t&&(t.endDate||t.startDate))||'').slice(0,7);}
+function monthOfDate(d){return (d||'').slice(0,7);}
+function tripLabel(t){return (t.region||'未填地点')+' · '+dateRange(t.startDate,t.endDate||t.startDate)+'（'+tripNights(t)+'晚/¥'+tripSubsidy(t)+'）';}
+
+function renderCategoryOptions(){
+  const boxes=CATEGORIES.map(c=>
+    '<div class="cat-box"><label>'+esc(c)+'</label><input type="number" class="cat-amt" data-cat="'+esc(c)+'" inputmode="decimal" step="0.01" placeholder="0.00"></div>'
+  ).join('');
+  $('#tripCatGrid').innerHTML=boxes;
+  $('#localCatGrid').innerHTML=boxes;
+}
+function setCell(xml,ref,value,type){
+  const re=new RegExp('<c r="'+ref+'"([^>]*?)(?:/>|>([\\s\\S]*?)</c>)');
+  const m=re.exec(xml);if(!m)return false;
+  const sm=/\bs="(\d+)"/.exec(m[1]);const sAttr=sm?' s="'+sm[1]+'"':'';
+  const cell=type==='n'
+    ? '<c r="'+ref+'"'+sAttr+'><v>'+xmlNum(value)+'</v></c>'
+    : '<c r="'+ref+'"'+sAttr+' t="inlineStr"><is><t>'+xmlEsc(value)+'</t></is></c>';
+  return xml.replace(m[0],()=>cell);
+}
+
+/* ---------- 旧数据迁移 ---------- */
+async function migrateLegacy(){
+  const exps=await idbGetAll('expenses');
+  const need=exps.filter(x=>!x.mode && (x.region||x.startDate));
+  if(!need.length)return;
+  const g={};
+  const SEP='\u0001';
+  need.forEach(x=>{const k=[x.region||'未填地点',x.startDate||x.date||'',x.endDate||x.startDate||x.date||''].join(SEP);(g[k]=g[k]||[]).push(x);});
+  for(const k of Object.keys(g)){
+    const [region,sd,ed]=k.split(SEP);
+    const t={id:uid('t'),region,startDate:sd,endDate:ed,createdAt:new Date().toISOString()};
+    await idbPut('trips',t);
+    for(const x of g[k]){x.mode='trip';x.tripId=t.id;x.region=region;x.date=x.date||sd;await idbPut('expenses',x);}
+  }
+}
+
+/* ---------- 行程 ---------- */
+async function renderTrips(keep){
+  const trips=(await idbGetAll('trips')).sort((a,b)=>(b.startDate||'').localeCompare(a.startDate||''));
+  const sel=$('#tripSelect');
+  if(!trips.length){sel.innerHTML='<option value="">（还没有行程，点“新建”）</option>';currentTripId=null;}
+  else{
+    sel.innerHTML=trips.map(t=>'<option value="'+t.id+'">'+esc(tripLabel(t))+'</option>').join('');
+    if(keep&&currentTripId&&trips.some(t=>t.id===currentTripId))sel.value=currentTripId;
+    else currentTripId=trips[0].id;
+    sel.value=currentTripId;
+  }
+  updateTripHint(trips);
+}
+function updateTripHint(list){
+  (async()=>{
+    const trips=list||await idbGetAll('trips');
+    const t=trips.find(x=>x.id===currentTripId);
+    $('#tripHint').innerHTML=t
+      ? '当前行程：'+esc(tripLabel(t))+'。每天记消费时选它即可，补贴结算时自动算一次。'
+      : '还没有行程，点“新建”填地点和起止日期。';
+  })();
+}
+async function saveNewTrip(){
+  const region=$('#newRegion').value.trim();
+  const sd=$('#newStart').value;
+  const ed=$('#newEnd').value||sd;
+  if(!region||!sd){toast('请填出差地点和出发日期');return;}
+  if(ed<sd){toast('返回日期不能早于出发日期');return;}
+  const t={id:uid('t'),region,startDate:sd,endDate:ed,createdAt:new Date().toISOString()};
+  await idbPut('trips',t);
+  currentTripId=t.id;
+  $('#newRegion').value='';$('#newStart').value='';$('#newEnd').value='';
+  $('#newTripForm').style.display='none';
+  await refreshAll();
+  toast('行程已建好：'+region+' '+dateRange(sd,ed));
+}
+
+/* ---------- 渲染 ---------- */
+function renderPending(){
+  if(!pendingFiles.length){$('#pendingBox').innerHTML='';return;}
+  $('#pendingBox').innerHTML=pendingFiles.map((f,i)=>{
+    const inv=f.kind!=='other',color=inv?'var(--primary)':'#888';
+    return '<span class="chip" style="margin:4px 6px 4px 0"><b data-kind="'+i+'" style="color:'+color+';cursor:pointer">['+(inv?'发票':'其他')+']</b> '+esc(f.file.name)+' <b data-i="'+i+'" style="cursor:pointer">×</b></span>';
+  }).join('');
+  $$('#pendingBox b[data-kind]').forEach(b=>b.onclick=()=>{const i=+b.dataset.kind;pendingFiles[i].kind=pendingFiles[i].kind==='other'?'invoice':'other';renderPending();});
+  $$('#pendingBox b[data-i]').forEach(b=>b.onclick=()=>{pendingFiles.splice(+b.dataset.i,1);renderPending();});
+}
+async function renderList(){
+  const month=$('#listMonth').value;
+  let items=(await idbGetAll('expenses'));
+  if(month)items=items.filter(e=>(e.date||'').startsWith(month));
+  items.sort((a,b)=>((a.date||'')+(a.createdAt||'')).localeCompare((b.date||'')+(b.createdAt||'')));
+  const invoices=await getInvoices();
+  const trips=await idbGetAll('trips');
+  const box=$('#listBox');
+
+  // 按行程 / 客户分组（含本月无消费的行程，保证每个行程都能管理）
+  const groups=[];
+  const tripById={};trips.forEach(t=>tripById[t.id]=t);
+  trips.slice().sort((a,b)=>(b.startDate||'').localeCompare(a.startDate||'')).forEach(t=>{
+    const list=items.filter(x=>x.mode==='trip'&&x.tripId===t.id);
+    groups.push({gid:'trip_'+t.id,icon:'trip',kind:'trip',tripId:t.id,
+      title:esc(t.region||'未填地点'),
+      sub:dateRange(t.startDate,t.endDate||t.startDate)+' · '+tripNights(t)+'晚',
+      items:list,subsidy:tripSubsidy(t),subsidyMonth:subsidyMonthOf(t),
+      cross:monthOfDate(t.startDate)!==subsidyMonthOf(t)});
+  });
+  const orphan=items.filter(x=>x.mode==='trip'&&!tripById[x.tripId]);
+  if(orphan.length)groups.push({gid:'trip_orphan',icon:'trip',kind:'orphan',title:'未归类出差费用',sub:'行程已删除或未选择',items:orphan,subsidy:0});
+  [...new Set(items.filter(x=>x.mode==='local').map(x=>x.region||'未填客户'))].forEach(rg=>{
+    groups.push({gid:'local_'+rg,icon:'local',kind:'local',title:esc(rg),sub:'本地费用',
+      items:items.filter(x=>x.mode==='local'&&(x.region||'未填客户')===rg),subsidy:0});
+  });
+
+  if(!groups.length){box.innerHTML='<div class="empty">还没有行程或消费记录<br><span style="font-size:12px">到「记一笔」新建行程或记本地费用</span></div>';bindListDel(items,invoices);return;}
+
+  const cards=groups.map(g=>{
+    const sum=g.items.reduce((s,x)=>s+(Number(x.amount)||0),0);
+    // 补贴只属于行程返回月份；跨月行程在返回月即使还没记消费，也要显示这笔补贴
+    const subHere=!month||g.subsidyMonth===month;
+    const showEmptySub=!!month&&g.kind==='trip'&&!!g.cross&&g.subsidyMonth===month;
+    const shownSubsidy=((g.items.length||showEmptySub)&&subHere)?g.subsidy:0;
+    const total=sum+shownSubsidy;
+    const subNote=(g.kind==='trip'&&g.subsidy&&!subHere)?(' · 补贴计入'+g.subsidyMonth.slice(5)+'月'):'';
+    const collapsed=(collapsedGroups[g.gid]!==false);
+    const bodyHtml=g.items.length?g.items.map(x=>{
+      const invs=invoices.filter(i=>i.expenseId===x.id);
+      const n=invs.filter(i=>i.kind!=='other').length,otherN=invs.filter(i=>i.kind==='other').length;
+      const isTrip=x.mode==='trip';
+      const invChips=invs.map(iv=>{
+        const isInv=iv.kind!=='other';
+        return '<span class="chip"><b data-tog="'+iv.id+'" class="tag-toggle'+(isInv?'':' is-other')+'" title="点一下切换发票/凭证">['+(isInv?'发票':'凭证')+']</b> <span class="chip-name">'+esc((iv.name||'').slice(0,18))+'</span> <b data-delinv="'+iv.id+'" class="tag-del" title="删除这张票据">×</b></span>';
+      }).join('');
+      return '<div class="item-card">'
+        +'<div class="row"><b>'+(isTrip?'✈️':'🏠')+' '+esc(x.region||'未填')+'</b><span class="amt">¥'+fmt(x.amount)+'</span></div>'
+        +'<div class="meta">'+shortDate(x.date)+' · '+esc(x.category)+(x.description?(' · '+esc(x.description)):'')+' · <span class="inv-count" data-exp="'+x.id+'">📎 '+n+' 张发票'+(otherN?(' · '+otherN+' 份凭证'):'')+'</span></div>'
+        +(invChips?('<div style="margin-top:2px">'+invChips+'</div>'):'')
+        +'<div class="ops">'
+          +'<button class="btn secondary small add-inv" data-id="'+x.id+'" data-kind="invoice">📎 补发票</button>'
+          +'<button class="btn secondary small add-inv" data-id="'+x.id+'" data-kind="other">🧾 补凭证</button>'
+          +'<button class="btn danger small del" data-id="'+x.id+'">删除</button>'
+        +'</div>'
+      +'</div>';
+    }).join(''):'<div class="grp-empty">'+(showEmptySub?('本月无消费，仅结算跨月补贴 ¥'+fmt(g.subsidy)):'本月无消费记录')+'</div>';
+    // 行程组标题右侧放管理按钮（改日期/删除），与归档整合
+    const ops=(g.kind==='trip')
+      ? '<span class="grp-ops"><button class="btn secondary small edit-trip" data-id="'+g.tripId+'">改日期</button><button class="btn danger small del-trip'+(pendingDelTripId===g.tripId?' confirming':'')+'" data-id="'+g.tripId+'">'+(pendingDelTripId===g.tripId?'⚠️ 再点一次':'删除行程')+'</button></span>'
+      : '';
+    return '<div class="grp">'
+      +'<div class="grp-head" data-gid="'+esc(g.gid)+'">'
+        +'<span class="grp-arrow">'+(collapsed?'▶':'▼')+'</span>'
+        +'<span class="grp-title">'+(g.icon==='trip'?'✈️':'🏠')+' '+g.title+' <small>'+g.sub+'</small></span>'
+        +'<span class="grp-sum">'+g.items.length+'笔 · ¥'+fmt(total)+(shownSubsidy?('（含补贴'+fmt(shownSubsidy)+'）'):'')+subNote+'</span>'
+        +ops
+      +'</div>'
+      +'<div class="grp-body"'+(collapsed?' style="display:none"':'')+'>'+bodyHtml+'</div>'
+    +'</div>';
+  }).join('');
+
+  const tools='<div class="grp-tools"><button class="btn secondary small" id="btnExpandAll">全部展开</button><button class="btn secondary small" id="btnCollapseAll">全部收起</button></div>';
+  box.innerHTML=tools+cards;
+  bindListDel(items,invoices);
+}
+
+function bindListDel(items,invoices){
+  // 明细分组：点标题展开/收起
+  $$('#listBox .grp-head').forEach(h=>h.onclick=(e)=>{
+    if(e.target.closest('.grp-ops'))return; // 点管理按钮区域不触发折叠
+    const gid=h.dataset.gid;
+    collapsedGroups[gid]=!(collapsedGroups[gid]!==false); // 当前展开则收起，反之展开
+    renderList();
+  });
+  const exAll=$('#btnExpandAll'),coAll=$('#btnCollapseAll');
+  if(exAll)exAll.onclick=()=>{$$('#listBox .grp-head').forEach(h=>collapsedGroups[h.dataset.gid]=false);renderList();};
+  if(coAll)coAll.onclick=()=>{$$('#listBox .grp-head').forEach(h=>collapsedGroups[h.dataset.gid]=true);renderList();};
+  // 补发票 / 补凭证：记下目标费用和类型，打开文件选择框
+  $$('#listBox .add-inv').forEach(b=>b.onclick=()=>{
+    addInvTargetId=b.dataset.id;
+    addInvKind=b.dataset.kind||'invoice';
+    $('#addInvInput').value='';
+    $('#addInvInput').click();
+  });
+  // 票据标签切换已改为事件委托（bindInvoiceToggle，在 bindEvents 中绑定一次）
+  // 删除单张票据
+  $$('#listBox b[data-delinv]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('删除这张票据？'))return;
+    await idbDel('invoices',b.dataset.delinv);
+    dropKind(b.dataset.delinv);
+    toast('票据已删除');await refreshAll();
+  });
+  $$('#listBox .edit-trip').forEach(b=>b.onclick=async(e)=>{
+    e.stopPropagation();
+    const t=(await idbGetAll('trips')).find(x=>x.id===b.dataset.id);
+    if(!t)return;
+    const sd=prompt('出发日期（格式 2026-11-01）：',t.startDate||'');
+    if(sd===null)return;
+    const ed=prompt('返回日期（当天往返可留空，格式 2026-11-01）：',t.endDate||'');
+    if(ed===null)return;
+    const isDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(new Date(v+'T00:00:00').getTime());
+    if(sd&&!isDate(sd)){toast('出发日期格式应为 2026-11-01');return;}
+    if(ed&&!isDate(ed)){toast('返回日期格式应为 2026-11-01');return;}
+    if(sd&&ed&&ed<sd){toast('返回日期不能早于出发日期');return;}
+    t.startDate=sd||t.startDate;t.endDate=ed;
+    await idbPut('trips',t);
+    toast('已更新，补贴调整为 ¥'+tripSubsidy(t));
+    await refreshAll();
+  });
+  $$('#listBox .del').forEach(b=>b.onclick=async()=>{
+    if(!confirm('删除这笔消费及其票据？'))return;
+    for(const inv of invoices.filter(i=>i.expenseId===b.dataset.id)){dropKind(inv.id);await idbDel('invoices',inv.id);}
+    await idbDel('expenses',b.dataset.id);
+    toast('已删除');await refreshAll();
+  });
+  $$('#listBox .del-trip').forEach(b=>b.onclick=async(e)=>{
+    e.stopPropagation();
+    const tid=b.dataset.id;
+    // 两段式确认：第一次进入待删状态，4 秒内第二次点才真正删除
+    if(pendingDelTripId!==tid){
+      clearTimeout(delTripTimer);
+      // 先复位其它处于待确认的按钮，避免界面与实际状态不一致
+      $$('#listBox .del-trip').forEach(x=>{x.textContent='删除行程';x.classList.remove('confirming');});
+      pendingDelTripId=tid;
+      b.textContent='⚠️ 再点一次';b.classList.add('confirming');
+      toast('再点一次「确认」才会删除，4 秒内有效');
+      delTripTimer=setTimeout(()=>{
+        if(pendingDelTripId===tid){
+          pendingDelTripId=null;
+          const btn=document.querySelector('#listBox .del-trip[data-id="'+tid+'"]');
+          if(btn){btn.textContent='删除行程';btn.classList.remove('confirming');}
+        }
+      },4000);
+      return;
+    }
+    clearTimeout(delTripTimer);pendingDelTripId=null;
+    const list=(await idbGetAll('expenses')).filter(e=>e.tripId===tid);
+    for(const e of list){for(const inv of invoices.filter(i=>i.expenseId===e.id)){dropKind(inv.id);await idbDel('invoices',inv.id);}await idbDel('expenses',e.id);}
+    await idbDel('trips',tid);
+    if(currentTripId===tid)currentTripId=null;
+    toast('行程已删除');await refreshAll();
+  });
+}
+async function renderStats(){
+  const month=$('#statsMonth').value;
+  const trips=await idbGetAll('trips');
+  const items=(await idbGetAll('expenses')).filter(e=>(e.date||'').startsWith(month));
+  const sum={};let feeTotal=0;
+  items.forEach(x=>{const a=Number(x.amount)||0;sum[x.category]=(sum[x.category]||0)+a;feeTotal+=a;});
+  // 补贴统一计入行程的返回月份；跨月行程即使本月没有消费，也要算进本月（与报销单口径一致）
+  const usedTrips={};
+  items.forEach(e=>{if(e.mode==='trip')usedTrips[e.tripId]=1;});
+  let subsidyTotal=0;
+  trips.forEach(t=>{
+    if(!t.startDate)return;
+    if(month&&subsidyMonthOf(t)!==month)return;                 // 补贴不属于本月
+    const cross=monthOfDate(t.startDate)!==subsidyMonthOf(t);   // 跨月行程
+    if(usedTrips[t.id]||cross)subsidyTotal+=tripSubsidy(t);
+  });
+  if(subsidyTotal>0)sum['出差补助']=subsidyTotal;
+  const rows=Object.entries(sum).sort((a,b)=>b[1]-a[1]).map(([k,v])=>'<div class="row" style="padding:6px 0"><span>'+esc(k)+(k==='出差补助'?'（自动）':'')+'</span><b>¥'+fmt(v)+'</b></div>').join('');
+  $('#statsBox').innerHTML=(rows||'<div class="empty">暂无数据</div>')+'<div class="total-row"><span>合计</span><b>¥'+fmt(feeTotal+subsidyTotal)+'</b></div>';
+}
+async function refreshSettings(){
+  const h=await idbGet('settings','header');
+  if(h&&h.value){
+    $('#setName').value=h.value.name||'';$('#setDept').value=h.value.dept||'';$('#setRemark').value=h.value.remark||'';
+    // 结算页的姓名预填设置里的值；不覆盖用户已经手动输入的
+    const sn=$('#settleName');if(sn&&!sn.value)sn.value=h.value.name||'';
+  }
+}
+
+/* ---------- 记一笔 ---------- */
+async function addExpense(){
+  let region,date,gridSel;
+  if(currentMode==='trip'){
+    if(!currentTripId){toast('请先新建或选择一个出差行程');return;}
+    const trip=(await idbGetAll('trips')).find(t=>t.id===currentTripId);
+    if(!trip){toast('行程不存在，请重新选择');return;}
+    region=trip.region;date=$('#dateInput').value;gridSel='#tripCatGrid';
+    if(!date){toast('请填消费日期');return;}
+  }else{
+    region=$('#localRegionInput').value.trim();
+    date=$('#localDateInput').value;gridSel='#localCatGrid';
+    if(!region||!date){toast('请填客户/地点和日期');return;}
+  }
+  const descField=currentMode==='trip'?$('#descInput'):$('#localDescInput');
+  const desc=descField.value.trim();
+  const rows=[];
+  $$(gridSel+' input.cat-amt').forEach(inp=>{
+    const a=Math.round((parseFloat(inp.value)||0)*100)/100;
+    if(a>0)rows.push({category:inp.dataset.cat,amount:a});
+  });
+  if(!rows.length){toast('请至少填一项大于 0 的金额');return;}
+  const stamp=new Date().toISOString();
+  const recs=rows.map(r=>({id:uid('e'),mode:currentMode,region,date,category:r.category,
+    tripId:currentMode==='trip'?currentTripId:'',
+    amount:r.amount,description:desc,createdAt:stamp}));
+  try{
+    for(const rec of recs)await idbPut('expenses',rec);
+  }catch(err){
+    toast('保存失败：'+((err&&err.message)||'请重试'));
+    return;
+  }
+  // 附件统一挂到第一笔；报销单按事项合并一行，单据数统计与打包均不受影响
+  // 单张票据写失败不影响这笔费用本身，最后统一提示用户补票
+  let invFail=0;
+  for(const p of pendingFiles){
+    try{
+      const packed=await packInvoiceFile(p.file);   // 压缩 + base64，不再往库里塞 Blob
+      await putInvoice({id:uid('i'),expenseId:recs[0].id,kind:p.kind||'invoice',...packed});
+    }catch(_){invFail++;}
+  }
+  $$(gridSel+' input.cat-amt').forEach(inp=>inp.value='');
+  descField.value='';pendingFiles=[];renderPending();
+  toast('已记 '+shortDate(date)+' · '+rows.length+' 笔 · 共 ¥'+fmt(recs.reduce((s,r)=>s+r.amount,0))
+    +(invFail?('；⚠️ '+invFail+' 张票据没存上，请到明细里用「补发票」重新添加'):''));
+  await refreshAll();
+}
+
+/* ---------- 生成报销单 ---------- */
+async function buildFilledXlsx(month,header){
+  const resp=await fetch(TEMPLATE_FILE);if(!resp.ok)throw new Error('模板文件读取失败');
+  const ab=await resp.arrayBuffer();
+  const zip=await JSZip.loadAsync(ab);
+  let xml=await zip.file('xl/worksheets/sheet1.xml').async('string');
+  const trips=await idbGetAll('trips');
+  const tripMap={};trips.forEach(t=>tripMap[t.id]=t);
+  // 取当月消费，按事项分组：出差按行程，本地按地区+日期
+  const items=(await idbGetAll('expenses')).filter(e=>(e.date||'').startsWith(month));
+  const order=[],gmap={};
+  for(const e of items){
+    const isTrip=e.mode==='trip';
+    let key,region,start,end,subsidyMonth;
+    if(isTrip){const t=tripMap[e.tripId];if(!t)continue;key='T|'+t.id;region=t.region;start=t.startDate;end=t.endDate||t.startDate;subsidyMonth=subsidyMonthOf(t);}
+    else{key='L|'+e.region+'|'+e.date;region=e.region;start=e.date;end=e.date;subsidyMonth=monthOfDate(e.date);}
+    if(!gmap[key]){gmap[key]={region,start,end,isTrip,subsidyMonth,descs:[],cats:{},ids:[]};order.push(key);}
+    const g=gmap[key];
+    if(e.description&&g.descs.indexOf(e.description)<0)g.descs.push(e.description);
+    g.cats[e.category]=(g.cats[e.category]||0)+(Number(e.amount)||0);
+    g.ids.push(e.id);
+  }
+  // 跨月行程：补贴算到返回月份。若本月是该行程的返回月、但当月没有它的消费记录，也单独补一行（只含补贴）
+  if(month){
+    trips.forEach(t=>{
+      if(!t.startDate)return;
+      if(subsidyMonthOf(t)!==month)return;              // 补贴不属于本月
+      if(monthOfDate(t.startDate)===month)return;       // 同月行程，由消费行带出
+      if(gmap['T|'+t.id])return;                        // 本月已有该行程的消费行
+      const key='T|'+t.id;
+      gmap[key]={region:t.region,start:t.startDate,end:t.endDate||t.startDate,isTrip:true,subsidyMonth:month,descs:['跨月行程补贴'],cats:{},ids:[]};
+      order.push(key);
+    });
+  }
+  const groups=order.map(k=>gmap[k]);
+  const n=Math.min(groups.length,DETAIL_END-DETAIL_START+1);
+  for(let i=0;i<n;i++){
+    const g=groups[i],r=DETAIL_START+i;
+    // 补贴：只有属于本月的行程才计入（跨月行程归返回月份）
+    const subsidy=(g.isTrip&&g.subsidyMonth===month)?nightsBetween(g.start,g.end)*SUBSIDY_PER_NIGHT:0;
+    let res=setCell(xml,'A'+r,g.region,'s');if(res)xml=res;
+    res=setCell(xml,'B'+r,dateRange(g.start,g.end),'s');if(res)xml=res;
+    res=setCell(xml,'C'+r,g.descs.join('、'),'s');if(res)xml=res;
+    let subtotal=subsidy;CATEGORIES.forEach(c=>subtotal+=(g.cats[c]||0));
+    res=setCell(xml,'D'+r,subtotal,'n');if(res)xml=res;
+    CATEGORIES.forEach(c=>{const v=g.cats[c];const rr=setCell(xml,CAT_COL[c]+r,v?v:'-',v?'n':'s');if(rr)xml=rr;});
+    res=setCell(xml,'I'+r,subsidy?subsidy:'-',subsidy?'n':'s');if(res)xml=res;
+  }
+  if(header){
+    let rr=setCell(xml,'A2','员工姓名：'+(header.name||''),'s');if(rr)xml=rr;
+    rr=setCell(xml,'C2',fillDate(todayStr()),'s');if(rr)xml=rr;
+    rr=setCell(xml,'E2',header.dept||'','s');if(rr)xml=rr;
+    const ids={};groups.slice(0,n).forEach(g=>g.ids.forEach(id=>ids[id]=1));
+    const invs=await getInvoices();
+    const invCount=invs.filter(v=>v.kind!=='other'&&ids[v.expenseId]).length;
+    rr=setCell(xml,'H2',invCount+'张','s');if(rr)xml=rr;
+    if(header.remark){rr=setCell(xml,'C27',header.remark,'s');if(rr)xml=rr;}
+  }
+  zip.file('xl/worksheets/sheet1.xml',xml);
+  const out=await zip.generateAsync({type:'arraybuffer'});
+  return {xbuf:out,groups,overflow:groups.length>(DETAIL_END-DETAIL_START+1)};
+}
+async function settle(){
+  const month=$('#settleMonth').value;
+  if(!month){toast('请选择结算月份');return;}
+  const items=(await idbGetAll('expenses')).filter(e=>(e.date||'').startsWith(month));
+  if(!items.length){toast('该月没有消费记录');return;}
+  const header=(await idbGet('settings','header'))||{};
+  // 结算页填的姓名优先，并回写到设置里，下次自动带出
+  const hv=Object.assign({},header.value||{});
+  const typed=$('#settleName').value.trim();
+  if(typed&&typed!==hv.name){
+    hv.name=typed;
+    try{await idbPut('settings',{key:'header',value:hv});}catch(_){}
+    if($('#setName'))$('#setName').value=typed;
+  }
+  let built;
+  try{built=await buildFilledXlsx(month,(hv.name||hv.dept||hv.remark)?hv:null);}catch(err){toast('生成报销单失败：'+err.message);return;}
+  if(!built.groups.length){toast('这些费用的行程已不存在，报销单没有可填的明细');return;}
+  const invoices=await getInvoices();
+  const zip=new JSZip();
+  zip.file('科希家报销单_'+month+'.xlsx',built.xbuf);
+  const folder=zip.folder('发票'),otherFolder=zip.folder('其他凭证');
+  let idx=0,oidx=0;
+  for(const e of items){
+    const mine=invoices.filter(v=>v.expenseId===e.id);
+    for(let j=0;j<mine.length;j++){
+      const inv=mine[j];
+      const file=await getInvoiceFile(await getInvoiceRecord(inv.id));
+      if(!file)continue;                                  // 没有文件数据就跳过
+      const ext=(inv.name.split('.').pop()||'png').toLowerCase();
+      const base=(e.region||'').replace(/[\\/:*?"<>|]/g,'_')+'_'+e.date+'_'+(j+1)+'.'+ext;
+      if(inv.kind==='other'){oidx++;otherFolder.file(String(oidx).padStart(2,'0')+'_'+base,file);}
+      else{idx++;folder.file(String(idx).padStart(2,'0')+'_'+base,file);}
+    }
+  }
+  const blob=await zip.generateAsync({type:'blob'});
+  download(blob,'报销包_'+month+'.zip');
+  const feeTotal=items.reduce((s,e)=>s+(Number(e.amount)||0),0);
+  let toastMsg='已打包 · 费用 ¥'+fmt(feeTotal);
+  const hintEl=$('#settleHint');
+  if(built.overflow){
+    const cap=DETAIL_END-DETAIL_START+1;
+    toastMsg+=' · ⚠️ 事项超过 '+cap+' 行，只填了前 '+cap+' 个';
+    if(hintEl)hintEl.innerHTML='⚠️ 本月事项共 <b>'+built.groups.length+'</b> 个，报销单只放得下 '+cap+' 行。建议把多出的部分放到下个月一起报，或分两次生成。';
+  }else if(hintEl){hintEl.innerHTML='';}
+  toast(toastMsg);
+}
+async function saveHeader(){
+  await idbPut('settings',{key:'header',value:{name:$('#setName').value.trim(),dept:$('#setDept').value.trim(),remark:$('#setRemark').value.trim()}});
+  toast('表头信息已保存');
+}
+async function exportBackup(){
+  const zip=new JSZip();
+  zip.file('expenses.json',JSON.stringify(await idbGetAll('expenses'),null,2));
+  zip.file('trips.json',JSON.stringify(await idbGetAll('trips'),null,2));
+  const invoices=await getInvoices(),fzip=zip.folder('invoices');
+  for(const i of invoices){
+    const file=await getInvoiceFile(await getInvoiceRecord(i.id));
+    if(file)fzip.file(i.id+'_'+i.name,file);   // 没有文件数据就跳过，避免导出整体失败
+  }
+  zip.file('invoices.json',JSON.stringify(invoices.map(i=>({id:i.id,expenseId:i.expenseId,name:i.name,type:i.type||'',kind:i.kind||'invoice'})),null,2));
+  const h=await idbGet('settings','header');
+  zip.file('header.json',JSON.stringify(h?h.value:{},null,2));
+  download(await zip.generateAsync({type:'blob'}),'报销助手备份_'+todayStr()+'.zip');
+  toast('备份已下载');
+}
+async function importBackup(file){
+  try{
+    const zip=await JSZip.loadAsync(await file.arrayBuffer());
+    const ef=zip.file('expenses.json');if(!ef)throw new Error('不是有效的备份文件');
+    // 先把备份完整解析到内存，确认没坏再清空现有数据（避免中途失败把原数据也弄丢）
+    const expenses=JSON.parse(await ef.async('string'));
+    const tf=zip.file('trips.json');
+    const trips=tf?JSON.parse(await tf.async('string')):[];
+    let meta={};const imf=zip.file('invoices.json');if(imf)JSON.parse(await imf.async('string')).forEach(m=>meta[m.id]=m);
+    const files=[];
+    for(const zf of Object.values(zip.files).filter(x=>!x.dir&&x.name.startsWith('invoices/'))){
+      const base=zf.name.split('/').pop(),cut=base.indexOf('_'),id=base.slice(0,cut),name=base.slice(cut+1),m=meta[id]||{};
+      const raw=await zf.async('blob');
+      const packed=await packInvoiceFile(new File([raw],name,{type:m.type||''}));  // 统一转成 base64 形态
+      files.push({id,expenseId:m.expenseId||'',kind:m.kind||'invoice',...packed});
+    }
+    const hf=zip.file('header.json');
+    const headerValue=hf?JSON.parse(await hf.async('string')):null;
+    // 解析全部完成，开始覆盖
+    await idbClear('expenses');await idbClear('invoices');await idbClear('trips');resetKindOverlay();
+    for(const e of expenses)await idbPut('expenses',e);
+    for(const t of trips)await idbPut('trips',t);
+    for(const f of files)await putInvoice(f);
+    if(headerValue)await idbPut('settings',{key:'header',value:headerValue});
+    await migrateLegacy();
+    currentTripId=null;await refreshAll();toast('备份已恢复');
+  }catch(err){toast('恢复失败：'+err.message);}
+}
+
+/* ---------- 事件 ---------- */
+function switchMode(mode){
+  currentMode=mode;
+  $('#mode-trip').style.display=mode==='trip'?'block':'none';
+  $('#mode-local').style.display=mode==='local'?'block':'none';
+  $$('#modeSwitch .seg-btn').forEach(b=>b.classList.toggle('on',b.dataset.mode===mode));
+  $('#modeHint').textContent=mode==='trip'?'补贴按出差行程的过夜天数自动算。':'本地费用不算补贴；同客户同一天的费用合并到报销单一行。';
+}
+function bindEvents(){
+  $$('.tab').forEach(b=>b.onclick=()=>{$$('.tab').forEach(x=>x.classList.remove('on'));$$('.page').forEach(p=>p.classList.remove('on'));b.classList.add('on');$('#page-'+b.dataset.page).classList.add('on');window.scrollTo(0,0);});
+  $$('#modeSwitch .seg-btn').forEach(b=>b.onclick=()=>switchMode(b.dataset.mode));
+  $('#tripSelect').onchange=e=>{currentTripId=e.target.value;updateTripHint();};
+  $('#btnNewTrip').onclick=()=>{const f=$('#newTripForm');f.style.display=f.style.display==='none'?'block':'none';if(f.style.display==='block'){$('#newStart').value=todayStr();$('#newEnd').value='';$('#newRegion').focus();}};
+  $('#btnSaveTrip').onclick=saveNewTrip;
+  $('#btnCamera').onclick=()=>$('#cameraInput').click();
+  $('#btnFile').onclick=()=>$('#fileInput').click();
+  $('#btnOther').onclick=()=>$('#otherInput').click();
+  const mk=kind=>e=>{pendingFiles.push(...Array.from(e.target.files).map(file=>({file,kind})));renderPending();e.target.value='';};
+  $('#cameraInput').onchange=mk('invoice');$('#fileInput').onchange=mk('invoice');$('#otherInput').onchange=mk('other');
+  // 补票据：选好文件后挂到指定费用上
+  $('#addInvInput').onchange=async e=>{
+    const files=Array.from(e.target.files||[]);
+    e.target.value='';
+    if(!files.length){addInvTargetId=null;return;}
+    if(!addInvTargetId){toast('补票目标丢失，请重新点补票按钮');return;}
+    const targetId=addInvTargetId,kind=addInvKind;
+    addInvTargetId=null;
+    try{
+      for(const file of files){
+        const packed=await packInvoiceFile(file);
+        await putInvoice({id:uid('i'),expenseId:targetId,kind:kind,...packed});
+      }
+      // 自动展开这笔所在的分组，让用户立刻看到补好的票据
+      const ex=(await idbGetAll('expenses')).find(x=>x.id===targetId);
+      if(ex){
+        let gid;
+        if(ex.mode==='trip'){
+          gid=(await idbGetAll('trips')).some(t=>t.id===ex.tripId)?('trip_'+ex.tripId):'trip_orphan';
+        }else gid='local_'+(ex.region||'未填客户');
+        collapsedGroups[gid]=false;
+      }
+      toast('已补 '+files.length+' 张'+(kind==='invoice'?'发票':'凭证'));
+      await refreshAll();
+    }catch(err){
+      toast('补票失败：'+(err&&err.message?err.message:'请重试'));
+    }
+  };
+  $('#btnAdd').onclick=addExpense;
+  $('#dateInput').onchange=()=>{const t=(async()=>{const trip=(await idbGetAll('trips')).find(x=>x.id===currentTripId);if(!trip)return;const d=$('#dateInput').value;if(d<trip.startDate||d>(trip.endDate||trip.startDate))toast('提示：这笔日期在所选行程日期之外');})();};
+  $('#listMonth').onchange=renderList;
+  bindInvoiceToggle(); // 票据标签切换：触摸优先+事件委托，只绑定一次
+  bindDiag();          // 隐藏诊断（连点v4标记5次开关）
+  $('#statsMonth').onchange=renderStats;
+  $('#btnSettle').onclick=settle;
+  $('#btnSaveHeader').onclick=saveHeader;
+  $('#btnExport').onclick=exportBackup;
+  $('#btnImport').onclick=()=>$('#importInput').click();
+  $('#importInput').onchange=async e=>{const f=e.target.files[0];if(f)await importBackup(f);e.target.value='';};
+  $('#btnClear').onclick=async()=>{if(!confirm('清空所有行程、消费和票据？不可恢复，建议先导出备份。'))return;await idbClear('expenses');await idbClear('invoices');await idbClear('trips');resetKindOverlay();currentTripId=null;toast('已清空');await refreshAll();};
+}
+// 票据切换后只局部更新某张卡片的发票/凭证计数，避免整页重渲染带来的时序/闪烁问题
+async function updateChipCount(expId){
+  try{
+    const invs=(await getInvoices()).filter(i=>i.expenseId===expId);
+    const n=invs.filter(i=>i.kind!=='other').length,otherN=invs.filter(i=>i.kind==='other').length;
+    const span=document.querySelector('#listBox .inv-count[data-exp="'+expId+'"]');
+    if(span)span.textContent='📎 '+n+' 张发票'+(otherN?(' · '+otherN+' 份凭证'):'');
+  }catch(err){console.error('更新票据计数失败',err);}
+}
+// 票据标签切换核心：写入"本地权威层"(同步、必成功)，即时更新视觉
+function toggleInvoiceChip(b){
+  const id=b.dataset.tog;
+  const toOther=!b.classList.contains('is-other');
+  const target=toOther?'other':'invoice';
+
+  // 1) 权威层同步落盘：这一步是同步的 localStorage 写入，点下即生效，
+  //    折叠/展开/下拉刷新/关掉重开都读它，不再依赖 IndexedDB 是否写成功
+  setKind(id,target);
+  diagLog && diagLog('切换 id='+id+' -> '+target+'（本地权威层已写入）');
+
+  // 2) 标签与张数立即更新，零延迟
+  b.classList.toggle('is-other',toOther);
+  b.textContent=toOther?'[凭证]':'[发票]';
+  recountChipFromDOM(b);
+
+  // 3) 后台回写数据库做双保险：字符串形态写入很稳；
+  //    若遇到老版本 blob 记录，顺手迁移成 base64（转换失败就跳过，不影响显示）
+  invToggleQueue=invToggleQueue.catch(()=>{}).then(async()=>{
+    const rec=await idbGet('invoices',id);
+    if(!rec)return;
+    rec.kind=target;
+    if(!rec.data&&rec.blob){
+      try{
+        rec.data=await blobToDataUrl(rec.blob);
+        rec.size=rec.blob.size||0;
+        delete rec.blob;
+      }catch(_){diagLog&&diagLog('老票据迁移失败，仅本地层生效');return;}
+    }
+    await putInvoice(rec);
+    diagLog && diagLog('数据库已同步 kind='+target);
+  }).catch(err=>{
+    diagLog && diagLog('数据库回写失败(显示不受影响):'+((err&&err.name)||err));
+  });
+  renderStats().catch(()=>{});
+}
+// 依据当前卡片里所有票据标签的即时状态，同步重算"N张发票·M份凭证"，零延迟
+function recountChipFromDOM(b){
+  const card=b.closest('.item-card');
+  if(!card)return;
+  const span=card.querySelector('.inv-count');
+  if(!span)return;
+  let inv=0,other=0;
+  card.querySelectorAll('b[data-tog]').forEach(t=>{ if(t.classList.contains('is-other'))other++;else inv++; });
+  span.textContent='📎 '+inv+' 张发票'+(other?(' · '+other+' 份凭证'):'');
+  diagLog && diagLog('计数即时重算 -> '+inv+'张发票/'+other+'份凭证');
+}
+// 事件绑定：touchend 直接切换，不做 touchstart/touchend 对象配对（iOS Safari 上两者常不一致）
+function bindInvoiceToggle(){
+  const box=$('#listBox');
+  if(!box||box._invBound)return;
+  box._invBound=true;
+  let touchHandled=false,touchTimer=null;
+  const fire=(b,e)=>{
+    if(!b)return;
+    if(e){e.preventDefault&&e.preventDefault();e.stopPropagation&&e.stopPropagation();}
+    toggleInvoiceChip(b);
+  };
+  // 触摸：每次都处理（不做时间窗去抖，手快连点两下也能各自生效）
+  box.addEventListener('touchend',e=>{
+    touchHandled=true;                       // 标记本次触摸已处理，用来吞掉随后合成的 click
+    clearTimeout(touchTimer);
+    touchTimer=setTimeout(()=>{touchHandled=false;},900);
+    fire(e.target.closest('b[data-tog]'),e);
+  },{passive:false});
+  // 鼠标点击 / 合成 click：触摸刚处理过就忽略，避免一次点击被算成两次
+  box.addEventListener('click',e=>{
+    if(touchHandled){touchHandled=false;return;}
+    fire(e.target.closest('b[data-tog]'),e);
+  });
+}
+// 隐藏诊断：连点明细页"v4"标记5次开关事件日志浮层，用于定位手机WebView触摸/点击问题
+function bindDiag(){
+  const mark=document.querySelector('#page-list h2 small');
+  const box=$('#listBox');
+  if(!mark||!box)return;
+  const logs=[];
+  const log=m=>{const d=new Date();logs.push(String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0')+'.'+String(d.getMilliseconds()).padStart(3,'0')+' '+m);if(logs.length>60)logs.shift();};
+  diagLog=log; // 暴露给切换函数记录内部执行
+  ['touchstart','touchend','click'].forEach(ev=>{
+    box.addEventListener(ev,e=>{
+      const b=e.target.closest('b[data-tog]');
+      log(ev+(b?(' 标签'+b.textContent.trim()):' (非标签区)'));
+    },true);
+  });
+  let n=0,tm=null;
+  const open=()=>{
+    n++;clearTimeout(tm);tm=setTimeout(()=>{n=0;},2000);
+    if(n<5)return;n=0;
+    const old=document.querySelector('#diagPanel');
+    if(old){clearInterval(old._t);old.remove();return;}
+    const p=document.createElement('div');
+    p.id='diagPanel';
+    p.style.cssText='position:fixed;left:8px;right:8px;bottom:70px;max-height:45%;overflow:auto;background:rgba(0,0,0,.85);color:#7CFC00;font:11px monospace;padding:10px;border-radius:8px;z-index:999;white-space:pre-wrap;';
+    const render=()=>{p.textContent='事件+切换日志(点几下票据标签,截图给我):\n'+(logs.slice(-32).join('\n')||'暂无');};
+    render();document.body.appendChild(p);
+    p._t=setInterval(render,800);
+  };
+  mark.addEventListener('click',open);
+  mark.addEventListener('touchend',e=>{e.preventDefault();open();},{passive:false});
+}
+async function refreshAll(){
+  // 每个渲染独立兜底：任一环节出错都不能阻断其他刷新（尤其不能让 renderList 不执行导致标签切不过来）
+  const safe=async(fn)=>{try{await fn();}catch(err){console.error('refreshAll 环节出错：',err);}};
+  await safe(()=>renderTrips(true));
+  await safe(()=>renderList());
+  await safe(()=>renderStats());
+  await safe(()=>refreshSettings());
+}
+async function init(){
+  await openDB();
+  await migrateLegacy();
+  $('#dateInput').value=todayStr();
+  $('#localDateInput').value=todayStr();
+  $('#listMonth').value=todayStr().slice(0,7);
+  $('#statsMonth').value=todayStr().slice(0,7);
+  $('#settleMonth').value=todayStr().slice(0,7);
+  renderCategoryOptions();bindEvents();switchMode('trip');renderPending();await refreshAll();
+}
+init().catch(err=>{toast('初始化失败：'+err.message);console.error(err);});
+</script>
+
+</body>
+</html>
