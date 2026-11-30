@@ -5,7 +5,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from app.export.rmb import dbnum2_integer, upper_xlsx_template
+from app.export.rmb import dbnum2_integer, upper_car_form, upper_xlsx_template
 
 TABLE = [
     ("0", ""),
@@ -54,3 +54,41 @@ def test_rejects_float_and_nonpositive_integer():
         upper_xlsx_template(418.5)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         dbnum2_integer(0)
+
+
+# 车补单口径（plan.md L1 末段、design.md 5.3）：有角没分不写「整」，整数写「元整」，连续的零只读一个
+CAR_TABLE = [
+    ("0", "零元整"),
+    ("0.05", "伍分"),
+    ("0.5", "伍角"),
+    ("1", "壹元整"),
+    ("10", "壹拾元整"),
+    ("100.1", "壹佰元壹角"),
+    ("204", "贰佰零肆元整"),
+    ("205.5", "贰佰零伍元伍角"),
+    ("205.50", "贰佰零伍元伍角"),
+    ("205.55", "贰佰零伍元伍角伍分"),
+    ("205.05", "贰佰零伍元零伍分"),
+    ("418.5", "肆佰壹拾捌元伍角"),
+    ("1001.5", "壹仟零壹元伍角"),
+    ("10000", "壹万元整"),
+    ("100000.01", "壹拾万元零壹分"),
+    ("209.245", "贰佰零玖元贰角伍分"),  # 先四舍五入到分
+]
+
+
+@pytest.mark.parametrize(("amount", "expected"), CAR_TABLE)
+def test_upper_car_form(amount, expected):
+    assert upper_car_form(D(amount)) == expected
+
+
+def test_upper_car_form_differs_from_template_form():
+    assert upper_car_form(D("418.5")) == "肆佰壹拾捌元伍角"
+    assert upper_xlsx_template(D("418.5")) == "肆佰壹拾捌元伍角整"
+
+
+def test_upper_car_form_rejects_float_and_negative():
+    with pytest.raises(TypeError):
+        upper_car_form(418.5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        upper_car_form(D("-1"))

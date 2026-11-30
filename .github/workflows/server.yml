@@ -41,19 +41,30 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
-      - name: 装 LibreOffice（导出文件的合计公式重算核对，plan.md 3.3）
+      - name: 装 LibreOffice（xlsx 合计公式重算核对、车补单 docx 转 PDF 数页数，plan.md 3.3）
         working-directory: .
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libreoffice-calc-nogui
+          sudo apt-get install -y -q --no-install-recommends \
+            libreoffice-calc-nogui libreoffice-writer-nogui poppler-utils fonts-noto-cjk
           soffice --version
+          pdfinfo -v
       - run: uv sync --frozen
       - name: 代码规范（ruff check）
         run: uv run ruff check .
       - name: 格式（ruff format --check）
         run: uv run ruff format --check .
       - name: 测试（pytest，连真实 Postgres 16）
-        run: uv run pytest -q
+        run: uv run pytest -q -rP
+      - name: 生成真机核对用的样例文件（数据全部虚构，docs/device-checklist.md）
+        run: uv run python -m tests.tools.device_samples "$RUNNER_TEMP/device-samples"
+      - name: 上传样例文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-samples
+          path: ${{ runner.temp }}/device-samples
+          retention-days: 30
+          if-no-files-found: error
       - name: 合并脚本的离线测试（假 gh）
         working-directory: .
         run: bash scripts/test/merge-pr.test.sh

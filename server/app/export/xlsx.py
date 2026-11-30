@@ -27,6 +27,7 @@ TOTAL_ROW = 25
 # 模板缺的单元格：补上时用的样式号。只有 E15 一个，别的缺了说明模板变了，直接报错。
 MISSING_CELL_STYLES = {"E15": "23"}
 
+
 def num_text(v: Decimal) -> str:
     """Decimal 规范化输出：450、418.5、0。"""
     return format(money(v).normalize(), "f")
