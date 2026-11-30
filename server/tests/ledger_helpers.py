@@ -64,6 +64,7 @@ def car_body(**kw) -> dict:
         "destination": "上海",
         "km": "279",
         "work_content": "拜访客户",
+        "toll_amount": "",
     }
     body.update(kw)
     return body

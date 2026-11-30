@@ -232,6 +232,18 @@ def test_attach_and_detach_trip_moves_toll_entry(user_a):
     assert _entries(js["id"])[0].client == "苏州"
 
 
+def test_put_without_toll_field_is_rejected_not_cleared(user_a):
+    """PUT 漏了 toll_amount：422，不能当成「清空过路费」把那笔记账和发票删掉。"""
+    c = user_a.client
+    js = new_car_trip(c, toll_amount="30")
+    uploaded(c, js["toll"]["entry_id"])
+    body = car_body()
+    del body["toll_amount"]
+    r = c.put(f"/api/car-trips/{js['id']}", json=body)
+    assert r.status_code == 422 and r.json()["fields"] == ["toll_amount"]
+    assert len(_entries(js["id"])) == 1 and count(db.attachments) == 1
+
+
 def test_toll_entry_read_only_from_entries_api(user_a):
     """这笔记账金额、日期只能从车补页改：记账接口改、删返回 409（PR-B），车补页能改。"""
     c = user_a.client

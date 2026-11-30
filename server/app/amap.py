@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -80,10 +81,22 @@ def new_deadline() -> float:
 
 
 def _open(url: str, timeout: float) -> bytes:
-    """真发请求（测试里换掉）。"""
+    """真发请求（测试里换掉）。urlopen 的超时是每次读写各算一次：分块读，每块之后看总时间有没有用完，
+    对方一点一点慢慢回数据也不会超过期限。"""
+    deadline = _clock() + timeout
     req = urllib.request.Request(url, headers={"User-Agent": "baoxiao/1"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # 只请求上面两个固定的 https 地址
-        return resp.read(MAX_BYTES + 1)
+        chunks: list[bytes] = []
+        size = 0
+        while size <= MAX_BYTES:
+            chunk = resp.read(64 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if _clock() > deadline:
+                raise TimeoutError("高德响应太慢")
+        return b"".join(chunks)
 
 
 def _call(base: str, params: dict, deadline: float) -> dict:
@@ -97,7 +110,7 @@ def _call(base: str, params: dict, deadline: float) -> dict:
         if len(raw) > MAX_BYTES:
             raise ValueError("响应太大")
         data = json.loads(raw)
-    except (OSError, TimeoutError, ValueError, urllib.error.URLError) as exc:
+    except (OSError, TimeoutError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
         # 只记异常类型，不记异常文字（里面可能带 URL）
         log.warning("高德请求失败 %s：%s", redact(url), type(exc).__name__)
         raise AmapError() from None

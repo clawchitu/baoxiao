@@ -46,8 +46,8 @@ class CarTripFields(BaseModel):
     amap_oneway_km: Str(32) | None = None
     work_content: Str(200) = ""
     remark: Str(200) = ""
-    # 过路费（可选）：空串或 0 = 没有过路费
-    toll_amount: Str(32) = ""
+    # 过路费（可选）：空串或 0 = 没有过路费。必须带上：漏传不能当成「清空」把那笔过路费记账和发票删掉
+    toll_amount: Str(32)
     # 没挂行程时过路费记成本地费用的客户；留空 = 终点
     toll_client: Str(200) | None = None
 

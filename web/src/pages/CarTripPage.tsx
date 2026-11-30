@@ -8,7 +8,7 @@
  *   清空过路费、删车补会连带删掉那笔记账（先确认）。发票去那笔记账上加。
  * - 导航截图：保存车补后逐张上传（客户端 id，失败可重试）。
  */
-import { useState, type FormEvent } from 'react'
+import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -137,6 +137,8 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
   // 清空过路费要先确认（会删掉那笔过路费记账和它的附件）：确认后接着做的事
   const [clearToll, setClearToll] = useState<{ input: CarTripInput; then: (input: CarTripInput) => void } | null>(null)
   const [delOpen, setDelOpen] = useState(false)
+  // 正在存车补或传截图（含两步之间的空当）：表单和按钮都锁住，这期间改的内容不会被丢掉（同记一笔，PR #6）
+  const [working, setWorking] = useState(false)
   const save = useSaveCarTrip(carId, saved)
   const queue = useUploadQueue('car_trip')
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
@@ -196,17 +198,22 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
     else then(input)
   }
 
+  const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
+
   const doSave = (input: CarTripInput) => {
     const snapshot = draft
+    setWorking(true)
     save.mutate(input, {
       onSuccess: async (c) => {
         setSaved(true)
         setSavedInput(input)
         const failed = await queue.run(c.id)
-        if (failed === 0) finish(snapshot)
-        else setAfterSave(destination(snapshot))
+        if (failed === 0) return finish(snapshot)
+        setAfterSave(destination(snapshot))
+        setWorking(false)
       },
       onError: (e) => {
+        setWorking(false)
         if (isApiError(e, 422) && e.fields.length) setErrors({ [e.fields[0] as Field]: e.message })
       },
     })
@@ -214,6 +221,7 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
 
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
+    if (busy) return
     const input = validate()
     if (!input) return
     // 清空过路费会删掉那笔过路费记账（连同它的附件）：先确认
@@ -222,21 +230,25 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
 
   /** 截图没传完时离开或重试之前：表单改过就先存（存不上就停在这里，不提示「已保存」） */
   const leaveAfterSave = async (retry: boolean, confirmed?: CarTripInput) => {
+    if (busy) return
     const input = confirmed ?? validate()
     if (!input) return
-    if (!savedInput || !sameCarInputs(input, savedInput)) {
-      if (!confirmed) return confirmIfClearing(input, (i) => void leaveAfterSave(retry, i))
+    const changed = !savedInput || !sameCarInputs(input, savedInput)
+    // 改过且清空了过路费：先确认，确认后带着这份内容再进来
+    if (changed && !confirmed) return confirmIfClearing(input, (i) => void leaveAfterSave(retry, i))
+    setWorking(true)
+    if (changed) {
       try {
         await save.mutateAsync(input)
       } catch (e) {
         if (isApiError(e, 422) && e.fields.length) setErrors({ [e.fields[0] as Field]: e.message })
-        return
+        return setWorking(false)
       }
       setSavedInput(input)
     }
     if (retry) {
       queue.requeueFailed()
-      if ((await queue.run(carId)) > 0) return
+      if ((await queue.run(carId)) > 0) return setWorking(false)
       finish(draft)
       return
     }
@@ -246,195 +258,198 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
     nav(afterSave ?? destination(draft), { replace: true })
   }
 
-  const busy = save.isPending || queue.items.some((x) => x.status === 'uploading')
   const kmHint = km.ok && amount.data?.amount && amount.data.km === km.value ? amount.data : null
   return (
     <>
       <PageHeader title={existing ? '改车补' : '记车补'} back={existing ? destination(initial) : '/'} right={<span className="text-sm text-muted-foreground">开私车</span>} />
       <form onSubmit={onSubmit} noValidate className="lg:max-w-[640px]" data-testid="car-form">
-        <Label htmlFor="car-trip" className="mt-0">
-          挂到哪个行程（可不挂）
-        </Label>
-        <div className="relative">
-          <select
-            id="car-trip"
-            value={draft.tripId}
-            onChange={(ev) => set({ tripId: ev.target.value })}
-            className="h-[54px] w-full appearance-none rounded-lg border border-input bg-card px-3.5 pr-10 text-lg shadow-xs outline-none focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/20 lg:h-11 lg:text-[15px]"
-          >
-            <option value="">不挂行程，单独记</option>
-            {trips.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.region} · {dateRange(t.start_date, t.end_date)}
-              </option>
-            ))}
-          </select>
-          <Icon name="chev" size={18} className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 rotate-90 text-muted-foreground" />
-        </div>
-        <FieldError message={errors.trip_id} />
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <div>
-            <Label htmlFor="car-start">开始日期</Label>
-            <Input
-              id="car-start"
-              type="date"
-              className="text-base"
-              value={draft.start}
-              aria-invalid={!!errors.start_date}
-              onChange={(ev) => {
-                const start = ev.target.value
-                // 结束日默认等于开始日：原来就相等（没单独改过）或早于新的开始日时跟着走
-                const follow = !draft.end || draft.end === draft.start || draft.end < start
-                set({ start, end: follow ? start : draft.end })
-              }}
-            />
-            <FieldError message={errors.start_date} />
+        <fieldset disabled={busy} className="min-w-0">
+          <Label htmlFor="car-trip" className="mt-0">
+            挂到哪个行程（可不挂）
+          </Label>
+          <div className="relative">
+            <select
+              id="car-trip"
+              value={draft.tripId}
+              onChange={(ev) => set({ tripId: ev.target.value })}
+              className="h-[54px] w-full appearance-none rounded-lg border border-input bg-card px-3.5 pr-10 text-lg shadow-xs outline-none focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/20 lg:h-11 lg:text-[15px]"
+            >
+              <option value="">不挂行程，单独记</option>
+              {trips.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.region} · {dateRange(t.start_date, t.end_date)}
+                </option>
+              ))}
+            </select>
+            <Icon name="chev" size={18} className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 rotate-90 text-muted-foreground" />
           </div>
-          <div>
-            <Label htmlFor="car-end">结束日期</Label>
-            <Input
-              id="car-end"
-              type="date"
-              className="text-base"
-              value={draft.end}
-              min={draft.start || undefined}
-              aria-invalid={!!errors.end_date}
-              onChange={(ev) => set({ end: ev.target.value })}
-            />
-            <FieldError message={errors.end_date} />
+          <FieldError message={errors.trip_id} />
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <Label htmlFor="car-start">开始日期</Label>
+              <Input
+                id="car-start"
+                type="date"
+                className="text-base"
+                value={draft.start}
+                aria-invalid={!!errors.start_date}
+                onChange={(ev) => {
+                  const start = ev.target.value
+                  // 结束日默认等于开始日：原来就相等（没单独改过）或早于新的开始日时跟着走
+                  const follow = !draft.end || draft.end === draft.start || draft.end < start
+                  set({ start, end: follow ? start : draft.end })
+                }}
+              />
+              <FieldError message={errors.start_date} />
+            </div>
+            <div>
+              <Label htmlFor="car-end">结束日期</Label>
+              <Input
+                id="car-end"
+                type="date"
+                className="text-base"
+                value={draft.end}
+                min={draft.start || undefined}
+                aria-invalid={!!errors.end_date}
+                onChange={(ev) => set({ end: ev.target.value })}
+              />
+              <FieldError message={errors.end_date} />
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <div>
-            <Label htmlFor="car-origin">起点</Label>
-            <Input
-              id="car-origin"
-              value={draft.origin}
-              maxLength={60}
-              autoComplete="off"
-              placeholder="比如：无锡"
-              aria-invalid={!!errors.origin}
-              onChange={(ev) => set({ origin: ev.target.value, amapOneway: null, amapKm: null })}
-            />
-            <FieldError message={errors.origin} />
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <Label htmlFor="car-origin">起点</Label>
+              <Input
+                id="car-origin"
+                value={draft.origin}
+                maxLength={60}
+                autoComplete="off"
+                placeholder="比如：无锡"
+                aria-invalid={!!errors.origin}
+                onChange={(ev) => set({ origin: ev.target.value, amapOneway: null, amapKm: null })}
+              />
+              <FieldError message={errors.origin} />
+            </div>
+            <div>
+              <Label htmlFor="car-dest">终点</Label>
+              <Input
+                id="car-dest"
+                value={draft.destination}
+                maxLength={60}
+                autoComplete="off"
+                placeholder="比如：上海"
+                aria-invalid={!!errors.destination}
+                onChange={(ev) => set({ destination: ev.target.value, amapOneway: null, amapKm: null })}
+              />
+              <FieldError message={errors.destination} />
+            </div>
           </div>
-          <div>
-            <Label htmlFor="car-dest">终点</Label>
-            <Input
-              id="car-dest"
-              value={draft.destination}
-              maxLength={60}
-              autoComplete="off"
-              placeholder="比如：上海"
-              aria-invalid={!!errors.destination}
-              onChange={(ev) => set({ destination: ev.target.value, amapOneway: null, amapKm: null })}
-            />
-            <FieldError message={errors.destination} />
-          </div>
-        </div>
 
-        <Label>单程还是往返</Label>
-        <Seg
-          label="单程还是往返"
-          value={draft.roundTrip ? 'round' : 'one'}
-          onChange={(v) => {
-            const roundTrip = v === 'round'
-            const a = draft.amapKm
-            // 高德填的数没改过：跟着开关换成另一种填法；手填的不动（不翻倍）
-            const follow = a && draft.km === (draft.roundTrip ? a.round : a.one)
-            set({ roundTrip, km: follow ? (roundTrip ? a.round : a.one) : draft.km })
-          }}
-          options={[
-            { value: 'one', label: '单程' },
-            { value: 'round', label: '往返' },
-          ]}
-        />
+          <Label>单程还是往返</Label>
+          <Seg
+            label="单程还是往返"
+            value={draft.roundTrip ? 'round' : 'one'}
+            onChange={(v) => {
+              const roundTrip = v === 'round'
+              const a = draft.amapKm
+              // 高德填的数没改过：跟着开关换成另一种填法；手填的不动（不翻倍）
+              const follow = a && draft.km === (draft.roundTrip ? a.round : a.one)
+              set({ roundTrip, km: follow ? (roundTrip ? a.round : a.one) : draft.km })
+            }}
+            options={[
+              { value: 'one', label: '单程' },
+              { value: 'round', label: '往返' },
+            ]}
+          />
 
-        <Label htmlFor="car-km">行驶公里数</Label>
-        <KmField draft={draft} set={set} error={errors.km} />
-        <FieldError message={errors.km} />
+          <Label htmlFor="car-km">行驶公里数</Label>
+          <KmField draft={draft} set={set} setDraft={setDraft} error={errors.km} />
+          <FieldError message={errors.km} />
 
-        <Label htmlFor="car-work">工作内容</Label>
-        <Input
-          id="car-work"
-          value={draft.work}
-          maxLength={30}
-          autoComplete="off"
-          placeholder="比如：拜访客户"
-          aria-invalid={!!errors.work_content}
-          aria-describedby="car-work-count"
-          onChange={(ev) => set({ work: ev.target.value })}
-        />
-        <p id="car-work-count" className={cn('mt-1 text-right text-[13px] tabular-nums text-muted-foreground', charCount(draft.work) > WORK_MAX && 'text-destructive')}>
-          {charCount(draft.work)} / {WORK_MAX}
-        </p>
-        <FieldError message={errors.work_content} />
+          <Label htmlFor="car-work">工作内容</Label>
+          <Input
+            id="car-work"
+            value={draft.work}
+            maxLength={30}
+            autoComplete="off"
+            placeholder="比如：拜访客户"
+            aria-invalid={!!errors.work_content}
+            aria-describedby="car-work-count"
+            onChange={(ev) => set({ work: ev.target.value })}
+          />
+          <p id="car-work-count" className={cn('mt-1 text-right text-[13px] tabular-nums text-muted-foreground', charCount(draft.work) > WORK_MAX && 'text-destructive')}>
+            {charCount(draft.work)} / {WORK_MAX}
+          </p>
+          <FieldError message={errors.work_content} />
 
-        <Label htmlFor="car-remark">其他说明（可不填）</Label>
-        <Input
-          id="car-remark"
-          value={draft.remark}
-          maxLength={60}
-          autoComplete="off"
-          placeholder="例如：顺路送样品"
-          aria-invalid={!!errors.remark}
-          onChange={(ev) => set({ remark: ev.target.value })}
-        />
-        <FieldError message={errors.remark} />
+          <Label htmlFor="car-remark">其他说明（可不填）</Label>
+          <Input
+            id="car-remark"
+            value={draft.remark}
+            maxLength={60}
+            autoComplete="off"
+            placeholder="例如：顺路送样品"
+            aria-invalid={!!errors.remark}
+            onChange={(ev) => set({ remark: ev.target.value })}
+          />
+          <FieldError message={errors.remark} />
+        </fieldset>
 
         <Label>导航截图</Label>
         <NavPanel queue={queue} attachments={existing?.attachments ?? []} carTripId={saved ? carId : undefined} inlineRetry={!afterSave} />
         <CardHint className="mt-2">导航截图不算单据张数，结算时打包进「导航截图/」文件夹。</CardHint>
 
-        <Label htmlFor="car-toll">过路费（可选）</Label>
-        <div className="relative">
-          <Input
-            id="car-toll"
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder="0.00"
-            className="pr-12 tabular-nums"
-            value={draft.toll}
-            aria-invalid={!!errors.toll_amount}
-            onChange={(ev) => set({ toll: ev.target.value })}
-          />
-          <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">元</span>
-        </div>
-        <FieldError message={errors.toll_amount} />
-        <CardHint className="mt-2" data-testid="toll-hint">
-          {TOLL_HINT}
-        </CardHint>
-        {hasToll && !draft.tripId && (
-          <>
-            <Label htmlFor="car-toll-client">过路费记到哪个客户</Label>
+        <fieldset disabled={busy} className="min-w-0">
+          <Label htmlFor="car-toll">过路费（可选）</Label>
+          <div className="relative">
             <Input
-              id="car-toll-client"
-              value={draft.tollClient}
-              maxLength={60}
+              id="car-toll"
+              inputMode="decimal"
               autoComplete="off"
-              placeholder={draft.destination.trim() || '默认是终点'}
-              aria-invalid={!!errors.toll_client}
-              onChange={(ev) => set({ tollClient: ev.target.value })}
+              placeholder="0.00"
+              className="pr-12 tabular-nums"
+              value={draft.toll}
+              aria-invalid={!!errors.toll_amount}
+              onChange={(ev) => set({ toll: ev.target.value })}
             />
-            <FieldError message={errors.toll_client} />
-            <CardHint className="mt-1.5">不填就记到终点「{draft.destination.trim() || '…'}」。</CardHint>
-          </>
-        )}
-        {hasToll && isDate(endV) && <CardHint className="mt-1.5">过路费记在结束那天（{endV.slice(5).replace('-', '.')}），和车补同一个月。</CardHint>}
-        {existing?.toll && (
-          <Link
-            to={`/entries/${existing.toll.entry_id}`}
-            className="mt-2.5 flex items-center justify-between rounded-xl border border-[#fde68a] bg-[#fffbeb] px-3.5 py-3 text-[15px] text-[#78350f]"
-            data-testid="toll-entry-link"
-          >
-            <span>
-              过路费记账 {formatMoney(existing.toll.amount)} · {existing.toll.invoice_count ? `发票 ${existing.toll.invoice_count} 张` : '还没有发票'}
-            </span>
-            <span className="font-semibold">去加发票 ›</span>
-          </Link>
-        )}
+            <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">元</span>
+          </div>
+          <FieldError message={errors.toll_amount} />
+          <CardHint className="mt-2" data-testid="toll-hint">
+            {TOLL_HINT}
+          </CardHint>
+          {hasToll && !draft.tripId && (
+            <>
+              <Label htmlFor="car-toll-client">过路费记到哪个客户</Label>
+              <Input
+                id="car-toll-client"
+                value={draft.tollClient}
+                maxLength={60}
+                autoComplete="off"
+                placeholder={draft.destination.trim() || '默认是终点'}
+                aria-invalid={!!errors.toll_client}
+                onChange={(ev) => set({ tollClient: ev.target.value })}
+              />
+              <FieldError message={errors.toll_client} />
+              <CardHint className="mt-1.5">不填就记到终点「{draft.destination.trim() || '…'}」。</CardHint>
+            </>
+          )}
+          {hasToll && isDate(endV) && <CardHint className="mt-1.5">过路费记在结束那天（{endV.slice(5).replace('-', '.')}），和车补同一个月。</CardHint>}
+          {existing?.toll && (
+            <Link
+              to={`/entries/${existing.toll.entry_id}`}
+              className="mt-2.5 flex items-center justify-between rounded-xl border border-[#fde68a] bg-[#fffbeb] px-3.5 py-3 text-[15px] text-[#78350f]"
+              data-testid="toll-entry-link"
+            >
+              <span>
+                过路费记账 {formatMoney(existing.toll.amount)} · {existing.toll.invoice_count ? `发票 ${existing.toll.invoice_count} 张` : '还没有发票'}
+              </span>
+              <span className="font-semibold">去加发票 ›</span>
+            </Link>
+          )}
+        </fieldset>
 
         <Card className="my-3.5 border-[#cfe9e1] bg-[#f2faf7]" data-testid="car-amount-card">
           <div className="flex items-center justify-between">
@@ -478,7 +493,7 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
           </Button>
         )}
         {existing && (
-          <Button variant="danger" block size="sm" className="mt-3" onClick={() => setDelOpen(true)}>
+          <Button variant="danger" block size="sm" className="mt-3" disabled={busy} onClick={() => setDelOpen(true)}>
             删除这条车补
           </Button>
         )}
@@ -518,7 +533,7 @@ function CarTripForm({ initial, trips, existing }: { initial: Draft; trips: Trip
 }
 
 /** 公里数框 + 「高德算」（服务端配了 Key 才出现）+ 候选点选 + 说明 */
-function KmField({ draft, set, error }: { draft: Draft; set: (p: Partial<Draft>) => void; error?: string }) {
+function KmField({ draft, set, setDraft, error }: { draft: Draft; set: (p: Partial<Draft>) => void; setDraft: Dispatch<SetStateAction<Draft>>; error?: string }) {
   const config = useAppConfig()
   const amap = useAmapDistance()
   const [choose, setChoose] = useState<Extract<AmapResult, { status: 'choose' }> | null>(null)
@@ -527,10 +542,10 @@ function KmField({ draft, set, error }: { draft: Draft; set: (p: Partial<Draft>)
 
   const run = (pick: { origin?: AmapPlace; destination?: AmapPlace }) => {
     setAmapError(null)
+    const asked = { origin: draft.origin.trim(), destination: draft.destination.trim() }
     amap.mutate(
       {
-        origin: draft.origin.trim(),
-        destination: draft.destination.trim(),
+        ...asked,
         origin_location: pick.origin?.location ?? null,
         destination_location: pick.destination?.location ?? null,
       },
@@ -543,7 +558,12 @@ function KmField({ draft, set, error }: { draft: Draft; set: (p: Partial<Draft>)
           setChoose(null)
           setPicked({})
           const amapKm = { round: r.km_round_trip, one: r.km_one_way }
-          set({ amapOneway: r.oneway_km, amapKm, km: draft.roundTrip ? amapKm.round : amapKm.one })
+          // 按收到结果时的表单填：算的过程中切了单程 / 往返，按现在的开关填；改了起点终点，这个结果作废
+          setDraft((d) =>
+            d.origin.trim() !== asked.origin || d.destination.trim() !== asked.destination
+              ? d
+              : { ...d, amapOneway: r.oneway_km, amapKm, km: d.roundTrip ? amapKm.round : amapKm.one },
+          )
         },
         onError: (e) => setAmapError(isApiError(e) && e.status < 500 && e.status !== 0 ? e.message : '没算出来，请手填'),
       },

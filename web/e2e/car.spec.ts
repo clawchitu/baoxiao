@@ -213,3 +213,46 @@ test('导航截图没传上后又改了公里数：点「先不传了」时改�
   expect(list.items).toHaveLength(1)
   expect(list.items[0]).toMatchObject({ km: '120', nav_count: 0, amount: '180.00' })
 })
+
+async function hold(page: Page, pattern: string, method?: string) {
+  let release!: () => void
+  let arrived!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const came = new Promise<void>((r) => (arrived = r))
+  await page.route(pattern, async (route) => {
+    if (method && route.request().method() !== method) return route.continue()
+    arrived()
+    await held
+    await route.continue()
+  })
+  return { release, arrived: came }
+}
+
+test('保存车补和传导航截图进行中：表单锁住，改不了也就丢不了（同记一笔，PR #6）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000904' : '13800001004')
+  await page.goto('/car/new')
+  await page.getByLabel('起点').fill('无锡')
+  await page.getByLabel('终点').fill('苏州')
+  await page.getByLabel('行驶公里数').fill('100')
+  await page.getByLabel('工作内容').fill('送样品')
+  await page.getByLabel('过路费（可选）').fill('35')
+  await page.getByTestId('pick-nav').setInputFiles({ name: '导航.png', mimeType: 'image/png', buffer: PNG })
+  // ① 车补本身的请求还没回来
+  const save = await hold(page, '**/api/car-trips', 'POST')
+  await page.getByTestId('save-car').click()
+  await save.arrived
+  await expect(page.getByLabel('过路费（可选）')).toBeDisabled()
+  await expect(page.getByLabel('行驶公里数')).toBeDisabled()
+  await expect(page.getByLabel('挂到哪个行程（可不挂）')).toBeDisabled()
+  // ② 截图上传还没完
+  const upload = await hold(page, '**/api/car-trips/*/attachments?*')
+  save.release()
+  await upload.arrived
+  await expect(page.getByLabel('过路费（可选）')).toBeDisabled()
+  await expect(page.getByLabel('工作内容')).toBeDisabled()
+  upload.release()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  const list = await (await page.request.get(`/api/car-trips?month=${shanghaiToday().slice(0, 7)}`)).json()
+  expect(list.items[0]).toMatchObject({ km: '100', nav_count: 1, toll: { amount: '35.00' } })
+})

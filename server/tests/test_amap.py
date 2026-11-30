@@ -3,6 +3,7 @@
 不真调高德，用 tests/fixtures/amap/ 里录好的响应（录制：tests/tools/record_amap.py）。
 """
 
+import http.client
 import json
 import logging
 import urllib.error
@@ -178,6 +179,7 @@ def test_blank_places(user_a, fake):
         OSError("network is unreachable"),
         urllib.error.URLError(f"<urlopen error ?key={FAKE_KEY}>"),
         ConnectionResetError(),
+        http.client.IncompleteRead(b"{"),
         b"not json",
         {"status": "0", "info": "INVALID_USER_KEY", "infocode": "10001"},
         {"status": "0", "info": "DAILY_QUERY_OVER_LIMIT", "infocode": "10003"},
@@ -238,3 +240,25 @@ def test_fixtures_contain_no_key_material():
     for p in FIXTURES.iterdir():
         text = p.read_text("utf-8")
         assert "key=" not in text and '"key"' not in text, p.name
+
+
+def test_slow_drip_response_cut_at_deadline(monkeypatch):
+    """对方一点一点慢慢回数据：每次读都没超时，但总时间到了就停（urlopen 的超时只管单次读写）。"""
+    now = [0.0]
+    monkeypatch.setattr(amap, "_clock", lambda: now[0])
+
+    class Slow:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n):
+            now[0] += 3  # 每块 3 秒
+            return b"x"
+
+    monkeypatch.setattr(amap.urllib.request, "urlopen", lambda req, timeout: Slow())
+    with pytest.raises(TimeoutError):
+        amap._open("https://restapi.amap.com/v3/geocode/geo?key=x", 8)
+    assert now[0] <= 12
