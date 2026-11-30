@@ -23,6 +23,7 @@ from .routes import (
     password_links,
     settings,
     settle,
+    stats,
     suggest,
     summary,
     trips,
@@ -81,6 +82,7 @@ for r in (
     suggest.router,
     summary.router,
     settle.router,
+    stats.router,
 ):
     app.include_router(r)
 
