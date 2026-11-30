@@ -9,6 +9,7 @@ from typing import Literal
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
+KM_STEP = Decimal("0.1")
 
 EntryMode = Literal["trip", "local"]
 AttachmentKind = Literal["invoice", "other", "nav"]
@@ -127,3 +128,42 @@ class Sheet:
     def filename(self) -> str:
         suffix = "" if self.index == 1 else f"_{self.index}"
         return f"科希家报销单_{self.month}{suffix}.xlsx"
+
+
+@dataclass(frozen=True)
+class CarHeader:
+    """车补单表头（「我的」里的四项）。职务、电话没填时不在这里拦（plan.md L6-12，由 PR10 的结算接口拦），
+    导出照填空串。"""
+
+    name: str
+    dept: str
+    title: str
+    phone: str
+
+
+@dataclass(frozen=True)
+class CarTrip:
+    """一条车补记录（design.md 第 3 节 car_trips，按 plan.md L5 去掉了过路费）。
+
+    `km` 是计费公里数（numeric(8,1)：最多一位小数），手填的按填的算；`round_trip` 只决定「其他说明」开头写
+    「往返」还是「单程」，不再翻倍。
+    """
+
+    start_date: dt.date
+    end_date: dt.date
+    origin: str
+    destination: str
+    km: Decimal
+    round_trip: bool = True
+    work_content: str = ""
+    remark: str = ""
+
+    def __post_init__(self) -> None:
+        if self.end_date < self.start_date:
+            raise ValueError("结束日期不能早于开始日期")
+        if not isinstance(self.km, Decimal):
+            raise TypeError(f"km 必须是 Decimal，收到 {type(self.km).__name__}")
+        if not self.km.is_finite() or self.km < 0:
+            raise ValueError(f"km 必须是不小于 0 的有限数：{self.km}")
+        if self.km != self.km.quantize(KM_STEP):
+            raise ValueError(f"km 最多一位小数：{self.km}")

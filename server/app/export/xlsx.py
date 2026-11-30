@@ -11,14 +11,13 @@
 from __future__ import annotations
 
 import datetime as dt
-import io
 import re
-import zipfile
 from decimal import Decimal
 
 from app.rules.models import ZERO, Header, Sheet
 from app.rules.settle import ROWS_PER_SHEET, money
 
+from .ooxml import rewrite_part, xml_text
 from .rmb import upper_xlsx_template
 
 SHEET_PART = "xl/worksheets/sheet1.xml"
@@ -27,14 +26,6 @@ LAST_ROW = FIRST_ROW + ROWS_PER_SHEET - 1  # 24
 TOTAL_ROW = 25
 # 模板缺的单元格：补上时用的样式号。只有 E15 一个，别的缺了说明模板变了，直接报错。
 MISSING_CELL_STYLES = {"E15": "23"}
-
-# XML 1.0 允许的字符之外的一律去掉（保留 \t \n \r）
-_ILLEGAL_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
-
-
-def xml_text(s: str) -> str:
-    s = _ILLEGAL_XML.sub("", str(s))
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def num_text(v: Decimal) -> str:
@@ -177,20 +168,4 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
 
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
     """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。"""
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(template_bytes)) as src, zipfile.ZipFile(out, "w") as dst:
-        found = False
-        for info in src.infolist():
-            data = src.read(info)
-            if info.filename == SHEET_PART:
-                found = True
-                data = fill_sheet_xml(data.decode("utf-8"), sheet, header, today).encode("utf-8")
-            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-            zi.compress_type = info.compress_type
-            zi.external_attr = info.external_attr
-            zi.create_system = info.create_system
-            zi.comment = info.comment
-            dst.writestr(zi, data)
-        if not found:
-            raise ValueError("模板里没有 " + SHEET_PART)
-    return out.getvalue()
+    return rewrite_part(template_bytes, SHEET_PART, lambda xml: fill_sheet_xml(xml, sheet, header, today))
