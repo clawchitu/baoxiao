@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出差报销小助手 云端版 · 高保真设计稿</title>
+<style>
+:root{
+  /* 对齐 shadcn/ui 的 zinc 中性色 token：background / card / foreground / muted-foreground / border / muted */
+  --bg:#fafafa; --card:#ffffff; --text:#09090b; --sub:#71717a; --mute:#a1a1aa;
+  --line:#e4e4e7; --soft:#f4f4f5;
+  --ac:#0f7b64; --ac-d:#0b5f4d; --ac-l:#e7f4f0; --ac-ll:#f2faf7;
+  --warn:#b45309; --warn-l:#fef3c7; --danger:#c2410c;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#e9ebef;color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;}
+.doc-head{max-width:1290px;margin:0 auto;padding:40px 20px 8px}
+.doc-head h1{margin:0;font-size:28px;font-weight:700;letter-spacing:.5px}
+.doc-head p{margin:8px 0 0;color:var(--sub);font-size:15px;line-height:1.7}
+.legend{display:flex;gap:18px;margin-top:14px;flex-wrap:wrap;font-size:13px;color:var(--sub)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border-radius:4px;display:inline-block;border:1px solid rgba(0,0,0,.06)}
+.board{max-width:1290px;margin:0 auto;padding:20px 20px 60px;display:grid;grid-template-columns:repeat(3,390px);gap:40px 30px;justify-content:center}
+.screen{width:390px}
+.screen-title{font-size:15px;font-weight:700;margin:0 0 10px;color:#374151}
+.screen-title em{font-style:normal;color:var(--ac);margin-right:6px}
+.note{margin-top:12px;font-size:13.5px;line-height:1.7;color:#4b5563;background:#fff;border-radius:10px;padding:10px 12px;border:1px solid var(--line)}
+
+/* 手机外框 */
+.phone{width:390px;min-height:844px;background:var(--bg);border-radius:36px;overflow:hidden;position:relative;
+  box-shadow:0 0 0 10px #1f2937,0 18px 40px rgba(0,0,0,.25);display:flex;flex-direction:column}
+.status{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 26px;font-size:15px;font-weight:600;background:inherit}
+.status i{font-style:normal;letter-spacing:2px;font-size:12px}
+.topbar{display:flex;align-items:center;gap:10px;padding:6px 18px 12px}
+.topbar h2{margin:0;font-size:22px;font-weight:700;flex:1}
+.topbar .back{width:40px;height:40px;border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;border:1px solid var(--line)}
+.body{flex:1;padding:0 16px 16px}
+.tabbar{height:84px;background:#fff;border-top:1px solid var(--line);display:flex;padding:8px 6px 22px}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12.5px;color:var(--mute)}
+.tab.on{color:var(--ac);font-weight:600}
+.tab .plus{width:52px;height:52px;border-radius:18px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;margin-top:-22px;box-shadow:0 6px 14px rgba(15,123,100,.35)}
+svg.i{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+svg.s{width:18px;height:18px}
+
+.card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:12px;border:1px solid var(--line);box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.card h3{margin:0 0 10px;font-size:17px;font-weight:700}
+.k{font-size:14px;color:var(--sub)}
+.big{font-size:34px;font-weight:700;letter-spacing:.5px;font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:var(--soft);border-radius:12px;padding:10px}
+.stat b{display:block;font-size:18px;margin-top:2px}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:13px;padding:2px 9px;border-radius:6px;background:var(--ac-l);color:var(--ac-d);font-weight:600}
+.pill.gray{background:#f1f2f4;color:#4b5563}
+.pill.warn{background:var(--warn-l);color:var(--warn)}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;height:56px;border-radius:10px;background:var(--ac);color:#fff;font-size:18px;font-weight:700;border:0;width:100%}
+.btn.ghost{background:#fff;color:var(--text);border:1px solid var(--line);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.btn.soft{background:var(--ac-l);color:var(--ac-d)}
+.btn.sm{height:44px;font-size:16px;border-radius:8px}
+.btn.danger{background:#fff;color:var(--danger);border:1.5px solid #fed7aa}
+label.f{display:block;font-size:15px;color:#374151;font-weight:600;margin:14px 0 8px}
+.in{height:54px;border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 2px rgba(0,0,0,.04);background:#fff;display:flex;align-items:center;padding:0 14px;font-size:18px;color:var(--text)}
+.in.ph{color:var(--mute)}
+.in.focus{border-color:var(--ac);box-shadow:0 0 0 3px rgba(15,123,100,.18)}
+.in .unit{margin-left:auto;color:var(--mute);font-size:15px}
+.hint{font-size:13.5px;color:var(--sub);line-height:1.6;margin-top:8px}
+.seg{display:flex;background:var(--soft);border-radius:10px;padding:4px}
+.seg div{flex:1;height:44px;display:flex;align-items:center;justify-content:center;border-radius:7px;font-size:16px;font-weight:600;color:var(--sub)}
+.seg .on{background:#fff;color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.1)}
+.amt-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.amt{border:1px solid var(--line);border-radius:10px;background:#fff;padding:10px 12px;height:76px}
+.amt .t{font-size:14px;color:var(--sub);font-weight:600}
+.amt .v{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.amt .v.empty{color:#d1d5db;font-weight:500}
+.amt.filled{border-color:var(--ac);background:var(--ac-ll)}
+.attach{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.attach .btn{height:64px;flex-direction:column;gap:2px;font-size:15px}
+.attach .btn small{font-size:12px;font-weight:500;color:var(--sub)}
+.thumbs{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+.thumb{width:78px}
+.thumb .img{width:78px;height:78px;border-radius:12px;background:linear-gradient(135deg,#f5f5f4,#e7e5e4);border:1px solid var(--line);position:relative;overflow:hidden}
+.thumb .img:before{content:"";position:absolute;left:12px;right:12px;top:14px;height:6px;border-radius:3px;background:#d6d3d1;box-shadow:0 12px 0 #e7e5e4,0 24px 0 #d6d3d1,0 36px 0 #e7e5e4}
+.thumb .img.inv:after{content:"";position:absolute;right:8px;bottom:8px;width:18px;height:18px;border-radius:50%;border:2px solid #dc2626;opacity:.6}
+.thumb .tag{margin-top:6px;display:block;text-align:center;font-size:12.5px;font-weight:700;padding:3px 0;border-radius:8px;background:var(--ac-l);color:var(--ac-d)}
+.thumb .tag.o{background:#f1f2f4;color:#4b5563}
+.ocr{border:1px solid var(--ac);border-radius:12px;background:var(--ac-ll);padding:14px;margin-top:14px}
+.ocr .h{display:flex;align-items:center;gap:8px;font-weight:700;font-size:16px;color:var(--ac-d)}
+.ocr table{width:100%;margin-top:10px;font-size:15px;border-collapse:collapse}
+.ocr td{padding:6px 0}
+.ocr td:first-child{color:var(--sub);width:86px}
+.ocr td b{font-size:17px}
+.list .it{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #f0f1f3}
+.list .it:first-child{border-top:0}
+.ico{width:42px;height:42px;border-radius:10px;background:var(--ac-l);color:var(--ac);display:flex;align-items:center;justify-content:center;flex:none}
+.ico.gray{background:#f1f2f4;color:#4b5563}
+.it .m{flex:1;min-width:0}
+.it .m b{display:block;font-size:16px}
+.it .m span{font-size:13.5px;color:var(--sub)}
+.it .r{text-align:right;font-weight:700;font-size:16px}
+.it .r small{display:block;font-size:12.5px;color:var(--sub);font-weight:500}
+.day{background:#fff;border-radius:12px;border:1px solid var(--line);margin-bottom:12px;overflow:hidden}
+.day-h{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--soft);font-weight:700;font-size:15.5px}
+.day-h span{font-weight:500;color:var(--sub);font-size:13.5px}
+.line{display:flex;justify-content:space-between;padding:10px 16px;font-size:15.5px;border-top:1px solid #f3f4f6}
+.line .c{display:flex;gap:8px;align-items:center}
+.cat{font-size:12.5px;font-weight:700;padding:2px 8px;border-radius:6px;background:#f1f2f4;color:#374151}
+.foot{display:flex;gap:8px;padding:10px 16px;border-top:1px solid #f3f4f6;font-size:13px;color:var(--sub);align-items:center}
+.sheet{font-size:12.5px;border-collapse:collapse;width:100%}
+.sheet th,.sheet td{padding:7px 4px;border-bottom:1px solid #f0f1f3;text-align:right;font-variant-numeric:tabular-nums}
+.sheet th{color:var(--sub);font-weight:600;font-size:12px}
+.sheet td:first-child,.sheet th:first-child{text-align:left}
+.sheet td.l small{display:block;color:var(--sub);font-size:11.5px}
+.sheet tr.sum td{font-weight:700;border-bottom:0;padding-top:10px}
+.calc{background:var(--soft);border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.9}
+.calc b{font-variant-numeric:tabular-nums}
+.warnbox{background:var(--warn-l);color:#78350f;border-radius:12px;padding:10px 12px;font-size:13.5px;line-height:1.6;margin-top:10px}
+.login-hero{padding:56px 24px 24px;text-align:center}
+.logo{width:76px;height:76px;border-radius:24px;background:var(--ac);margin:0 auto;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 10px 24px rgba(15,123,100,.3)}
+.logo svg{width:40px;height:40px;stroke-width:1.8}
+.month-pick{display:flex;align-items:center;justify-content:space-between;background:#fff;border:1px solid var(--line);border-radius:10px;height:56px;padding:0 10px;margin-bottom:12px}
+.month-pick b{font-size:19px}
+.month-pick .a{width:40px;height:40px;border-radius:12px;background:var(--soft);display:flex;align-items:center;justify-content:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ac);display:inline-block}
+.progress{height:8px;background:#eef0f3;border-radius:6px;overflow:hidden;margin-top:10px}
+.progress div{height:100%;background:var(--ac);border-radius:6px}
+.toggle{width:52px;height:32px;border-radius:16px;background:var(--ac);position:relative;flex:none}
+.toggle:after{content:"";position:absolute;right:3px;top:3px;width:26px;height:26px;border-radius:50%;background:#fff}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.chip{height:36px;padding:0 14px;border-radius:8px;background:#fff;border:1px solid var(--line);display:flex;align-items:center;font-size:15px}
+.chip.on{border-color:var(--ac);color:var(--ac-d);background:var(--ac-ll);font-weight:600}
+
+/* 桌面版 */
+.desk-wrap{max-width:1290px;margin:0 auto;padding:10px 5px 60px}
+.desk-wrap > h2{font-size:22px;margin:30px 0 4px}
+.desk-wrap > p{color:var(--sub);margin:0 0 18px;font-size:14.5px}
+.win{width:1280px;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px rgba(0,0,0,.18);background:var(--bg);border:1px solid #d1d5db}
+.win-bar{height:40px;background:#e5e7eb;display:flex;align-items:center;gap:8px;padding:0 14px}
+.win-bar i{width:12px;height:12px;border-radius:50%;background:#d1d5db;display:inline-block}
+.win-bar .url{margin-left:20px;background:#fff;border-radius:8px;height:26px;flex:0 0 420px;display:flex;align-items:center;padding:0 12px;font-size:13px;color:var(--sub)}
+.desk{display:flex;min-height:780px}
+.side{width:224px;background:#fff;border-right:1px solid var(--line);padding:20px 14px;flex:none}
+.side .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;padding:0 8px 20px}
+.side .brand span{width:34px;height:34px;border-radius:10px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center}
+.nav{display:flex;align-items:center;gap:12px;height:46px;padding:0 12px;border-radius:12px;font-size:16px;color:#374151;margin-bottom:2px}
+.nav.on{background:var(--ac-l);color:var(--ac-d);font-weight:700}
+.side .newbtn{margin:6px 0 16px}
+.side .me{margin-top:40px;border-top:1px solid var(--line);padding:16px 8px 0;font-size:14px;color:var(--sub)}
+.dmain{flex:1;padding:24px 28px;min-width:0}
+.dhead{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+.dhead h1{margin:0;font-size:26px;flex:1}
+.dcols{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px}
+.dcols.stack{grid-template-columns:1fr}
+.dcols.stack .aside{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;order:-1}
+.dcols.stack .aside .card{margin:0}
+.wide{width:100%;border-collapse:collapse;font-size:15px;background:#fff}
+.wide th{background:var(--soft);color:var(--sub);font-weight:600;font-size:13.5px;text-align:right;padding:11px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.wide td{padding:12px 10px;border-bottom:1px solid #f0f1f3;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wide th.l,.wide td.l{text-align:left}
+.wide td.desc{white-space:normal;color:#4b5563;min-width:150px}
+.wide tr.sum td{font-weight:700;background:var(--soft);border-bottom:0}
+.wide tr.grp td{background:#fbfcfc;font-weight:700;text-align:left;color:#111827}
+.tbl{border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.drop{border:2px dashed #9fd3c4;background:var(--ac-ll);border-radius:16px;padding:20px;text-align:center;color:var(--ac-d)}
+.drop b{display:block;font-size:16px;margin:6px 0 2px}
+.filt{display:flex;gap:8px;margin-bottom:14px}
+.mini{display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--ac);font-weight:600}
+.wx{background:#fffbeb;border-bottom:1px solid #fde68a;color:#78350f;font-size:13.5px;line-height:1.55;padding:10px 16px}
+.wx b{display:block;font-size:14.5px}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h14V9"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5"/><path d="M9 8h6M9 12h6"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="box" viewBox="0 0 24 24"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></symbol>
+  <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></symbol>
+  <symbol id="plane" viewBox="0 0 24 24"><path d="M2 16l20-6-3-3-8 3-5-5-2 1 3 6-4 1-1 3z"/></symbol>
+  <symbol id="shop" viewBox="0 0 24 24"><path d="M4 9h16l-1-5H5z"/><path d="M5 9v11h14V9"/><path d="M10 20v-6h4v6"/></symbol>
+  <symbol id="cam" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="clip" viewBox="0 0 24 24"><path d="M20 11.5 12 19.5a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="dl" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="cal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+  <symbol id="arch" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></symbol>
+  <symbol id="pin" viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></symbol>
+  <symbol id="out" viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></symbol>
+  <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></symbol>
+  <symbol id="team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5 6.5-5s5.5 1.5 6.5 5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4 1.5 4.5 4"/></symbol>
+  <symbol id="car" viewBox="0 0 24 24"><path d="M5 16V11l2-5h10l2 5v5"/><path d="M3 16h18v3H3z"/><circle cx="7.5" cy="13.5" r="1"/><circle cx="16.5" cy="13.5" r="1"/></symbol>
+  <symbol id="map" viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></symbol>
+  <symbol id="share" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v8h14v-8"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+</svg>
+
+<div class="doc-head">
+  <h1>出差报销小助手 · 云端版 — 高保真设计稿</h1>
+  <p>手机宽度 390px。示例账户：任加明 / 技术服务部，示例月份：2026 年 11 月。手机端 10 屏 + 电脑端 2 屏。底部导航固定 5 项：首页、账本、记一笔（中间大按钮）、结算、我的。<br>
+  所有金额、补贴、单据张数在各屏之间互相对得上（11 月主报销单合计 ¥5,266.00 = 费用 ¥4,546.00 + 补贴 ¥720.00；车补单 391 公里 × 1.5 = ¥586.50，单独一张）。</p>
+  <div class="legend">
+    <span><i class="sw" style="background:#0f7b64"></i>强调色 #0F7B64</span>
+    <span><i class="sw" style="background:#09090b"></i>正文 #09090B</span>
+    <span><i class="sw" style="background:#71717a"></i>次要 #71717A</span>
+    <span><i class="sw" style="background:#fafafa"></i>底色 #FAFAFA</span>
+    <span>正文 16–18px · 按钮高 56px · 输入框高 54px · 系统字体 · 组件形状对齐 shadcn/ui（Card、Tabs、Badge、Sheet、Dialog）</span>
+  </div>
+</div>
+
+<div class="board">
+
+<!-- 1 登录 -->
+<div class="screen">
+  <div class="screen-title"><em>01</em>登录</div>
+  <div class="phone" style="background:#fff">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="login-hero">
+      <div class="logo"><svg class="i"><use href="#box"/></svg></div>
+      <div style="font-size:26px;font-weight:700;margin-top:18px">出差报销小助手</div>
+      <div class="k" style="margin-top:6px;font-size:15px">平时随手记，月底一键出报销单</div>
+    </div>
+    <div class="body" style="padding:0 24px">
+      <label class="f">手机号</label>
+      <div class="in focus num">139 1234 5678</div>
+      <label class="f">密码</label>
+      <div class="in">●●●●●●●●<span class="unit">显示</span></div>
+      <div class="row" style="margin:14px 0 22px;font-size:15px">
+        <span style="display:flex;align-items:center;gap:8px"><span style="width:22px;height:22px;border-radius:6px;background:var(--ac);display:inline-block"></span>30 天内免登录</span>
+        <span class="k">忘记密码？</span>
+      </div>
+      <div class="btn">登录</div>
+      <div class="hint" style="text-align:center;margin-top:22px">没有账号？请联系管理员发邀请链接。<br>本系统不开放注册。</div>
+    </div>
+    <div style="text-align:center;font-size:12.5px;color:var(--mute);padding:20px">baoxiao.yuanhuishop.cn</div>
+  </div>
+  <div class="note">手机号 + 密码登录，默认勾选「30 天内免登录」，加到主屏后基本不用再输。点「忘记密码」只提示「请联系管理员重置」，不发短信、不开放注册。</div>
+</div>
+
+<!-- 2 首页 -->
+<div class="screen">
+  <div class="screen-title"><em>02</em>首页</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><h2>你好，任加明</h2><span class="pill gray">11 月</span></div>
+    <div class="body">
+      <div class="card">
+        <div class="k">本月可报销合计</div>
+        <div class="big num">¥5,266.00</div>
+        <div class="grid3" style="margin-top:12px">
+          <div class="stat"><span class="k">费用</span><b class="num">4,546</b></div>
+          <div class="stat"><span class="k">出差补贴</span><b class="num">720</b></div>
+          <div class="stat"><span class="k">发票</span><b class="num">14 张</b></div>
+        </div>
+        <div class="hint">报销单共 5 行（上限 21 行）· 补贴含 10 月底出发的苏州行程<br>另有车补 391 公里 ¥586.50，单独出车补单</div>
+      </div>
+
+      <div class="card" style="border-color:var(--ac)">
+        <div class="row"><span class="pill"><span class="dot"></span>出差中 · 第 3 天</span><span class="k">3 晚 · 补贴 ¥240</span></div>
+        <div style="font-size:20px;font-weight:700;margin-top:10px">南京江宁</div>
+        <div class="k">11 月 27 日 – 11 月 30 日 · 已记 ¥536.00</div>
+        <div class="progress"><div style="width:66%"></div></div>
+        <div class="grid2" style="margin-top:14px">
+          <div class="btn sm"><svg class="i s"><use href="#plus"/></svg>记今天的账</div>
+          <div class="btn sm ghost">查看行程</div>
+        </div>
+      </div>
+
+      <div class="grid3" style="margin-bottom:12px">
+        <div class="card" style="margin:0;padding:12px"><div class="ico"><svg class="i"><use href="#plane"/></svg></div><b style="display:block;margin-top:8px;font-size:16px">新建出差</b><span class="k">先建行程</span></div>
+        <div class="card" style="margin:0;padding:12px"><div class="ico gray"><svg class="i"><use href="#shop"/></svg></div><b style="display:block;margin-top:8px;font-size:16px">本地费用</b><span class="k">请客、住宿</span></div>
+        <div class="card" style="margin:0;padding:12px"><div class="ico gray"><svg class="i"><use href="#car"/></svg></div><b style="display:block;margin-top:8px;font-size:16px">记车补</b><span class="k">开私车</span></div>
+      </div>
+
+      <div class="card list">
+        <div class="row" style="margin-bottom:4px"><h3 style="margin:0">最近记的</h3><span class="k">全部 ›</span></div>
+        <div class="it"><div class="ico"><svg class="i"><use href="#plane"/></svg></div><div class="m"><b>南京江宁 · 住宿</b><span>11.28 · 售后 · 1 张发票</span></div><div class="r num">¥450.00</div></div>
+        <div class="it"><div class="ico"><svg class="i"><use href="#plane"/></svg></div><div class="m"><b>南京江宁 · 交通</b><span>11.27 · 打车 · 1 张发票</span></div><div class="r num">¥86.00</div></div>
+        <div class="it"><div class="ico gray"><svg class="i"><use href="#shop"/></svg></div><div class="m"><b>无锡XX公司 · 住宿</b><span>11.19 · 安排住宿 · 1 张发票</span></div><div class="r num">¥380.00</div></div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab on"><svg class="i"><use href="#home"/></svg>首页</div>
+      <div class="tab"><svg class="i"><use href="#book"/></svg>账本</div>
+      <div class="tab"><div class="plus"><svg class="i"><use href="#plus"/></svg></div>记一笔</div>
+      <div class="tab"><svg class="i"><use href="#box"/></svg>结算</div>
+      <div class="tab"><svg class="i"><use href="#user"/></svg>我的</div>
+    </div>
+  </div>
+  <div class="note">打开即见本月合计（含补贴）。有「进行中」的行程（今天落在出发–返回之间）时置顶显示，点「记今天的账」直接进记一笔，行程和日期都已预填。</div>
+</div>
+
+<!-- 3 新建行程 -->
+<div class="screen">
+  <div class="screen-title"><em>03</em>新建行程</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>新建出差行程</h2></div>
+    <div class="body">
+      <div class="card">
+        <label class="f" style="margin-top:0">出差地点</label>
+        <div class="in focus">贵阳保利香槟花园</div>
+        <div class="chips"><span class="chip">南京江宁</span><span class="chip">苏州工业园</span><span class="chip">常州武进</span></div>
+        <div class="hint">点一下可用以前去过的地点</div>
+        <div class="grid2" style="margin-top:4px">
+          <div><label class="f">出发日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月10日</div></div>
+          <div><label class="f">返回日期</label><div class="in num"><svg class="i s" style="margin-right:8px;color:var(--mute)"><use href="#cal"/></svg>11月13日</div></div>
+        </div>
+        <div class="seg" style="margin-top:12px"><div>当天往返</div><div class="on">要过夜</div></div>
+      </div>
+      <div class="card" style="background:var(--ac-ll);border-color:#cfe9e1">
+        <div class="row"><span style="font-size:16px;font-weight:700">出差补贴</span><span class="big num" style="font-size:28px;color:var(--ac-d)">¥240</span></div>
+        <div class="calc" style="background:#fff;margin-top:8px">过夜 <b>3 晚</b>（13 日 − 10 日）× 80 元 = <b>240 元</b><br>补贴计入 <b>11 月</b>（返回的那个月）</div>
+      </div>
+      <div class="hint" style="margin:0 4px 16px">返回日期可以先估一个，回来后在行程详情里改；补贴会跟着重算。</div>
+      <div class="btn">保存行程，开始记账</div>
+    </div>
+  </div>
+  <div class="note">只填地点和两个日期。选「当天往返」时返回日自动等于出发日、补贴为 0。补贴卡实时显示算式和归属月份，跨月时会提示「补贴计入 12 月」。</div>
+</div>
+
+<!-- 4 行程详情 -->
+<div class="screen">
+  <div class="screen-title"><em>04</em>行程详情（按天列账）</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>贵阳保利香槟花园</h2><span class="k">改日期</span></div>
+    <div class="body">
+      <div class="card">
+        <div class="row"><span class="k">11.10 – 11.13 · 3 晚</span><span class="pill">补贴 ¥240 · 计入 11 月</span></div>
+        <div class="row" style="margin-top:8px;align-items:flex-end"><div><div class="k">行程合计（含补贴）</div><div class="big num" style="font-size:28px">¥3,062.00</div></div><div class="k" style="text-align:right">发票 8 张<br>凭证 2 份</div></div>
+        <div class="grid3" style="grid-template-columns:repeat(4,1fr);margin-top:10px;font-size:13px">
+          <div class="stat"><span class="k">交通</span><b class="num" style="font-size:15px">1,286</b></div>
+          <div class="stat"><span class="k">住宿</span><b class="num" style="font-size:15px">1,080</b></div>
+          <div class="stat"><span class="k">招待</span><b class="num" style="font-size:15px">420</b></div>
+          <div class="stat"><span class="k">办公</span><b class="num" style="font-size:15px">36</b></div>
+        </div>
+      </div>
+      <div class="day">
+        <div class="day-h">11月10日 周二 <span>¥1,040.00</span></div>
+        <div class="line"><span class="c"><span class="cat">交通</span>售后 · 去程机票</span><b class="num">680.00</b></div>
+        <div class="line"><span class="c"><span class="cat">住宿</span>售后</span><b class="num">360.00</b></div>
+        <div class="foot"><svg class="i s"><use href="#clip"/></svg>发票 2 张 · 凭证 1 份<span style="margin-left:auto;color:var(--ac);font-weight:600">补票</span></div>
+      </div>
+      <div class="day">
+        <div class="day-h">11月11日 周三 <span>¥866.00</span></div>
+        <div class="line"><span class="c"><span class="cat">交通</span>打车</span><b class="num">86.00</b></div>
+        <div class="line"><span class="c"><span class="cat">住宿</span>售后</span><b class="num">360.00</b></div>
+        <div class="line"><span class="c"><span class="cat">招待</span>客户餐</span><b class="num">420.00</b></div>
+        <div class="foot"><svg class="i s"><use href="#clip"/></svg>发票 3 张<span style="margin-left:auto;color:var(--ac);font-weight:600">补票</span></div>
+      </div>
+      <div class="day">
+        <div class="day-h">11月12日 周四 <span>¥442.00</span></div>
+        <div class="line"><span class="c"><span class="cat">交通</span>打车</span><b class="num">46.00</b></div>
+        <div class="line"><span class="c"><span class="cat">住宿</span>售后</span><b class="num">360.00</b></div>
+        <div class="line"><span class="c"><span class="cat">办公</span>打印资料</span><b class="num">36.00</b></div>
+      </div>
+      <div class="day">
+        <div class="day-h">11月13日 周五 <span>¥474.00</span></div>
+        <div class="line"><span class="c"><span class="cat">交通</span>返程机票</span><b class="num">474.00</b></div>
+      </div>
+      <div class="btn"><svg class="i s"><use href="#plus"/></svg>给这个行程记一笔</div>
+    </div>
+  </div>
+  <div class="note">一天一张卡，卡里按交通 / 住宿 / 招待 / 办公列出；同一次「记一笔」的附件显示在卡底。点某一行可改金额或删除；右上「改日期」改出发 / 返回日，补贴和归属月份立即重算。</div>
+</div>
+
+<!-- 5 记一笔 -->
+<div class="screen">
+  <div class="screen-title"><em>05</em>记一笔（含 OCR 识别确认）</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>记一笔</h2></div>
+    <div class="body">
+      <div class="seg"><div class="on">出差</div><div>本地费用</div></div>
+      <label class="f">记到哪个行程</label>
+      <div class="in">南京江宁 · 11.27–11.30<span class="unit"><svg class="i s"><use href="#chev"/></svg></span></div>
+      <label class="f">日期</label>
+      <div class="chips" style="margin-top:0"><span class="chip">27日</span><span class="chip on">28日 今天</span><span class="chip">29日</span><span class="chip">30日</span></div>
+      <label class="f">金额（花了哪项填哪项，其余留空）</label>
+      <div class="amt-grid">
+        <div class="amt"><div class="t">交通费</div><div class="v empty">0.00</div></div>
+        <div class="amt filled"><div class="t">住宿费</div><div class="v">450.00</div></div>
+        <div class="amt"><div class="t">招待费</div><div class="v empty">0.00</div></div>
+        <div class="amt"><div class="t">办公费</div><div class="v empty">0.00</div></div>
+      </div>
+      <label class="f">摘要（可不填）</label>
+      <div class="in">售后</div>
+      <div class="chips"><span class="chip">售后</span><span class="chip">打车</span><span class="chip">客户餐</span></div>
+
+      <label class="f">附件</label>
+      <div class="attach">
+        <div class="btn soft"><svg class="i"><use href="#cam"/></svg>拍发票<small>算单据张数</small></div>
+        <div class="btn ghost"><svg class="i"><use href="#clip"/></svg>拍其他凭证<small>付款截图等，不计数</small></div>
+      </div>
+      <div class="thumbs">
+        <div class="thumb"><div class="img inv"></div><span class="tag">发票 ⇄</span></div>
+        <div class="thumb"><div class="img"></div><span class="tag o">凭证 ⇄</span></div>
+      </div>
+
+      <div class="ocr">
+        <div class="h"><svg class="i s"><use href="#spark"/></svg>发票识别结果，请核对</div>
+        <table>
+          <tr><td>价税合计</td><td><b class="num">¥450.00</b></td></tr>
+          <tr><td>开票日期</td><td><b>2026-11-28</b></td></tr>
+          <tr><td>销售方</td><td>南京江宁XX酒店有限公司</td></tr>
+          <tr><td>猜测类别</td><td><span class="pill">住宿费</span></td></tr>
+        </table>
+        <div class="grid2" style="margin-top:10px">
+          <div class="btn sm">填入住宿费</div>
+          <div class="btn sm ghost">不用了</div>
+        </div>
+        <div class="hint">识别只是建议，点「填入」后金额框才会变；可再手动改。</div>
+      </div>
+      <div style="height:14px"></div>
+      <div class="btn">保存 · 共 ¥450.00</div>
+    </div>
+  </div>
+  <div class="note">4 个金额框一次填完，保存时空框不记。发票和其他凭证分两个按钮拍；缩略图下的标签点一下可在「发票 ⇄ 凭证」间切换。开了 OCR 时，拍完发票几秒后出现识别卡（实现时用 shadcn 的 Sheet 从底部弹出），用户点「填入」才写进金额框和日期。</div>
+</div>
+
+
+<!-- 06 记车补 -->
+<div class="screen">
+  <div class="screen-title"><em>06</em>记车补</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>记车补</h2><span class="k">开私车</span></div>
+    <div class="body">
+      <label class="f" style="margin-top:0">挂到哪个行程（可不挂）</label>
+      <div class="in">不挂行程，单独记<span class="unit"><svg class="i s"><use href="#chev"/></svg></span></div>
+      <div class="grid2">
+        <div><label class="f">开始日期</label><div class="in num">11月24日</div></div>
+        <div><label class="f">结束日期</label><div class="in num">11月25日</div></div>
+      </div>
+      <div class="grid2">
+        <div><label class="f">起点</label><div class="in">无锡</div></div>
+        <div><label class="f">终点</label><div class="in">上海</div></div>
+      </div>
+      <label class="f">单程还是往返</label>
+      <div class="seg"><div>单程</div><div class="on">往返</div></div>
+      <label class="f">行驶公里数</label>
+      <div class="row" style="gap:10px">
+        <div class="in focus num" style="flex:1;font-weight:700">279<span class="unit">公里</span></div>
+        <div class="btn sm soft" style="width:128px;height:54px"><svg class="i s"><use href="#map"/></svg>高德算</div>
+      </div>
+      <div class="hint">高德驾车：单程 139.6 公里 × 2（往返）≈ <b>279</b> 公里，可以再改。手填的数字按填的算，不再翻倍。</div>
+      <label class="f">工作内容</label>
+      <div class="in">拜访日立</div>
+      <label class="f">其他说明（可不填）</label>
+      <div class="in ph">例如：顺路送样品</div>
+      <label class="f">导航截图</label>
+      <div class="row" style="gap:10px;align-items:flex-start">
+        <div class="btn ghost" style="width:150px;height:78px;flex-direction:column;gap:2px;font-size:15px"><svg class="i"><use href="#cam"/></svg>加截图</div>
+        <div class="thumb"><div class="img"></div><span class="tag o">导航</span></div>
+      </div>
+      <label class="f">过路费（可选）</label>
+      <div class="in ph num">0.00<span class="unit">元</span></div>
+      <div class="hint">过路费、停车费请记到交通费。这里填了会自动记成一笔「交通费」，标「来自车补」：挂了行程就记到行程当天，没挂就记成本地费用。车补只算里程费。</div>
+      <div class="card" style="background:var(--ac-ll);border-color:#cfe9e1;margin:14px 0 12px">
+        <div class="row"><span style="font-size:16px;font-weight:700">车补金额</span><span class="big num" style="font-size:28px;color:var(--ac-d)">¥418.50</span></div>
+        <div class="k" style="margin-top:2px">279 公里 × 1.5 元/公里 · 计入 11 月车补单</div>
+      </div>
+      <div class="btn">保存车补</div>
+    </div>
+  </div>
+  <div class="note">「往返」是默认选项。点「高德算」用起点和终点查驾车距离，往返时自动乘 2，结果填进框里还能改。导出车补单时地点写成「无锡–上海（往返）」。导航截图不算单据张数，打包进「导航截图/」文件夹。</div>
+</div>
+
+<!-- 6 本地费用 -->
+<div class="screen">
+  <div class="screen-title"><em>07</em>本地费用</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><h2>账本</h2></div>
+    <div class="body">
+      <div class="seg" style="margin-bottom:12px"><div>出差行程</div><div class="on">本地费用</div></div>
+      <div class="month-pick"><div class="a"><svg class="i s"><use href="#left"/></svg></div><b>2026 年 11 月</b><div class="a"><svg class="i s"><use href="#right"/></svg></div></div>
+      <div class="hint" style="margin:-2px 4px 12px">同一客户、同一天 = 报销单上的一行；本地费用没有补贴。</div>
+      <div class="card">
+        <div class="row"><div><b style="font-size:17px">无锡XX公司</b><div class="k">11月5日 周四</div></div><b class="num" style="font-size:18px">¥680.00</b></div>
+        <div class="line" style="padding:10px 0 0;border-top:0"><span class="c"><span class="cat">招待</span>客户晚餐</span><b class="num">680.00</b></div>
+        <div class="foot" style="padding:10px 0 0;border-top:0"><svg class="i s"><use href="#clip"/></svg>发票 1 张 · 凭证 1 份</div>
+      </div>
+      <div class="card">
+        <div class="row"><div><b style="font-size:17px">无锡XX公司</b><div class="k">11月19日 周四</div></div><b class="num" style="font-size:18px">¥380.00</b></div>
+        <div class="line" style="padding:10px 0 0;border-top:0"><span class="c"><span class="cat">住宿</span>安排住宿</span><b class="num">380.00</b></div>
+        <div class="foot" style="padding:10px 0 0;border-top:0"><svg class="i s"><use href="#clip"/></svg>发票 1 张</div>
+      </div>
+      <div class="card" style="background:var(--soft);border-style:dashed">
+        <b>记本地费用怎么选类别</b>
+        <div class="hint" style="margin-top:4px">吃饭、娱乐 → 招待费；给客户安排住宿 → 住宿费。客户名请从下拉里选，避免「无锡XX公司」「无锡XX」被当成两个客户分成两行。</div>
+      </div>
+      <div class="btn"><svg class="i s"><use href="#plus"/></svg>记一笔本地费用</div>
+    </div>
+    <div class="tabbar">
+      <div class="tab"><svg class="i"><use href="#home"/></svg>首页</div>
+      <div class="tab on"><svg class="i"><use href="#book"/></svg>账本</div>
+      <div class="tab"><div class="plus"><svg class="i"><use href="#plus"/></svg></div>记一笔</div>
+      <div class="tab"><svg class="i"><use href="#box"/></svg>结算</div>
+      <div class="tab"><svg class="i"><use href="#user"/></svg>我的</div>
+    </div>
+  </div>
+  <div class="note">「账本」分「出差行程」和「本地费用」两栏。本地费用按「客户 + 日期」成组，一组就是报销单的一行。记本地费用时客户名带历史联想，同名自动归到一起。</div>
+</div>
+
+<!-- 7 月度结算 -->
+<div class="screen">
+  <div class="screen-title"><em>08</em>月度结算</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="wx"><b>你在微信里打开，不能直接下载文件</b>点右上角「···」→「在浏览器打开」；或用下面的「复制下载链接」</div>
+    <div class="topbar"><h2>月底结算</h2><span class="k">历史 ›</span></div>
+    <div class="body">
+      <div class="month-pick"><div class="a"><svg class="i s"><use href="#left"/></svg></div><b>2026 年 11 月</b><div class="a"><svg class="i s"><use href="#right"/></svg></div></div>
+      <div class="card" style="padding:14px 12px">
+        <div class="row" style="padding:0 4px 6px"><h3 style="margin:0">报销单预览</h3><span class="k">5 / 21 行</span></div>
+        <table class="sheet">
+          <tr><th>地区 / 日期</th><th>交通</th><th>住宿</th><th>招待</th><th>办公</th><th>补助</th><th>小计</th></tr>
+          <tr><td class="l">苏州工业园<small>10.30-11.2</small></td><td>128</td><td>-</td><td>-</td><td>-</td><td>240</td><td><b>368</b></td></tr>
+          <tr><td class="l">无锡XX公司<small>11.5</small></td><td>-</td><td>-</td><td>680</td><td>-</td><td>-</td><td><b>680</b></td></tr>
+          <tr><td class="l">贵阳保利香槟花园<small>11.10-11.13</small></td><td>1,286</td><td>1,080</td><td>420</td><td>36</td><td>240</td><td><b>3,062</b></td></tr>
+          <tr><td class="l">无锡XX公司<small>11.19</small></td><td>-</td><td>380</td><td>-</td><td>-</td><td>-</td><td><b>380</b></td></tr>
+          <tr><td class="l">南京江宁<small>11.27-11.30</small></td><td>86</td><td>450</td><td>-</td><td>-</td><td>240</td><td><b>776</b></td></tr>
+          <tr class="sum"><td>合计</td><td>1,500</td><td>1,910</td><td>1,100</td><td>36</td><td>720</td><td>5,266</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h3>补贴怎么算的</h3>
+        <div class="calc">苏州工业园 10.30→11.2　3 晚 × 80 = <b>240</b>　<span class="pill warn">跨月·计入本月</span><br>贵阳 11.10→11.13　3 晚 × 80 = <b>240</b><br>南京江宁 11.27→11.30　3 晚 × 80 = <b>240</b><br>补贴合计 <b>720 元</b></div>
+        <div class="row" style="margin-top:12px"><span style="font-size:16px">单据张数（只数发票）</span><b style="font-size:20px">14 张</b></div>
+        <div class="k" style="margin-top:2px">另有其他凭证 5 份，一起打包但不计数</div>
+      </div>
+      <div class="card">
+        <label class="f" style="margin-top:0">本月备注（可选，填到报销单「备注」栏）</label>
+        <div class="in ph" style="font-size:16px">例如：贵阳机票上个月已报完</div>
+        <div class="hint">表头：员工姓名 任加明 · 部门 技术服务部（在「我的」里改）</div>
+      </div>
+      <div class="card">
+        <div class="row"><h3 style="margin:0">车补（单独一张车补单）</h3><span class="pill gray">不进主报销单</span></div>
+        <table class="sheet" style="margin-top:8px">
+          <tr><th>时间</th><th style="text-align:left">地点</th><th>公里</th><th>工作内容</th></tr>
+          <tr><td>11.17</td><td style="text-align:left">无锡–常州（往返）</td><td>112</td><td>拜访常州客户</td></tr>
+          <tr><td>11.24-25</td><td style="text-align:left">无锡–上海（往返）</td><td>279</td><td>拜访日立</td></tr>
+        </table>
+        <div class="calc" style="margin-top:10px">公里总计 <b>391</b> × 1.5 元/公里 = <b>¥586.50</b><br>大写：伍佰捌拾陆元伍角 · 导航截图 2 张</div>
+      </div>
+      <div class="row" style="margin:0 4px 10px;align-items:flex-end"><span class="k">主报销单合计（大写自动生成）</span><span class="big num" style="font-size:28px">¥5,266.00</span></div>
+      <div class="btn"><svg class="i"><use href="#dl"/></svg>生成并下载 zip</div>
+      <div class="grid2" style="margin-top:10px">
+        <div class="btn sm ghost"><svg class="i s"><use href="#share"/></svg>分享文件</div>
+        <div class="btn sm ghost"><svg class="i s"><use href="#link"/></svg>复制下载链接</div>
+      </div>
+      <div class="hint">「分享」可直接发到微信、存到「文件」。下载链接 24 小时内有效，可粘贴到文件传输助手。也能只下单个文件：<span style="color:var(--ac);font-weight:600">报销单.xlsx</span> · <span style="color:var(--ac);font-weight:600">车补单.docx</span></div>
+      <div class="hint" style="text-align:center">报销包_2026-11.zip ＝ 报销单.xlsx ＋ 车补报销单.docx<br>＋ 发票/ ＋ 其他凭证/ ＋ 导航截图/<br>生成后自动存档到「历史月份」</div>
+    </div>
+  </div>
+  <div class="note">先看预览再下载：每行就是报销单的一行，补贴单列并写明算式，跨月行程带「计入本月」标签。车补单独成表，不并进主报销单。超过 21 行会出现黄色提示。点下载后服务器填模板、打 zip，同时存进历史。顶部黄条只在微信里打开时出现；「分享文件」只在浏览器支持分享文件时出现，否则隐藏。</div>
+</div>
+
+<!-- 8 历史月份 -->
+<div class="screen">
+  <div class="screen-title"><em>09</em>历史月份</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><div class="back"><svg class="i s"><use href="#left"/></svg></div><h2>历史月份</h2></div>
+    <div class="body">
+      <div class="card list">
+        <div class="it"><div class="ico"><svg class="i"><use href="#arch"/></svg></div><div class="m"><b>2026 年 10 月</b><span>11月2日生成 · 6 行 · 发票 17 张</span></div><div class="r num">¥3,418.00<small>已存档</small></div></div>
+        <div style="display:flex;gap:10px;padding:0 0 12px 54px"><div class="btn sm soft" style="flex:1"><svg class="i s"><use href="#dl"/></svg>重新下载</div></div>
+        <div class="it"><div class="ico" style="background:var(--warn-l);color:var(--warn)"><svg class="i"><use href="#arch"/></svg></div><div class="m"><b>2026 年 9 月</b><span>10月1日生成 · 存档后改过 1 笔</span></div><div class="r num">¥2,960.50<small style="color:var(--warn)">有改动</small></div></div>
+        <div style="display:flex;gap:10px;padding:0 0 12px 54px"><div class="btn sm ghost" style="flex:1">下载原存档</div><div class="btn sm" style="flex:1">重新生成</div></div>
+        <div class="it"><div class="ico"><svg class="i"><use href="#arch"/></svg></div><div class="m"><b>2026 年 8 月</b><span>9月1日生成 · 8 行 · 发票 21 张</span></div><div class="r num">¥4,102.00<small>已存档</small></div></div>
+        <div style="display:flex;gap:10px;padding:0 0 4px 54px"><div class="btn sm soft" style="flex:1"><svg class="i s"><use href="#dl"/></svg>重新下载</div></div>
+      </div>
+      <div class="warnbox" style="margin-bottom:12px"><b>9 月为什么「有改动」？</b><br>存档之后，9 月里有一笔费用被修改过。「下载原存档」拿到的是当时交给财务的那份；「重新生成」会按现在的数据再出一份，旧版保留可查。</div>
+      <div class="card">
+        <div class="row"><b>2026 年 9 月 · 版本</b><span class="k">2 份</span></div>
+        <div class="line" style="padding:10px 0;border-top:0"><span>第 1 版 · 10月1日 · ¥2,960.50</span><span style="color:var(--ac);font-weight:600">下载</span></div>
+        <div class="hint" style="margin-top:0">每次重新生成都会多一版，永不覆盖。</div>
+      </div>
+    </div>
+    <div class="tabbar">
+      <div class="tab"><svg class="i"><use href="#home"/></svg>首页</div>
+      <div class="tab"><svg class="i"><use href="#book"/></svg>账本</div>
+      <div class="tab"><div class="plus"><svg class="i"><use href="#plus"/></svg></div>记一笔</div>
+      <div class="tab on"><svg class="i"><use href="#box"/></svg>结算</div>
+      <div class="tab"><svg class="i"><use href="#user"/></svg>我的</div>
+    </div>
+  </div>
+  <div class="note">每次生成都存一份不可变的 zip。「重新下载」直接取当时那份文件，和交给财务的一字不差。存档后数据被改过会标黄，可选下载原件或重新生成新一版。</div>
+</div>
+
+<!-- 9 我的 -->
+<div class="screen">
+  <div class="screen-title"><em>10</em>我的</div>
+  <div class="phone">
+    <div class="status"><span>9:41</span><i>●●● 5G ▮</i></div>
+    <div class="topbar"><h2>我的</h2></div>
+    <div class="body">
+      <div class="card row" style="justify-content:flex-start;gap:14px">
+        <div style="width:56px;height:56px;border-radius:18px;background:var(--ac);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700">任</div>
+        <div><b style="font-size:19px">任加明</b><div class="k num">139 1234 5678</div></div>
+      </div>
+      <div class="card">
+        <h3>报销单表头</h3>
+        <div class="hint" style="margin:-4px 0 4px">设置一次，以后每张报销单自动带出。</div>
+        <label class="f">员工姓名</label>
+        <div class="in">任加明</div>
+        <label class="f">部门</label>
+        <div class="in">技术服务部</div>
+        <div class="grid2">
+          <div><label class="f">职务</label><div class="in">售后工程师</div></div>
+          <div><label class="f">联系电话</label><div class="in num" style="font-size:16px">13912345678</div></div>
+        </div>
+        <div class="hint">姓名、部门两张单都用；职务、电话只填在车补单上。</div>
+        <div style="height:14px"></div>
+        <div class="btn sm">保存表头</div>
+      </div>
+      <div class="card list">
+        <div class="it"><div class="ico gray"><svg class="i"><use href="#spark"/></svg></div><div class="m"><b>拍发票后自动识别</b><span>识别金额和日期，确认后才填入</span></div><div class="toggle"></div></div>
+        <div class="it"><div class="ico gray"><svg class="i"><use href="#car"/></svg></div><div class="m"><b>车补标准</b><span>管理员可改，对所有人生效</span></div><div class="r num">1.5 元/公里</div></div>
+        <div class="it"><div class="ico gray"><svg class="i"><use href="#key"/></svg></div><div class="m"><b>修改密码</b></div><svg class="i s" style="color:var(--mute)"><use href="#chev"/></svg></div>
+        <div class="it"><div class="ico gray"><svg class="i"><use href="#team"/></svg></div><div class="m"><b>成员管理</b><span>仅管理员可见 · 邀请、重置密码</span></div><svg class="i s" style="color:var(--mute)"><use href="#chev"/></svg></div>
+      </div>
+      <div class="btn danger"><svg class="i s"><use href="#out"/></svg>退出登录</div>
+      <div class="hint" style="text-align:center;margin-top:14px">当前模板：无锡科希家日常费用报销单</div>
+    </div>
+    <div class="tabbar">
+      <div class="tab"><svg class="i"><use href="#home"/></svg>首页</div>
+      <div class="tab"><svg class="i"><use href="#book"/></svg>账本</div>
+      <div class="tab"><div class="plus"><svg class="i"><use href="#plus"/></svg></div>记一笔</div>
+      <div class="tab"><svg class="i"><use href="#box"/></svg>结算</div>
+      <div class="tab on"><svg class="i"><use href="#user"/></svg>我的</div>
+    </div>
+  </div>
+  <div class="note">表头每个账户各自一份：姓名、部门、职务、电话。车补标准是全局设置，只有管理员能改。OCR 开关只在服务器配置了百炼密钥时出现。「成员管理」仅管理员可见。「退出登录」弹 Dialog 再确认一次。</div>
+</div>
+
+</div>
+
+<div class="desk-wrap">
+  <h2>电脑端（1280px，侧边栏导航）</h2>
+  <p>宽度 ≥ 1024px 时切换成侧边栏 + 宽表格布局，主要用来月底核对、结算、下载。功能和手机端一样，只是排版不同。</p>
+
+  <div class="screen-title"><em>11</em>电脑端 · 月度结算</div>
+  <div class="win">
+    <div class="win-bar"><i></i><i></i><i></i><div class="url">baoxiao.yuanhuishop.cn/settle/2026-11</div></div>
+    <div class="desk">
+    <div class="side">
+      <div class="brand"><span><svg class="i s"><use href="#box"/></svg></span>出差报销小助手</div>
+      <div class="btn sm newbtn"><svg class="i s"><use href="#plus"/></svg>记一笔</div>
+      <div class="nav"><svg class="i s"><use href="#home"/></svg>首页</div><div class="nav"><svg class="i s"><use href="#plane"/></svg>出差行程</div><div class="nav"><svg class="i s"><use href="#book"/></svg>账目明细</div><div class="nav"><svg class="i s"><use href="#shop"/></svg>本地费用</div><div class="nav"><svg class="i s"><use href="#car"/></svg>车补</div><div class="nav on"><svg class="i s"><use href="#box"/></svg>月度结算</div><div class="nav"><svg class="i s"><use href="#arch"/></svg>历史月份</div><div class="nav"><svg class="i s"><use href="#user"/></svg>我的</div>
+      <div class="me"><b style="color:#111827;font-size:15px">任加明</b><br>技术服务部 · 退出</div>
+    </div>
+    <div class="dmain">
+      <div class="dhead"><h1>2026 年 11 月结算</h1>
+        <div class="btn sm ghost" style="width:120px"><svg class="i s"><use href="#left"/></svg>10 月</div>
+        <div class="btn sm ghost" style="width:120px">12 月<svg class="i s"><use href="#right"/></svg></div>
+      </div>
+      <div class="dcols stack">
+        <div>
+          <div class="tbl">
+          <table class="wide">
+            <tr><th class="l">#</th><th class="l">地区</th><th class="l">日期</th><th class="l">摘要</th><th>小计</th><th>交通费</th><th>住宿费</th><th>招待费</th><th>办公费</th><th>出差补助</th></tr>
+            <tr><td class="l">1</td><td class="l">苏州工业园</td><td class="l">10.30-11.2</td><td class="l desc">返程高铁<br><span class="pill warn">跨月补贴</span></td><td><b>368.00</b></td><td>128.00</td><td>-</td><td>-</td><td>-</td><td>240.00</td></tr>
+            <tr><td class="l">2</td><td class="l">无锡XX公司</td><td class="l">11.5</td><td class="l desc">客户晚餐</td><td><b>680.00</b></td><td>-</td><td>-</td><td>680.00</td><td>-</td><td>-</td></tr>
+            <tr><td class="l">3</td><td class="l">贵阳保利香槟花园</td><td class="l">11.10-11.13</td><td class="l desc">售后、去程机票、打车、客户餐…</td><td><b>3,062.00</b></td><td>1,286.00</td><td>1,080.00</td><td>420.00</td><td>36.00</td><td>240.00</td></tr>
+            <tr><td class="l">4</td><td class="l">无锡XX公司</td><td class="l">11.19</td><td class="l desc">安排住宿</td><td><b>380.00</b></td><td>-</td><td>380.00</td><td>-</td><td>-</td><td>-</td></tr>
+            <tr><td class="l">5</td><td class="l">南京江宁</td><td class="l">11.27-11.30</td><td class="l desc">打车、售后</td><td><b>776.00</b></td><td>86.00</td><td>450.00</td><td>-</td><td>-</td><td>240.00</td></tr>
+            <tr class="sum"><td class="l" colspan="4">合计（报销单共 5 / 21 行）</td><td>5,266.00</td><td>1,500.00</td><td>1,910.00</td><td>1,100.00</td><td>36.00</td><td>720.00</td></tr>
+          </table>
+          </div>
+          <div class="hint" style="margin:10px 2px 18px">这张表的列和顺序跟导出的「科希家报销单」完全一样。点一行可以展开看它包含哪几笔账。</div>
+
+          <div class="row" style="margin-bottom:10px"><h3 style="margin:0;font-size:18px">车补报销单（单独一张，不进上表）</h3><span class="k">车补标准 1.5 元/公里</span></div>
+          <div class="tbl">
+          <table class="wide">
+            <tr><th class="l">时间</th><th class="l">地点</th><th>行驶公里</th><th class="l">工作内容</th><th class="l">其他说明</th><th>导航截图</th><th>金额</th></tr>
+            <tr><td class="l">11.17</td><td class="l">无锡–常州（往返）</td><td>112</td><td class="l">拜访常州客户</td><td class="l">-</td><td>1 张</td><td>168.00</td></tr>
+            <tr><td class="l">11.24-25</td><td class="l">无锡–上海（往返）</td><td>279</td><td class="l">拜访日立</td><td class="l">-</td><td>1 张</td><td>418.50</td></tr>
+            <tr class="sum"><td class="l" colspan="2">公里总计</td><td>391</td><td class="l" colspan="3">金额合计 大写：伍佰捌拾陆元伍角</td><td>586.50</td></tr>
+          </table>
+          </div>
+        </div>
+
+        <div class="aside">
+          <div class="card">
+            <div class="k">主报销单合计</div>
+            <div class="big num">¥5,266.00</div>
+            <div class="k">伍仟贰佰陆拾陆元整</div>
+            <div class="calc" style="margin-top:12px">费用 <b>4,546.00</b> ＋ 补贴 <b>720.00</b><br>单据张数 <b>14 张</b>（只数发票）<br>其他凭证 5 份 · 导航截图 2 张</div>
+          </div>
+          <div class="card">
+            <h3>补贴明细</h3>
+            <div class="calc">苏州工业园 10.30→11.2 · 3 晚 · <b>240</b><br>贵阳 11.10→11.13 · 3 晚 · <b>240</b><br>南京江宁 11.27→11.30 · 3 晚 · <b>240</b></div>
+            <div class="hint">每晚 80 元；跨月行程算在返回的月份。</div>
+          </div>
+          <div class="card">
+            <label class="f" style="margin-top:0">本月备注（可选）</label>
+            <div class="in ph" style="font-size:15px;height:48px">填到报销单「备注」栏</div>
+            <div style="height:12px"></div>
+            <div class="btn"><svg class="i"><use href="#dl"/></svg>生成并下载 zip</div>
+            <div class="hint">报销包_2026-11.zip：报销单.xlsx、车补报销单.docx、发票/、其他凭证/、导航截图/。生成后自动存进历史月份。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+  <div class="note" style="max-width:1280px">上面一排卡片放合计、补贴算式、备注和下载按钮，下面是和 Excel 一一对应的宽表，再往下是车补单预览。月份用左右按钮切换，网址里带月份，可以直接收藏或发给别人（对方要登录同一账号才能看）。</div>
+
+  <div class="screen-title" style="margin-top:40px"><em>12</em>电脑端 · 账目明细</div>
+  <div class="win">
+    <div class="win-bar"><i></i><i></i><i></i><div class="url">baoxiao.yuanhuishop.cn/entries?month=2026-11</div></div>
+    <div class="desk">
+    <div class="side">
+      <div class="brand"><span><svg class="i s"><use href="#box"/></svg></span>出差报销小助手</div>
+      <div class="btn sm newbtn"><svg class="i s"><use href="#plus"/></svg>记一笔</div>
+      <div class="nav"><svg class="i s"><use href="#home"/></svg>首页</div><div class="nav"><svg class="i s"><use href="#plane"/></svg>出差行程</div><div class="nav on"><svg class="i s"><use href="#book"/></svg>账目明细</div><div class="nav"><svg class="i s"><use href="#shop"/></svg>本地费用</div><div class="nav"><svg class="i s"><use href="#car"/></svg>车补</div><div class="nav"><svg class="i s"><use href="#box"/></svg>月度结算</div><div class="nav"><svg class="i s"><use href="#arch"/></svg>历史月份</div><div class="nav"><svg class="i s"><use href="#user"/></svg>我的</div>
+      <div class="me"><b style="color:#111827;font-size:15px">任加明</b><br>技术服务部 · 退出</div>
+    </div>
+    <div class="dmain">
+      <div class="dhead"><h1>账目明细 · 2026 年 11 月</h1><div class="btn sm" style="width:150px"><svg class="i s"><use href="#plus"/></svg>记一笔</div></div>
+      <div class="filt"><span class="chip on">全部</span><span class="chip">出差</span><span class="chip">本地费用</span><span class="chip">车补</span><span class="chip">缺发票</span></div>
+      <div class="dcols">
+        <div class="tbl">
+        <table class="wide">
+          <tr><th class="l">日期</th><th class="l">摘要</th><th>交通费</th><th>住宿费</th><th>招待费</th><th>办公费</th><th>发票</th><th>凭证</th><th></th></tr>
+          <tr class="grp"><td colspan="9"><svg class="i s" style="vertical-align:-3px"><use href="#plane"/></svg> 苏州工业园 · 10.30–11.2 · 3 晚 · 补贴 ¥240 计入 11 月</td></tr>
+          <tr><td class="l">11.2</td><td class="l desc">返程高铁</td><td>128.00</td><td>-</td><td>-</td><td>-</td><td>1</td><td>0</td><td><span class="mini">编辑</span></td></tr>
+          <tr class="grp"><td colspan="9"><svg class="i s" style="vertical-align:-3px"><use href="#plane"/></svg> 贵阳保利香槟花园 · 11.10–11.13 · 3 晚 · 补贴 ¥240</td></tr>
+          <tr><td class="l">11.10</td><td class="l desc">售后 · 去程机票</td><td>680.00</td><td>360.00</td><td>-</td><td>-</td><td>2</td><td>1</td><td><span class="mini">编辑</span></td></tr>
+          <tr><td class="l">11.11</td><td class="l desc">打车 · 客户餐</td><td>86.00</td><td>360.00</td><td>420.00</td><td>-</td><td>3</td><td>0</td><td><span class="mini">编辑</span></td></tr>
+          <tr><td class="l">11.12</td><td class="l desc">打印资料</td><td>46.00</td><td>360.00</td><td>-</td><td>36.00</td><td>2</td><td>1</td><td><span class="mini">编辑</span></td></tr>
+          <tr><td class="l">11.13</td><td class="l desc">返程机票</td><td>474.00</td><td>-</td><td>-</td><td>-</td><td>1</td><td>0</td><td><span class="mini">编辑</span></td></tr>
+          <tr class="grp"><td colspan="9"><svg class="i s" style="vertical-align:-3px"><use href="#shop"/></svg> 本地费用</td></tr>
+          <tr><td class="l">11.5</td><td class="l desc">无锡XX公司 · 客户晚餐</td><td>-</td><td>-</td><td>680.00</td><td>-</td><td>1</td><td>1</td><td><span class="mini">编辑</span></td></tr>
+          <tr><td class="l">11.19</td><td class="l desc">无锡XX公司 · 安排住宿</td><td>-</td><td>380.00</td><td>-</td><td>-</td><td>1</td><td>0</td><td><span class="mini">编辑</span></td></tr>
+          <tr class="grp"><td colspan="9"><svg class="i s" style="vertical-align:-3px"><use href="#plane"/></svg> 南京江宁 · 11.27–11.30 · 出差中</td></tr>
+          <tr><td class="l">11.27</td><td class="l desc">打车</td><td>86.00</td><td>-</td><td>-</td><td>-</td><td>1</td><td>0</td><td><span class="mini">编辑</span></td></tr>
+          <tr><td class="l">11.28</td><td class="l desc">售后</td><td>-</td><td>450.00</td><td>-</td><td>-</td><td>1</td><td>1</td><td><span class="mini">编辑</span></td></tr>
+          <tr class="sum"><td class="l" colspan="2">本月费用合计 ¥4,546.00</td><td>1,500.00</td><td>1,910.00</td><td>1,100.00</td><td>36.00</td><td>14</td><td>5</td><td></td></tr>
+        </table>
+        </div>
+        <div>
+          <div class="drop">
+            <svg class="i" style="width:34px;height:34px"><use href="#dl"/></svg>
+            <b>把发票拖到这里</b>
+            <span style="font-size:13.5px">或点击选择文件（图片、PDF）</span>
+          </div>
+          <div class="card" style="margin-top:14px">
+            <h3>传到哪一笔</h3>
+            <div class="in" style="font-size:15px;height:48px">11.28 南京江宁 · 住宿 450.00</div>
+            <div class="seg" style="margin-top:10px"><div class="on">发票</div><div>其他凭证</div></div>
+            <div class="hint">电脑上没有相机，「拍发票」换成拖拽或选文件。也可以先拖进来，再选它属于哪一笔。</div>
+          </div>
+          <div class="card">
+            <h3>OCR 识别建议</h3>
+            <div class="calc">发票_0428.pdf<br>价税合计 <b>¥450.00</b> · 2026-11-28<br>猜测：住宿费</div>
+            <div class="grid2" style="margin-top:10px"><div class="btn sm">填入</div><div class="btn sm ghost">忽略</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+  <div class="note" style="max-width:1280px">按行程和本地费用分组，一行就是一次「记一笔」，4 个金额各占一列，发票和凭证数量单独成列。筛选「缺发票」可以找出还没传票的账。右边是拖拽上传区，拖进来的文件先选「传到哪一笔」和「发票 / 其他凭证」，再保存。</div>
+</div>
+</body>
+</html>
