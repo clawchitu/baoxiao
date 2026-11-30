@@ -1,6 +1,6 @@
 # 出差报销小助手 云端版 开发规则（给执行代理）
 
-先读 `docs/plan.md`（Fable 的审查、技术栈、14 个 PR 的计划；与设计稿冲突时以它为准）和你这个 PR 在 3.2 里的内容；界面照 `docs/design/design.md`、`docs/design/mockups.html`。原版只看业务规则和模板：`reference/v13/`。
+先读 `docs/plan.md`（Fable 的审查、技术栈、13 个 PR 的计划；与设计稿冲突时以它为准）和你这个 PR 在 3.2 里的内容；界面照 `docs/design/design.md`、`docs/design/mockups.html`。原版只看业务规则和模板：`reference/v13/`。
 
 ## 提交与合并
 

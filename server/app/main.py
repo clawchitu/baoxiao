@@ -14,6 +14,29 @@ WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).resolve().parents[2] /
 
 app = FastAPI(title="baoxiao", docs_url=None, redoc_url=None, openapi_url=None)
 
+# 安全响应头由应用自己给（Caddy 那边只加 HSTS，见 deploy/README.md），以后改 CSP 不用动元辉仓库。
+# img-src 带 blob:/data:：附件预览和手机端压缩用；frame-src/object-src 带 blob:：PDF 预览。
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
+    "font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'self' blob:; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
+}
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    return response
+
 
 @app.get("/healthz")
 def healthz() -> dict:

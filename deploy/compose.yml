@@ -1,0 +1,59 @@
+# 生产 Compose（plan.md PR2）：一个容器 app（FastAPI + 前端页面），部署在 huang-shop ECS 的 /opt/baoxiao。
+# 和元辉账本共用一台机器：
+#   - 接入元辉已有的两个网络（external，不归本项目管，本项目 down 也删不掉它们）：
+#     yuanhui_edge（172.30.0.0/24）：固定地址 172.30.0.4，Caddy（172.30.0.2）反代到这里的 8000；出网（高德）也走这里。
+#       元辉的固定地址是 .2（caddy）、.3（api），动态分配只在 .128/25，.4 不会和它们冲突。
+#     yuanhui_db（internal，不出网）：连元辉的 Postgres 实例，但只用自己的库 baoxiao 和自己的角色 baoxiao。
+#   - 不映射任何端口到宿主机；内存上限 256 MB，不许靠 swap 顶。
+# 镜像不从 Docker Hub 拉：GitHub Actions 的 image 工作流打 tar，deploy.sh 经 OSS 传上来 docker load。
+name: baoxiao
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
+networks:
+  edge:
+    external: true
+    name: yuanhui_edge
+  db:
+    external: true
+    name: yuanhui_db
+
+x-app-env: &app-env
+  TZ: Asia/Shanghai
+  # 口令只许字母数字（openssl rand -hex 24），原样拼进连接串；remote-deploy.sh 发布前检查
+  DATABASE_URL: postgresql+psycopg://baoxiao:${DB_PASSWORD:?}@postgres:5432/baoxiao
+
+services:
+  app:
+    image: ${APP_IMAGE:?发布脚本写入 .env}
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 256m
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    environment:
+      <<: *app-env
+      FILES_DIR: /data/files
+      SESSION_SECRET: ${SESSION_SECRET:?}
+      PUBLIC_ORIGIN: https://baoxiao.yuanhuishop.cn
+      AMAP_KEY: ${AMAP_KEY:-}
+    volumes:
+      # 宿主目录由 remote-deploy.sh 建好并 chown 1000:1000（镜像里 app 用户）
+      - /data/baoxiao/files:/data/files
+    networks:
+      edge: { ipv4_address: 172.30.0.4 }
+      db: {}
+  # 只在发布时由 remote-deploy.sh 跑：docker compose run --rm migrate。只接 db 网络、没有固定地址：
+  # 用 app 服务 run 会去抢 172.30.0.4，正在跑的 app 占着这个地址，会报 Address already in use（PR2 部署实测）。
+  migrate:
+    profiles: [tools]
+    image: ${APP_IMAGE:?发布脚本写入 .env}
+    command: ["python", "-m", "app.cli", "migrate"]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment: *app-env
+    networks: [db]

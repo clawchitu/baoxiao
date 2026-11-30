@@ -14,4 +14,4 @@ def test_postgres_reachable():
         pytest.skip("没设 TEST_DATABASE_URL")
     with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://")) as conn:
         assert conn.execute("select 1").fetchone() == (1,)
-        assert conn.execute("show server_version_num").fetchone()[0].startswith("16")
+        assert conn.execute("select current_setting('server_version_num')::int / 10000").fetchone() == (16,)
