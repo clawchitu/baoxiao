@@ -185,7 +185,7 @@ export function useGenerate(month: string) {
     meta: { inline: true },
     onSuccess: (s) => {
       qc.setQueryData(settleKeys.one(s.id), s)
-      for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month)]) void qc.invalidateQueries({ queryKey: k })
+      for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month), ['stats-month', month]]) void qc.invalidateQueries({ queryKey: k })
     },
   })
 }

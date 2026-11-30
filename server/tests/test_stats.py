@@ -104,6 +104,19 @@ def random_data(c: TestClient, rng: random.Random) -> list[dict]:
     return trips
 
 
+def trip_subsidy(trips: list[dict], period: str) -> Decimal:
+    """返回日落在 period（"2026" 或 "2026-11"）里的行程，每个过夜行程的补贴恰好算一次。"""
+    return sum(
+        (
+            rules.nights(dt.date.fromisoformat(x["start_date"]), dt.date.fromisoformat(x["end_date"]))
+            * rules.SUBSIDY_PER_NIGHT
+            for x in trips
+            if x["end_date"].startswith(period)
+        ),
+        Decimal(0),
+    )
+
+
 @pytest.mark.parametrize("seed", [20261130, 7, 42])
 def test_random_stats_match_settlement_preview(user_a, seed):
     c = user_a.client
@@ -120,6 +133,8 @@ def test_random_stats_match_settlement_preview(user_a, seed):
             assert_money_strings(m)
             # 出差次数：返回日在这个月的行程（当天往返也算一次）
             assert m["trip_count"] == sum(1 for t in trips if t["end_date"][:7] == m["month"])
+            # 补贴：这个月 == 返回日在这个月的过夜行程的补贴之和（跨月的算在返回月）
+            assert Decimal(m["subsidy"]) == trip_subsidy(trips, m["month"])
         # 年 = 12 个月相加
         t = y["totals"]
         assert_money_strings(t)
@@ -129,16 +144,7 @@ def test_random_stats_match_settlement_preview(user_a, seed):
         for k in ("trip_count", "car_trip_count", "invoice_count"):
             assert t[k] == sum(m[k] for m in y["months"])
         # 补贴：每个过夜行程恰好一次，在返回的那一年（那个月）
-        expected = sum(
-            (
-                rules.nights(dt.date.fromisoformat(x["start_date"]), dt.date.fromisoformat(x["end_date"]))
-                * rules.SUBSIDY_PER_NIGHT
-                for x in trips
-                if x["end_date"][:4] == str(year)
-            ),
-            Decimal(0),
-        )
-        assert Decimal(t["subsidy"]) == expected
+        assert Decimal(t["subsidy"]) == trip_subsidy(trips, str(year))
 
 
 def test_month_stats_is_settlement_month_totals(user_a):

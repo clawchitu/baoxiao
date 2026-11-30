@@ -12,7 +12,7 @@ import re
 
 from fastapi import APIRouter
 
-from .. import clock, ledger, stats
+from .. import clock, ledger, settlement, stats
 from ..auth.sessions import Me
 from ..errors import ApiError
 
@@ -23,7 +23,7 @@ YEAR_RE = re.compile(r"^20[0-9]{2}$")  # 和月份、日期范围一致：2000�
 @router.get("/month/{month}")
 def month(month: str, user: Me) -> dict:
     m = ledger.parse_month(month, clock.today())
-    with stats.snapshot() as conn:
+    with settlement.snapshot_tx() as conn:
         s = stats.month_stats(conn, user.id, m)
         archive = stats.archive_json(conn, user.id, m)
     return {**stats.month_json(s), "archive": archive}
@@ -34,6 +34,6 @@ def year(year: str, user: Me) -> dict:
     if not YEAR_RE.fullmatch(year):
         raise ApiError(422, "invalid", "年份不对（2000–2099）", fields=["year"])
     y = int(year)
-    with stats.snapshot() as conn:
+    with settlement.snapshot_tx() as conn:
         months = stats.year_stats(conn, user.id, y)
     return stats.year_json(y, months)

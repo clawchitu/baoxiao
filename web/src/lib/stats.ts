@@ -1,7 +1,8 @@
 /*
  * 年度柱状图的显示小工具（只管显示，不算钱：金额都来自 /api/stats）。
- * 390px 宽下 12 根柱每根约 27px，柱上的数字用简写：不到 1 万写整数元（「8650」），
- * 1 万到 10 万写一位小数的万元（「1.2万」），10 万以上写整数万元（「12万」）。0 不标。
+ * 390px 宽下 12 根柱每根约 27px，柱上的数字用简写：不到 1000 写整数元（「865」），
+ * 1000 到 10 万写一位小数的万元（「0.9万」「1.2万」），10 万以上写整数万元（「12万」）。0 不标。
+ * （4 位整数在 27px 里和隔壁的数字挤在一起分不开，所以 1000 起就用万元。）
  */
 
 /** "1234.56" → 123456（整数分）；格式不对当 0 */
@@ -17,7 +18,7 @@ export function barLabel(value: string): string {
   if (cents === 0) return ''
   if (cents < 100) return '<1'
   const yuan = Math.round(cents / 100)
-  if (yuan < 10_000) return String(yuan)
+  if (yuan < 1_000) return String(yuan)
   const wan = Math.round(yuan / 1_000) / 10 // 一位小数
   if (wan < 10) return `${String(wan).replace(/\.0$/, '')}万`
   return `${Math.round(yuan / 10_000)}万`

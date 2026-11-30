@@ -15,13 +15,17 @@ describe('barLabel', () => {
   it('leaves empty months blank', () => {
     expect(barLabel('0.00')).toBe('')
   })
-  it('writes whole yuan under 10k', () => {
+  it('writes whole yuan under 1000', () => {
     expect(barLabel('0.40')).toBe('<1')
-    expect(barLabel('8650.49')).toBe('8650')
-    expect(barLabel('8650.50')).toBe('8651')
-    expect(barLabel('9999.40')).toBe('9999')
+    expect(barLabel('88.00')).toBe('88')
+    expect(barLabel('865.49')).toBe('865')
+    expect(barLabel('865.50')).toBe('866')
+    expect(barLabel('999.49')).toBe('999')
   })
   it('switches to 万 with one decimal, then whole 万', () => {
+    expect(barLabel('999.50')).toBe('0.1万')
+    expect(barLabel('1318.50')).toBe('0.1万')
+    expect(barLabel('8888.00')).toBe('0.9万')
     expect(barLabel('9999.60')).toBe('1万')
     expect(barLabel('12345.00')).toBe('1.2万')
     expect(barLabel('15000.00')).toBe('1.5万')
@@ -30,7 +34,7 @@ describe('barLabel', () => {
     expect(barLabel('1234567.00')).toBe('123万')
   })
   it('stays short enough for a 27px column', () => {
-    for (const v of ['1.00', '9999.00', '10000.00', '56789.00', '99999.99', '999999.00']) expect(barLabel(v).length).toBeLessThanOrEqual(4)
+    for (const v of ['1.00', '999.00', '9999.00', '10000.00', '56789.00', '99999.99', '999999.00']) expect(barLabel(v).length).toBeLessThanOrEqual(4)
   })
 })
 

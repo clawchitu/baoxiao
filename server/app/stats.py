@@ -15,8 +15,6 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -38,15 +36,6 @@ class MonthStats:
     def total(self) -> Decimal:
         """当月合计 = 主报销单合计 + 车补金额。"""
         return self.totals.total + self.totals.car_amount
-
-
-@contextmanager
-def snapshot() -> Iterator[sa.Connection]:
-    """一年 12 个月在同一个快照里算：读到一半有人记账，年合计和各月加起来也对得上。"""
-    with db.engine().connect() as conn:
-        conn.execution_options(isolation_level="REPEATABLE READ")
-        with conn.begin():
-            yield conn
 
 
 def trip_counts(conn: sa.Connection, user_id: uuid.UUID, start: dt.date, end: dt.date) -> Counter[str]:

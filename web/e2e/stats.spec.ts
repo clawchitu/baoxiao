@@ -90,7 +90,7 @@ test('统计：年度柱状图（390 宽 12 根都看得见）→ 点 11 月 →
     expect(b.width).toBeGreaterThan(20)
   }
   await expect(bars.nth(10)).toHaveAccessibleName('11 月合计 ¥1,318.50，看这个月的统计')
-  await expect(bars.nth(10)).toContainText('1319')
+  await expect(bars.nth(10)).toContainText('0.1万')
   await expect(bars.nth(0)).toHaveAccessibleName('1 月合计 ¥0.00，看这个月的统计')
   await page.screenshot({ path: `${shots}-stats-year.png`, fullPage: true })
 

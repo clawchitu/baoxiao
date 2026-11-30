@@ -35,8 +35,8 @@ export function StatsRedirect() {
 
 export function StatsPage() {
   const { key } = useParams()
-  if (isYear(key)) return <YearPage key={key} year={key} />
-  if (isMonth(key)) return <MonthPage key={key} month={key} />
+  if (isYear(key)) return <YearPage year={key} />
+  if (isMonth(key)) return <MonthPage month={key} />
   return <StatsRedirect />
 }
 
@@ -77,11 +77,11 @@ function YearBody({ y }: { y: YearStats }) {
   const t = y.totals
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start lg:gap-4">
-      <Card className="mb-3 px-3 lg:mb-0">
-        <CardTitle className="mb-1 px-1">每月合计</CardTitle>
+      <Card className="mb-3 px-1.5 lg:mb-0 lg:px-3">
+        <CardTitle className="mb-1 px-1.5">每月合计</CardTitle>
         <Legend />
         <BarChart months={y.months} />
-        <CardHint className="mt-2 px-1">柱上数字单位是元，「1.2万」= 1.2 万元。点柱子看那个月的统计。</CardHint>
+        <CardHint className="mt-2 px-1.5">柱上数字单位是元，「1.2万」= 1.2 万元。点柱子看那个月的统计。</CardHint>
       </Card>
       <Card data-testid="year-totals">
         <div className="text-sm text-muted-foreground">{y.year} 年合计（含车补）</div>
@@ -110,7 +110,7 @@ function YearBody({ y }: { y: YearStats }) {
 
 function Legend() {
   return (
-    <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 px-1 text-[13.5px] text-muted-foreground" data-testid="legend">
+    <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 px-1.5 text-[13.5px] text-muted-foreground" data-testid="legend">
       <span className="flex items-center gap-1.5">
         <span className="size-3 rounded-[3px] bg-primary" />
         当月合计（含车补）
@@ -143,7 +143,7 @@ function BarChart({ months }: { months: MonthStats[] }) {
               <span className="relative w-full flex-1">
                 {h > 0 ? (
                   <>
-                    <span className="absolute -inset-x-1 text-center text-[10.5px] leading-none font-semibold whitespace-nowrap tabular-nums" style={{ bottom: `calc(${h}% + 4px)` }}>
+                    <span className="absolute -inset-x-1 text-center text-[11px] leading-none font-semibold tracking-tighter whitespace-nowrap tabular-nums" style={{ bottom: `calc(${h}% + 4px)` }}>
                       {barLabel(m.total)}
                     </span>
                     <span className="absolute bottom-0 left-1/2 w-[62%] max-w-9 -translate-x-1/2 rounded-t-[4px] bg-primary" style={{ height: `${h}%` }} />
@@ -180,7 +180,8 @@ function MonthPage({ month }: { month: string }) {
   return (
     <>
       <PageHeader title={`${monthLabel(month)}统计`} back={`/stats/${month.slice(0, 4)}`} />
-      <MonthPicker month={month} onChange={(m) => nav(`/stats/${m}`)} className="lg:max-w-[360px]" />
+      {/* 只在 2000–2099 里切（和服务端一致），到头了箭头不动 */}
+      <MonthPicker month={month} onChange={(m) => isMonth(m) && nav(`/stats/${m}`)} className="lg:max-w-[360px]" />
       {q.isError ? <ErrorCard error={q.error} onRetry={() => q.refetch()} /> : !s ? <Loading /> : <MonthBody s={s} />}
     </>
   )
