@@ -3,7 +3,11 @@
     python -m tests.tools.settle_memory <user_id> <YYYY-MM>
 
 先把应用和模板都加载好（相当于容器已经在跑），记下此刻的 RSS 峰值作为基线，再生成一版，输出一行 JSON：
-{"baseline_mb": …, "peak_mb": …, "delta_mb": …}。ru_maxrss 在 Linux 上是 KB，在 macOS 上是字节。
+{"baseline_mb": …, "peak_mb": …, "delta_mb": …}。
+
+Linux 上读 /proc/self/status 的 VmHWM（这个进程自己的 RSS 峰值）：getrusage 的 ru_maxrss 在 Linux 上跨 exec 保留，
+子进程会带着父进程（pytest）的峰值，量不准（CI 上就是这样：基线 218 MB、增量 0）。
+macOS 没有 /proc，用 ru_maxrss（字节）。
 """
 
 from __future__ import annotations
@@ -12,11 +16,17 @@ import json
 import resource
 import sys
 import uuid
+from pathlib import Path
 
 
 def rss_peak_mb() -> float:
-    v = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return v / (1024 * 1024) if sys.platform == "darwin" else v / 1024
+    status = Path("/proc/self/status")
+    if status.exists():
+        for line in status.read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024  # kB
+        raise RuntimeError("/proc/self/status 里没有 VmHWM")
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024)
 
 
 def main() -> None:
