@@ -41,6 +41,7 @@
 - 附件和存档：`/data/baoxiao/files` 下存储层的文件（`u/…`，不含 `tmp/`）传到 `oss://baoxiao-backup/files/<同样的相对路径>`，**只增不删**：本机 `/opt/baoxiao/backup-state/uploaded-files.txt` 记着传过的，只传新的（存储里的文件存进去就不改）。原样上传，靠 OSS 服务端加密（SSE-OSS）。删掉的文件 OSS 上照样留着；被覆盖或误删的对象靠 OSS 版本控制找回（下面第 3 步）。
 - 走内网 endpoint `oss-cn-shanghai-internal.aliyuncs.com`；ossutil 是官方 2.4.1 静态二进制，脚本下载后校验 sha256（压缩包和本体都校验）放到 `/opt/baoxiao/bin/ossutil`。AK 写进临时配置文件（600），不上命令行、不进日志。
 - 每次（成功或失败）原子地写 `/data/baoxiao/backup/status.json`：上次尝试、上次成功、连续失败次数、失败在哪一步、dump 键和大小、附件数、这次新传几个、磁盘剩余百分比（`/data/baoxiao` 和 Docker 数据目录里小的那个）、各表行数（导出前一刻数的，恢复时对照用）。
+- 本机另留一份加密的 dump：`/data/baoxiao/backup/local/baoxiao-YYYYMMDD-HHMMSS.dump.enc`（root，600，目录 700），留 14 天，只删这个目录里这个名字的旧文件。**OSS 的 AK 还没填时**（刚上线）只做本机这份、跳过 OSS，`status.json` 记 `"oss":"disabled"`，`/healthz/backup` 照样 200（正文带 `"oss":"disabled"`）；这时附件没有异地备份，AK 尽快填。恢复时把本机文件路径传给 `restore.sh` 即可。
 - 不重叠（flock，还在跑就跳过、退出码 2）；一次最多 15 分钟（`TimeoutStartSec=900`，到点记一次失败）。**脚本不删 OSS 上任何东西**。
 
 **上线时把关人做一次**（顺序照做）：

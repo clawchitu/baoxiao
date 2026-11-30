@@ -11,6 +11,8 @@
 #      只传清单里没有的（存储里的文件存进去就不再改，见 server/app/storage）。不传 tmp/（上传中的半截文件）。
 #      ossutil 2.x 官方静态二进制，校验 sha256 后放 /opt/baoxiao/bin/ossutil；AK 写进临时配置文件（600），不上命令行。
 #   3. 每次（成功或失败）原子地写 /data/baoxiao/backup/status.json（644，app 容器只读挂载，GET /healthz/backup 读它）。
+#   本机另留一份加密的 dump：/data/baoxiao/backup/local/baoxiao-YYYYMMDD-HHMMSS.dump.enc（root，600），留 14 天；
+#      只删这个目录里符合这个名字的、14 天前的文件。OSS 的 AK 还没填（刚上线）时只做本机这份，跳过 OSS，status.json 记 "oss":"disabled"。
 #   4. 脚本不删 OSS 上的任何东西：db/ 保留 60 天由 OSS 生命周期规则删（把关人配置，见 deploy/README.md「备份」）。
 # 不重叠：flock，上一次还在跑就跳过（退出码 2，不改 status.json）。一次最多 15 分钟：service 的 TimeoutStartSec=900
 #   到点发 SIGTERM，这里接住后记一次失败、删掉临时容器；附件上传到第 13 分钟还没传完就先停（已传的记进清单，下次接着传）。
@@ -35,7 +37,8 @@ NET=yuanhui_db
 PG_CONTAINER=yuanhui-postgres-1
 DB=baoxiao
 OSSUTIL_VERSION=2.4.1
-STALE_STEP_SECONDS=780    # 上传附件最多花到第 13 分钟，留出写状态的时间
+STALE_STEP_SECONDS=780
+LOCAL_KEEP_DAYS=14    # 上传附件最多花到第 13 分钟，留出写状态的时间
 
 if [ -n "${BACKUP_TEST_OSS_DIR:-}${BACKUP_TEST_PG:-}" ]; then
   [ "$D" != /opt/baoxiao ] || { echo "BACKUP_TEST_* 只在测试里用，生产目录下拒绝" >&2; exit 2; }
@@ -87,14 +90,15 @@ write_status() { # write_status <ok true|false> <本次上传的附件数>
   local ok=$1 uploaded=$2 now disk
   now=$(date +%s)
   disk=$(disk_free_pct)
-  printf '{"last_attempt":%s,"last_success":%s,"ok":%s,"stage":"%s","consecutive_failures":%s,"duration_s":%s,"dump_key":"%s","dump_bytes":%s,"file_count":%s,"files_uploaded":%s,"disk_free_pct":%s,"row_counts":%s}\n' \
-    "$now" "$LAST_SUCCESS" "$ok" "$stage" "$FAILS" $((now - t0)) "$DUMP_KEY" "$DUMP_BYTES" "$FILE_COUNT" "$uploaded" "$disk" "$ROW_COUNTS" \
+  printf '{"last_attempt":%s,"last_success":%s,"ok":%s,"stage":"%s","consecutive_failures":%s,"duration_s":%s,"dump_key":"%s","dump_bytes":%s,"file_count":%s,"files_uploaded":%s,"disk_free_pct":%s,"oss":"%s","row_counts":%s}\n' \
+    "$now" "$LAST_SUCCESS" "$ok" "$stage" "$FAILS" $((now - t0)) "$DUMP_KEY" "$DUMP_BYTES" "$FILE_COUNT" "$uploaded" "$disk" "$OSS" "$ROW_COUNTS" \
     > "$S/status.json.tmp"
   chmod 644 "$S/status.json.tmp"
   mv "$S/status.json.tmp" "$S/status.json"
 }
 
 UPLOADED=0
+OSS=enabled
 fail() {
   FAILS=$((FAILS + 1))
   echo "$FAILS" > "$STATE/consecutive-failures"
@@ -115,8 +119,13 @@ AK_ID=$(envval BACKUP_OSS_ACCESS_KEY_ID)
 AK_SECRET=$(envval BACKUP_OSS_ACCESS_KEY_SECRET)
 [[ $DB_PASSWORD =~ ^[A-Za-z0-9]{16,}$ ]] || fail "DB_PASSWORD 不对"
 [[ $PASSPHRASE =~ ^[A-Za-z0-9]{32,}$ ]] || fail "BACKUP_PASSPHRASE 要至少 32 位字母数字（bootstrap-ecs.sh 生成）"
-if [ -z "${BACKUP_TEST_OSS_DIR:-}" ]; then
-  [[ $AK_ID =~ ^[A-Za-z0-9]{8,}$ && $AK_SECRET =~ ^[A-Za-z0-9]{8,}$ ]] || fail "BACKUP_OSS_ACCESS_KEY_ID / _SECRET 没填（把关人建好只写 baoxiao-backup 的 RAM 子账号后填）"
+if [ -n "${BACKUP_TEST_OSS_DIR:-}" ]; then
+  :
+elif [ -z "$AK_ID$AK_SECRET" ]; then
+  OSS=disabled
+  log "BACKUP_OSS_ACCESS_KEY_ID / _SECRET 还没填：只在本机留加密的 dump，不传 OSS"
+else
+  [[ $AK_ID =~ ^[A-Za-z0-9]{8,}$ && $AK_SECRET =~ ^[A-Za-z0-9]{8,}$ ]] || fail "BACKUP_OSS_ACCESS_KEY_ID / _SECRET 格式不对"
 fi
 
 W=$(mktemp -d "$STATE/work.XXXXXX")
@@ -141,7 +150,9 @@ else
 fi
 
 # ---- 上传：生产 ossutil，测试写本机目录
-if [ -z "${BACKUP_TEST_OSS_DIR:-}" ]; then
+if [ "$OSS" = disabled ]; then
+  :
+elif [ -z "${BACKUP_TEST_OSS_DIR:-}" ]; then
   stage=ossutil
   OSSUTIL="$D/bin/ossutil"
   case "$(uname -m)" in
@@ -211,9 +222,18 @@ if ! (set -o pipefail
 fi
 bytes=$(wc -c < "$enc" | tr -d ' ')
 
+# 本机留一份（加密的），只删自己建的、14 天前的
+stage=local_copy
+L="$S/local"
+mkdir -p "$L" && chmod 700 "$L"
+cp "$enc" "$L/${enc##*/}.tmp" && chmod 600 "$L/${enc##*/}.tmp" && mv "$L/${enc##*/}.tmp" "$L/${enc##*/}" || fail "本机留存失败"
+find "$L" -maxdepth 1 -type f -name 'baoxiao-[0-9]*-[0-9]*.dump.enc' -mtime +$((LOCAL_KEEP_DAYS - 1)) -delete
+
+if [ "$OSS" = enabled ]; then
 stage=upload_db
 put "$enc" "$key" || fail "上传数据库导出失败"
 log "数据库已上传：$key（$bytes 字节）"
+fi
 
 # ---- 3. 附件和存档：只传清单里没有的
 stage=upload_files
@@ -228,7 +248,7 @@ else
 fi
 count=$(wc -l < "$W/all.txt" | tr -d ' ')
 sort -u "$manifest" -o "$manifest"
-comm -23 "$W/all.txt" "$manifest" > "$W/new.txt"
+if [ "$OSS" = enabled ]; then comm -23 "$W/all.txt" "$manifest" > "$W/new.txt"; else : > "$W/new.txt"; fi
 while IFS= read -r rel; do
   [ $(($(date +%s) - t0)) -lt "$STALE_STEP_SECONDS" ] || fail "附件没传完就到时限了（已传 $UPLOADED 个，下次接着传）"
   put "$FILES/$rel" "files/$rel" || fail "上传附件失败（已传 $UPLOADED 个，下次接着传）"
@@ -239,6 +259,7 @@ log "附件共 $count 个，这次新传 $UPLOADED 个"
 
 # ---- 4. 成功：记下这次的数字，写状态
 stage=finish
+[ "$OSS" = enabled ] || key="local/${enc##*/}"
 LAST_SUCCESS=$(date +%s) DUMP_KEY=$key DUMP_BYTES=$bytes FILE_COUNT=$count ROW_COUNTS="{$rows}" FAILS=0
 printf 'LAST_SUCCESS=%s\nDUMP_KEY=%s\nDUMP_BYTES=%s\nFILE_COUNT=%s\nROW_COUNTS=%q\n' \
   "$LAST_SUCCESS" "$DUMP_KEY" "$DUMP_BYTES" "$FILE_COUNT" "$ROW_COUNTS" > "$STATE/last-success.env.tmp"

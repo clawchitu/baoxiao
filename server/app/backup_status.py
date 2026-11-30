@@ -67,6 +67,8 @@ def check() -> tuple[bool, dict]:
         fails = _int(st.get("consecutive_failures"))
         if fails is not None:
             body["consecutive_failures"] = fails
+        if st.get("oss") in ("enabled", "disabled"):
+            body["oss"] = st["oss"]  # OSS 的 AK 还没填时只在本机留 dump：照样算正常，正文里标出来
         if not last:
             problems.append("还没有成功过的备份")
         else:

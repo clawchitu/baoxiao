@@ -124,3 +124,10 @@ def test_no_login_needed_and_not_spa_fallback(status):
     status()
     r = TestClient(app).get("/healthz/backup")
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+
+
+def test_local_only_backup_is_200_and_says_oss_disabled(status):
+    """OSS 的 AK 还没填：只在本机留了加密 dump，照样 200，正文里标 oss=disabled。"""
+    status(oss="disabled", dump_key="local/baoxiao-20261130-031500.dump.enc")
+    code, body, _ = _get()
+    assert code == 200 and body["oss"] == "disabled" and "dump" not in str(body)

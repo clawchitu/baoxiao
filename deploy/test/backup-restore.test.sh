@@ -195,6 +195,22 @@ BACKUP_PASSPHRASE=$(openssl rand -hex 32) bash "$HERE/restore.sh" "$OSS/$dump" -
 if [ "$rc" = 1 ] && [ -z "$(admin postgres <<< "SELECT 1 FROM pg_database WHERE datname = 'baoxiao_restore_t3'")" ]; then ok "口令不对：退出码 1，不建库"; else bad "口令不对：退出码 1，不建库"; fi
 check "在用的库还是原样" [ "$(src_counts)" = "$SRC_COUNTS" ]
 
+echo "── OSS 的 AK 还没填：只留本机加密的 dump，14 天前的（只限自己的名字）删掉"
+L=$DATA/backup/local
+check "前面每次成功都在本机留了一份" [ "$(find "$L" -name 'baoxiao-*.dump.enc' | wc -l | tr -d ' ')" -ge 3 ]
+touch -t 202601010000 "$L/baoxiao-20260101-031500.dump.enc" "$L/someone-else.dump.enc"
+ndb=$(cd "$OSS" && find db -type f | wc -l | tr -d ' ')
+sleep 1
+out=$(env -u BACKUP_TEST_OSS_DIR bash "$HERE/backup.sh" 2>&1) && rc=0 || rc=$?
+check "退出码 0" [ "$rc" = 0 ]
+if grep -q '"ok":true,.*"oss":"disabled"' "$ST" && grep -q '"dump_key":"local/baoxiao-' "$ST"; then ok "status.json：ok、oss=disabled、dump 在本机"; else bad "status.json：ok、oss=disabled"; fi
+check "没往 OSS 传" [ "$(cd "$OSS" && find db -type f | wc -l | tr -d ' ')" = "$ndb" ]
+if [ ! -e "$L/baoxiao-20260101-031500.dump.enc" ] && [ -e "$L/someone-else.dump.enc" ]; then ok "只删了自己名字的旧文件"; else bad "本机留存清理"; fi
+check "本机的 dump 是 600" [ "$(stat -c %a "$L"/baoxiao-2*.dump.enc 2>/dev/null | head -1 || stat -f %Lp "$(ls "$L"/baoxiao-2*.dump.enc | head -1)")" = 600 ]
+latest=$(sed -n 's/.*"dump_key":"local\/\([^"]*\)".*/\1/p' "$ST")
+out=$(bash "$HERE/restore.sh" "$L/$latest" --target-db baoxiao_restore_t4 2>&1) && rc=0 || rc=$?
+if [ "$rc" = 0 ] && grep -q "记的就是这一份" <<< "$out"; then ok "本机留存的 dump 能恢复、对照同一份"; else bad "本机留存恢复"; echo "$out" >&2; fi
+
 if [ "$MODE" = docker ]; then
   echo "── 首批账号的命令在 compose 的 migrate 服务里跑得通（deploy/README.md「首次部署」第 3 步，同一个 compose.yml）"
   docker network inspect yuanhui_edge >/dev/null 2>&1 || docker network create yuanhui_edge --subnet 172.30.0.0/24 >/dev/null
