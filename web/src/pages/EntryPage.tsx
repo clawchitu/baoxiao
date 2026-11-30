@@ -107,6 +107,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [afterSave, setAfterSave] = useState<string | null>(null)
   // 上一次存进服务端的内容：附件没传完时表单还能改，离开或重试前和它比，改过就先存
   const [savedInput, setSavedInput] = useState<EntryInput | null>(null)
+  // 正在存记账或传附件（含两步之间的空当）：表单和按钮都锁住
+  const [working, setWorking] = useState(false)
   const [delOpen, setDelOpen] = useState(false)
   const save = useSaveEntry(entryId, saved)
   const queue = useUploadQueue()
@@ -144,6 +146,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     }
   }
 
+  const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
+
   const finish = (d: Draft) => {
     toast.success('已保存')
     nav(destination(d), { replace: true })
@@ -151,19 +155,23 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
-    if (readOnly) return
+    if (readOnly || busy) return
     const input = validate()
     if (!input) return
     const snapshot = draft
+    // 从开始存到附件传完、跳走之前一直锁住表单：这期间改的内容不会被丢掉（PR #6 Codex 第 2 轮必须修）
+    setWorking(true)
     save.mutate(input, {
       onSuccess: async (entry) => {
         setSaved(true)
         setSavedInput(input)
         const failed = await queue.run(entry.id)
-        if (failed === 0) finish(snapshot)
-        else setAfterSave(destination(snapshot))
+        if (failed === 0) return finish(snapshot)
+        setAfterSave(destination(snapshot))
+        setWorking(false)
       },
       onError: (e) => {
+        setWorking(false)
         if (isApiError(e, 422) && e.fields.length) {
           const f = e.fields.length > 1 ? 'amounts' : (e.fields[0] as keyof Errors)
           setErrors({ [f]: e.message })
@@ -188,10 +196,13 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   }
 
   const leaveAfterSave = async (retry: boolean) => {
-    if (!(await persistEdits())) return
+    if (busy) return
+    setWorking(true)
+    const saved = await persistEdits()
+    if (!saved) return setWorking(false)
     if (retry) {
       queue.requeueFailed()
-      if ((await queue.run(entryId)) > 0) return
+      if ((await queue.run(entryId)) > 0) return setWorking(false)
       finish(draft)
       return
     }
@@ -202,7 +213,6 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   }
 
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
-  const busy = save.isPending || queue.items.some((x) => x.status === 'uploading')
   return (
     <>
       <PageHeader title={title} back={existing ? destination(initial) : '/'} />
@@ -210,7 +220,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         {readOnly && (
           <Card className="mb-3 border-[#fde68a] bg-[#fffbeb] text-[15px] text-[#78350f]">这笔是车补的过路费，金额和日期请回车补页修改；这里可以补传发票。</Card>
         )}
-        <fieldset disabled={readOnly} className="min-w-0">
+        <fieldset disabled={readOnly || busy} className="min-w-0">
           <Seg
             label="记到哪里"
             value={draft.mode}

@@ -111,3 +111,48 @@ test('新建行程响应丢了再点保存：只有一个行程', async ({ page 
   const trips = (await (await page.request.get('/api/trips')).json()).trips as unknown[]
   expect(trips).toHaveLength(1)
 })
+
+/** 把匹配的请求扣住，直到 release()；arrived 在请求到了时完成 */
+async function hold(page: Page, pattern: string, method?: string) {
+  let release!: () => void
+  let arrived!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const came = new Promise<void>((r) => (arrived = r))
+  await page.route(pattern, async (route) => {
+    if (method && route.request().method() !== method) return route.continue()
+    arrived()
+    await held
+    await route.continue()
+  })
+  return { release, arrived: came }
+}
+
+test('重试上传进行中：表单锁住，改不了也就丢不了（PR #6 Codex 第 2 轮）', async ({ page }, info) => {
+  await signUp(page, info.project.name, 5)
+  const id = await saveWithLostUpload(page, info.project.name.startsWith('mobile'))
+  await page.unrouteAll({ behavior: 'wait' })
+  const h = await hold(page, '**/api/entries/*/attachments?*')
+  await page.getByRole('button', { name: '重试上传' }).click()
+  await h.arrived
+  await expect(page.getByLabel('办公费')).toBeDisabled()
+  await expect(page.getByLabel('客户')).toBeDisabled()
+  await expect(page.getByRole('button', { name: '完成' })).toBeDisabled()
+  h.release()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  expect((await entry(page, id)).amt_office).toBe('12.30')
+})
+
+test('第一次保存的请求还没回来：表单锁住', async ({ page }, info) => {
+  await signUp(page, info.project.name, 6)
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('探针公司')
+  await page.getByLabel('办公费').fill('12.30')
+  const h = await hold(page, '**/api/entries', 'POST')
+  await page.getByTestId('save-entry').click()
+  await h.arrived
+  await expect(page.getByLabel('办公费')).toBeDisabled()
+  await expect(page.getByTestId('save-entry')).toBeDisabled()
+  h.release()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  await expect(page.getByTestId('local-group')).toContainText('¥12.30')
+})
