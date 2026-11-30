@@ -1,0 +1,30 @@
+{
+ "count": "1",
+ "geocodes": [
+  {
+   "adcode": "320200",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "无锡市",
+   "citycode": "0510",
+   "country": "中国",
+   "district": [],
+   "formatted_address": "江苏省无锡市",
+   "level": "市",
+   "location": "120.311889,31.491064",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "江苏省",
+   "street": [],
+   "township": []
+  }
+ ],
+ "info": "OK",
+ "infocode": "10000",
+ "status": "1"
+}

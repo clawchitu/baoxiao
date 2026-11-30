@@ -1,0 +1,228 @@
+{
+ "count": "10",
+ "geocodes": [
+  {
+   "adcode": "610303",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "宝鸡市",
+   "citycode": "0917",
+   "country": "中国",
+   "district": "金台区",
+   "formatted_address": "陕西省宝鸡市金台区中山路",
+   "level": "道路",
+   "location": "107.149063,34.375533",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "陕西省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "522732",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "黔南布依族苗族自治州",
+   "citycode": "0854",
+   "country": "中国",
+   "district": "三都水族自治县",
+   "formatted_address": "贵州省黔南布依族苗族自治州三都水族自治县中山路",
+   "level": "道路",
+   "location": "107.872829,25.985846",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "522727",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "黔南布依族苗族自治州",
+   "citycode": "0854",
+   "country": "中国",
+   "district": "平塘县",
+   "formatted_address": "贵州省黔南布依族苗族自治州平塘县中山路",
+   "level": "道路",
+   "location": "107.324955,25.829829",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "522730",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "黔南布依族苗族自治州",
+   "citycode": "0854",
+   "country": "中国",
+   "district": "龙里县",
+   "formatted_address": "贵州省黔南布依族苗族自治州龙里县中山路",
+   "level": "道路",
+   "location": "106.976137,26.451790",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "522726",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "黔南布依族苗族自治州",
+   "citycode": "0854",
+   "country": "中国",
+   "district": "独山县",
+   "formatted_address": "贵州省黔南布依族苗族自治州独山县中山路",
+   "level": "道路",
+   "location": "107.652644,25.695699",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "522627",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "黔东南苗族侗族自治州",
+   "citycode": "0855",
+   "country": "中国",
+   "district": "天柱县",
+   "formatted_address": "贵州省黔东南苗族侗族自治州天柱县中山路",
+   "level": "道路",
+   "location": "109.214891,26.912980",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "520602",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "铜仁市",
+   "citycode": "0856",
+   "country": "中国",
+   "district": "碧江区",
+   "formatted_address": "贵州省铜仁市碧江区中山路",
+   "level": "道路",
+   "location": "109.190398,27.713198",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "520622",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "铜仁市",
+   "citycode": "0856",
+   "country": "中国",
+   "district": "玉屏侗族自治县",
+   "formatted_address": "贵州省铜仁市玉屏侗族自治县中山路",
+   "level": "道路",
+   "location": "108.924783,27.247229",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "520624",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "铜仁市",
+   "citycode": "0856",
+   "country": "中国",
+   "district": "思南县",
+   "formatted_address": "贵州省铜仁市思南县中山路",
+   "level": "道路",
+   "location": "108.252706,27.934468",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  },
+  {
+   "adcode": "520502",
+   "building": {
+    "name": [],
+    "type": []
+   },
+   "city": "毕节市",
+   "citycode": "0857",
+   "country": "中国",
+   "district": "七星关区",
+   "formatted_address": "贵州省毕节市七星关区中山路",
+   "level": "道路",
+   "location": "105.285098,27.302826",
+   "neighborhood": {
+    "name": [],
+    "type": []
+   },
+   "number": [],
+   "province": "贵州省",
+   "street": "中山路",
+   "township": []
+  }
+ ],
+ "info": "OK",
+ "infocode": "10000",
+ "status": "1"
+}

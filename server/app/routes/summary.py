@@ -1,4 +1,4 @@
-"""首页概览和补贴试算。
+"""首页概览、补贴试算、车补金额试算。
 
 合计、费用、补贴、发票张数一律由 PR3 的 `build_rows` 算（policy 用生产默认 boss），不另写一套：
 首页合计 == 该月主报销单所有行的小计之和（tests/test_summary.py 断言）。
@@ -12,7 +12,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from fastapi import APIRouter
 
-from .. import clock, db, ledger
+from .. import car, clock, db, ledger
 from ..auth.sessions import Me
 from ..errors import ApiError
 
@@ -27,6 +27,7 @@ def summary(user: Me, month: str | None = None) -> dict:
     e, t = db.entries, db.trips
     with db.tx() as conn:
         rows = ledger.month_rows(conn, user.id, month_v)
+        car_totals = car.month_totals(car.month_car_trips(conn, user.id, month_v), car.get_rate(conn))
         ongoing = conn.execute(
             sa.select(t)
             .where(t.c.user_id == user.id, t.c.start_date <= today, t.c.end_date >= today)
@@ -65,9 +66,10 @@ def summary(user: Me, month: str | None = None) -> dict:
         "subsidy": ledger.money_str(subsidy),
         "invoice_count": sum(r.invoice_count for r in rows),
         "row_count": len(rows),
-        # 车补（PR9 之前没有车补记录，恒为 0）
-        "car_km": "0",
-        "car_amount": "0.00",
+        # 车补单独一张，不进上面的合计（design.md 5.1）：按结束日归属本月的公里总计 × 当前标准
+        "car_km": car_totals["km_total"],
+        "car_amount": car_totals["amount"],
+        "car_rate": car_totals["rate"],
         "ongoing": [
             {
                 **ledger.trip_json(x),
@@ -88,3 +90,16 @@ def subsidy_preview(user: Me, start_date: dt.date, end_date: dt.date | None = No
     if end < start_date:
         raise ApiError(422, "invalid", "返回日期不能早于出发日期", fields=["end_date"])
     return ledger.subsidy_info(start_date, end)
+
+
+@router.get("/rules/car-amount")
+def car_amount_preview(user: Me, km: str = "") -> dict:
+    """记车补时的「公里 × 标准 = 金额」：标准取当前设置，金额由服务端按 PR3 的规则算（对总数四舍五入到分）。
+
+    km 留空只返回当前标准。"""
+    with db.tx() as conn:
+        rate = car.get_rate(conn)
+    if km.strip() == "":
+        return {"km": None, "rate": car.plain(rate), "amount": None}
+    v = car.parse_km(km)
+    return {"km": car.plain(v), "rate": car.plain(rate), "amount": car.amount_str(v, rate)}

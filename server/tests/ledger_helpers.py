@@ -1,4 +1,4 @@
-"""记账测试的小工具：建行程、记一笔、传附件、直接往库里插车补（PR9 之前没有车补接口）。"""
+"""记账测试的小工具：建行程、记一笔、传附件、记车补（接口或直接往库里插）。"""
 
 from __future__ import annotations
 
@@ -54,6 +54,33 @@ def uploaded(c: TestClient, entry_id: str, data: bytes = JPEG, kind="invoice", *
     r = upload(c, entry_id, data, kind, **kw)
     assert r.status_code == 201, r.text
     return r.json()
+
+
+def car_body(**kw) -> dict:
+    body = {
+        "start_date": "2026-11-24",
+        "end_date": "2026-11-25",
+        "origin": "无锡",
+        "destination": "上海",
+        "km": "279",
+        "work_content": "拜访客户",
+    }
+    body.update(kw)
+    return body
+
+
+def new_car_trip(c: TestClient, **kw) -> dict:
+    body = car_body(**kw)
+    body.setdefault("id", str(uuid.uuid4()))
+    r = c.post("/api/car-trips", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def upload_nav(c: TestClient, car_id: str, data: bytes = PNG, att_id=None, name="导航.png"):
+    params = {"id": att_id or str(uuid.uuid4()), "name": name}
+    headers = {"Content-Type": "image/png"}
+    return c.post(f"/api/car-trips/{car_id}/attachments", params=params, content=data, headers=headers)
 
 
 def insert_car_trip(

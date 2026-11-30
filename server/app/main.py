@@ -12,7 +12,20 @@ from fastapi.staticfiles import StaticFiles
 
 from . import errors, logredact
 from .auth.csrf import csrf_guard
-from .routes import admin_users, attachments, auth, entries, me, password_links, suggest, summary, trips
+from .routes import (
+    admin_users,
+    amap,
+    attachments,
+    auth,
+    car_trips,
+    entries,
+    me,
+    password_links,
+    settings,
+    suggest,
+    summary,
+    trips,
+)
 
 WEB_DIST = Path(os.environ.get("WEB_DIST", Path(__file__).resolve().parents[2] / "web" / "dist"))
 
@@ -61,6 +74,9 @@ for r in (
     trips.router,
     entries.router,
     attachments.router,
+    car_trips.router,
+    settings.router,
+    amap.router,
     suggest.router,
     summary.router,
 ):
