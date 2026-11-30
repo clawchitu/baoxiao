@@ -33,7 +33,8 @@ NEW="local/baoxiao/app:$TAG"
 C=(docker compose -p baoxiao -f "$D/compose.yml" --project-directory "$D" --env-file "$ENV")
 
 if [ -n "$LOAD" ]; then
-  gunzip -c "$LOAD" | docker load
+  # 载入失败时什么都还没动：退出码 2（PR2 Opus 细节 1）
+  gunzip -c "$LOAD" | docker load || { echo "docker load 失败" >&2; exit 2; }
   rm -f "$LOAD"
 fi
 docker image inspect "$NEW" > /dev/null || { echo "本机没有镜像 $NEW" >&2; exit 2; }

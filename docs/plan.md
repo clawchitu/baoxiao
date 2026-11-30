@@ -199,7 +199,7 @@ Web Share 要求在用户点按之后很短时间内调用。生成 zip 要几�
   - 在现有 Postgres 里建库 `baoxiao` 和同名角色；收回 `PUBLIC` 对两个库的连接权限，新角色连不了元辉的库。
   - Caddy 加站点块：反代到 172.30.0.4:8000，请求体上限 20 MB，自己的安全响应头（不能套用元辉那段 `default-src 'none'` 的 CSP）。这一处改动在 `yuanhui-zhangben` 仓库的 `deploy/Caddyfile.ip`（当前实际加载的文件），要在那个仓库另开一个 PR，走那边的评审流程。
   - 部署脚本：GitHub Actions 打镜像成 tar，传到 ECS，`docker load`，跑迁移，重启，冒烟检查。保留上一版镜像用于回滚。
-  - 页脚显示备案号「苏ICP备2026094233号」，链接到 `beian.miit.gov.cn`。
+  - 页脚显示网站备案号「苏ICP备2026094233号-1」，链接到 `beian.miit.gov.cn`。
 - 验收：公网 HTTPS 访问 `/healthz` 返回 200，证书是 Let's Encrypt 签发的。元辉账本的 `api.yuanhuishop.cn` 冒烟检查照常通过。用 `baoxiao` 角色连元辉的库被拒绝。贴部署前后的 `free -m`。回滚脚本演练一次。
 
 **PR3 规则核心和主报销单导出（纯函数库，不碰数据库）**

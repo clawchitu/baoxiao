@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
 # 本机发布（plan.md PR2）：取 image 工作流打好的镜像 tar → 经 OSS 传输加速传到 ECS → 在 ECS 上跑 remote-deploy.sh → 冒烟。
-# 用法：deploy/deploy.sh <40 位提交号> [--execute]
-#   默认 dry-run，只打印要做的事。镜像必须是 main 上 image 工作流（push 触发）成功产出的 artifact。
+# 用法：deploy/deploy.sh <40 位提交号> [--execute] [--allow-branch]
+#   默认 dry-run，只打印要做的事。默认只发 main 上的提交（git merge-base --is-ancestor <提交> origin/main）；
+#   合并前在 ECS 上验证分支，加 --allow-branch（分支的镜像先 gh workflow run image.yml --ref <分支> 打出来）。
 #   回滚：用上一个提交号再跑一次（ECS 上留着最近几个镜像，本机也可以重新下 artifact，artifact 保留 7 天）。
 # 跨境直传 ECS 只有几十 KB/s，所以走 OSS：开传输加速 → 从本机经加速域名上传到 oss://baoxiao-backup/tmp/
 #   → 生成 10 分钟有效、走内网域名的签名链接 → ECS 用 curl 内网下载 → 删对象、关传输加速（失败也关，trap）。
 # 阿里云密钥从本机钥匙串取（黄总账号 RAM 用户 chitu），只在本机命令里用，不传到 ECS、不打印。
 set -euo pipefail
-SHA="${1:-}"; EXEC=0
-[ "${2:-}" = --execute ] && EXEC=1
-[[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "用法：$0 <40 位提交号> [--execute]" >&2; exit 2; }
+SHA="${1:-}"; EXEC=0; ALLOW_BRANCH=0
+shift || true
+for a in "$@"; do
+  case "$a" in
+    --execute) EXEC=1 ;;
+    --allow-branch) ALLOW_BRANCH=1 ;;
+    *) echo "不认识的参数：$a" >&2; exit 2 ;;
+  esac
+done
+[[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "用法：$0 <40 位提交号> [--execute] [--allow-branch]" >&2; exit 2; }
+if [ "$ALLOW_BRANCH" = 0 ]; then
+  git fetch -q origin main
+  git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA 不在 origin/main 上；验证分支要加 --allow-branch" >&2; exit 2; }
+fi
 REPO=clawchitu/baoxiao
 ECS="${ECS_HOST:-huang-shop}"
 BUCKET="${BX_OSS_BUCKET:-baoxiao-backup}"
@@ -49,8 +61,9 @@ trap cleanup EXIT
 gh run download "$run_id" -R "$REPO" -n "baoxiao-image-$SHA" -D "$WORK"
 (cd "$WORK" && sha256sum -c "$NAME.sha256" 2>/dev/null || shasum -a 256 -c "$NAME.sha256")
 
-oss api put-bucket-transfer-acceleration --bucket "$BUCKET" --transfer-acceleration-configuration '{"Enabled": true}' >/dev/null
+# 先置标记再开：开加速的命令在服务端生效、客户端却报错时，trap 也会去关（关一次已经关着的没有副作用）
 accel_on=1
+oss api put-bucket-transfer-acceleration --bucket "$BUCKET" --transfer-acceleration-configuration '{"Enabled": true}' >/dev/null
 # 刚开加速域名可能要几十秒才生效，上传失败就等一会儿重试
 for i in 1 2 3 4 5 6; do
   if oss cp -f "$WORK/$NAME" "oss://$BUCKET/tmp/$NAME" -e oss-accelerate.aliyuncs.com >/dev/null; then break; fi
