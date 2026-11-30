@@ -13,6 +13,7 @@ import { MePage } from '@/pages/MePage'
 import { EditCarTripPage, NewCarTripPage } from '@/pages/CarTripPage'
 import { EntriesTablePage } from '@/pages/EntriesTablePage'
 import { EditEntryPage, NewEntryPage } from '@/pages/EntryPage'
+import { HelpPage } from '@/pages/HelpPage'
 import { HomePage } from '@/pages/HomePage'
 import { LedgerPage } from '@/pages/LedgerPage'
 import { NoAccess, NotFound } from '@/pages/Placeholders'
@@ -68,6 +69,7 @@ const router = createBrowserRouter([
       { path: '/stats', element: <StatsRedirect /> },
       { path: '/stats/:key', element: <StatsPage /> },
       { path: '/me', element: <WithMe render={(me) => <MePage me={me} />} /> },
+      { path: '/me/help', element: <HelpPage /> },
       { path: '/admin/*', element: <WithMe admin render={(me) => <AdminUsersPage me={me} />} /> },
       { path: '*', element: <NotFound /> },
     ],

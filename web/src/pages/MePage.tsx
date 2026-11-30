@@ -48,6 +48,7 @@ export function MePage({ me }: { me: Me }) {
               testid="car-rate-item"
             />
             <MenuItem icon="key" title="修改密码" onClick={() => setPwOpen(true)} />
+            <MenuItem icon="file" title="使用说明" sub="登录、加到主屏、微信里下载、补贴和车补口径" to="/me/help" testid="help-item" />
             {me.is_admin && <MenuItem icon="team" title="成员管理" sub="仅管理员可见 · 建号、停用、重置密码" to="/admin/users" />}
           </Card>
           <LogoutButton big />
@@ -98,7 +99,7 @@ function MenuItem({
       </div>
     )
   return to ? (
-    <Link to={to} className={cls}>
+    <Link to={to} className={cls} data-testid={testid}>
       {body}
     </Link>
   ) : (

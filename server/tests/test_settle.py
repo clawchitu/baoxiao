@@ -7,6 +7,7 @@ xlsx 和直接调 `fill_xlsx` 的结果逐字节一致、docx 和 `fill_car_docx
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import threading
@@ -343,6 +344,20 @@ def test_only_car(user_a):
     assert download(c, s["id"], "xlsx").status_code == 404
 
 
+def test_long_places_nav_name_fits_200_bytes(user_a):
+    """起点、终点各 50 个汉字：zip 里导航截图的名字不超过 200 字节（PR #8 Opus 建议 5），解开后内容照旧。"""
+    c = user_a.client
+    set_header(c)
+    car = new_car_trip(c, origin="甲" * 50, destination="乙" * 50)
+    assert upload_nav(c, car["id"]).status_code == 201
+    s = generated(c)
+    names = [n for n in unzip(download(c, s["id"]).content) if n.startswith("导航截图/")]
+    assert len(names) == 1
+    base = names[0].split("/", 1)[1]
+    assert len(base.encode("utf-8")) <= 200 and base.startswith("01_甲") and "-乙" in base
+    assert base.endswith("_2026-11-24.png")
+
+
 def test_only_main(user_a):
     c = user_a.client
     set_header(c, title="", phone_display="")  # 没有车补时职务、电话不用填
@@ -499,6 +514,58 @@ def test_failure_midway_leaves_no_files(user_a, monkeypatch, files_dir):
         assert conn.execute(sa.select(sa.func.count()).select_from(db.settlements)).scalar_one() == 0
 
 
+def _artifacts(files_dir) -> list:
+    return [p for p in files_dir.rglob("*") if p.is_file() and p.suffix in (".xlsx", ".docx", ".zip")]
+
+
+def test_commit_error_after_server_committed_keeps_files(user_a, monkeypatch, files_dir):
+    """提交时连接断了、服务端其实已经提交（PR #8 Opus 建议 1）：存档行在库里，文件不能删；
+    再点（同一个 id）拿回这一版。"""
+    c = user_a.client
+    set_header(c)
+    e = local_entry(c)
+    uploaded(c, e["id"])
+    real = settlement._snapshot_tx
+
+    @contextlib.contextmanager
+    def commit_then_lose_connection():
+        with real() as conn:
+            yield conn
+        raise sa.exc.OperationalError("COMMIT", {}, Exception("server closed the connection unexpectedly"))
+
+    monkeypatch.setattr(settlement, "_snapshot_tx", commit_then_lose_connection)
+    raw = TestClient(app, base_url=ORIGIN, headers=CSRF, raise_server_exceptions=False, cookies=c.cookies)
+    sid = str(uuid.uuid4())
+    assert gen(raw, sid=sid).status_code == 500
+    monkeypatch.setattr(settlement, "_snapshot_tx", real)
+    assert len(_artifacts(files_dir)) == 2  # xlsx、zip 都还在
+    again = gen(c, sid=sid)
+    assert again.status_code == 200 and again.json()["version"] == 1
+    assert c.get(f"/api/settlements/{sid}/download").status_code == 200
+    assert c.get(f"/api/settlements/{sid}/download?file=xlsx").status_code == 200
+
+
+def test_failure_and_db_unreachable_keeps_files(user_a, monkeypatch, files_dir):
+    """生成失败后连核对存档行都查不了：一个文件都不删（孤儿文件只占空间，删错了是丢存档）。"""
+    c = user_a.client
+    set_header(c)
+    e = local_entry(c)
+    uploaded(c, e["id"])
+
+    def broken_tx():
+        raise sa.exc.OperationalError("SELECT", {}, Exception("connection refused"))
+
+    def boom(*a, **kw):
+        monkeypatch.setattr(db, "tx", broken_tx)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(package, "write_zip", boom)
+    raw = TestClient(app, base_url=ORIGIN, headers=CSRF, raise_server_exceptions=False, cookies=c.cookies)
+    assert gen(raw).status_code == 500
+    monkeypatch.undo()
+    assert [p.suffix for p in _artifacts(files_dir)] == [".xlsx"]
+
+
 # ---------------------------------------------------------------------------
 # 下载、免登录链接、隔离
 
@@ -523,7 +590,23 @@ def test_content_disposition_rfc5987(user_a):
         assert r.headers["cache-control"] == "private, no-store"
         assert int(r.headers["content-length"]) == len(r.content)
     assert download(c, s["id"], "xlsx2").status_code == 404
+    assert download(c, s["id"], "xlsx100").status_code == 404  # 参数合法，只是这一版没有第 100 张
     assert download(c, s["id"], "../etc").status_code == 422
+    for bad in ("xlsx1", "xlsx01", "xlsx0", "xlsx-2", "xlsx2a"):
+        assert download(c, s["id"], bad).status_code == 422, bad
+
+
+def test_file_param_has_no_sheet_limit():
+    """一个月超过 2079 行会拆出第 100 张：xlsx100、xlsx101 照样能单独下载（PR #8 Codex 建议）。"""
+    import re
+    from types import SimpleNamespace
+
+    file_re = re.compile(settlement.LINK_FILES_RE)
+    for ok in ("zip", "docx", "xlsx", "xlsx2", "xlsx9", "xlsx10", "xlsx99", "xlsx100", "xlsx101", "xlsx2079"):
+        assert file_re.fullmatch(ok), ok
+    row = SimpleNamespace(month=MONTH, xlsx_keys=[f"k{i}" for i in range(1, 102)], docx_key=None, zip_key="z")
+    assert settlement.find_file(row, "xlsx101") == ("xlsx101", "科希家报销单_2026-11_101.xlsx", "k101")
+    assert all(file_re.fullmatch(f) for f, _, _ in settlement.files_of(row))
 
 
 def test_download_requires_login(user_a):

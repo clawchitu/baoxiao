@@ -62,7 +62,7 @@ export function SettleHistoryPage() {
                         <Button asChild variant="ghost" size="sm" className="flex-1">
                           <Link to={`/settlements/${s.id}`}>下载原存档</Link>
                         </Button>
-                        <RegenerateButton month={m.month} remark={s.remark} hasCar={s.has_docx} rate={q.data.current_rate} nextVersion={s.version + 1} />
+                        <RegenerateButton month={m.month} remark={s.remark} nextVersion={s.version + 1} />
                       </>
                     ) : (
                       <Button asChild variant="soft" size="sm" className="flex-1">
@@ -129,7 +129,7 @@ function Versions({ month }: { month: string }) {
             <Button asChild variant="ghost" size="sm" className="flex-1">
               <Link to={`/settle/${month}`}>看现在的预览</Link>
             </Button>
-            <RegenerateButton month={month} remark={latest.remark} hasCar={latest.has_docx} rate={q.data.current_rate} nextVersion={latest.version + 1} label="重新生成（新一版）" />
+            <RegenerateButton month={month} remark={latest.remark} nextVersion={latest.version + 1} label="重新生成（新一版）" />
           </div>
           <CardHint className="mt-2">每次重新生成都会多一版，永不覆盖。</CardHint>
         </>

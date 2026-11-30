@@ -127,6 +127,9 @@ def _open(url: str, timeout: float) -> bytes:
     try:
         return fut.result(timeout=timeout)
     except TimeoutError:
+        # 两个工作线程都忙、这个请求还在排队：取消掉，不再发一个已经没人要结果的请求（PR #7 Codex 第 2 轮建议）
+        if fut.cancel():
+            raise TimeoutError("高德请求超时（排队没轮到）") from None
         conn = holder.get("conn")
         sock = getattr(conn, "sock", None)
         if sock is not None:

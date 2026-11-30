@@ -21,6 +21,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/input'
+import { attemptFor, freshAttempt } from '@/lib/attempt'
 import { isMonth, monthLabel, monthOf, shortDate, todayShanghai } from '@/lib/dates'
 import { currentEnv } from '@/lib/env'
 import { formatDateTime } from '@/lib/format'
@@ -345,19 +346,22 @@ function CarCard({ p }: { p: Preview }) {
 function GenerateCard({ p }: { p: Preview }) {
   const nav = useNavigate()
   const [remark, setRemark] = useState(p.remark_default)
-  // 存档 id 由客户端生成：失败或响应丢了再点，用的还是它（服务端按 id 判重，不会多出一版）
-  const [id, setId] = useState(newId)
+  // 存档 id 由客户端生成：失败或响应丢了再点，用的还是它（服务端按 id 判重，不会多出一版）；
+  // 中间改了备注就换新 id，不然会拿回旧备注的那版（lib/attempt.ts）
+  const [attempt, setAttempt] = useState(() => freshAttempt(newId))
   const gen = useGenerate(p.month)
   const busy = gen.isPending
   const tooLong = remark.trim().length > REMARK_MAX
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
     if (busy || tooLong || !p.can_generate) return
+    const a = attemptFor(attempt, remark.trim(), newId)
+    setAttempt(a)
     gen.mutate(
-      { id, remark: remark.trim() },
+      { id: a.id, remark: a.remark ?? '' },
       {
         onSuccess: (s) => {
-          setId(newId())
+          setAttempt(freshAttempt(newId))
           nav(`/settlements/${s.id}`)
         },
       },

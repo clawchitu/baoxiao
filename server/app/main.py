@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import errors, logredact
+from . import backup_status, errors, logredact
 from .auth.csrf import csrf_guard
 from .routes import (
     admin_users,
@@ -63,9 +63,20 @@ async def security_headers(request, call_next):
     return response
 
 
+# 两个探活地址不登录就能访问，安全响应头和别的接口一样（上面的中间件给），另外不许缓存：探测每次都要现查。
+NO_STORE = {"Cache-Control": "no-store"}
+
+
 @app.get("/healthz")
-def healthz() -> dict:
-    return {"ok": True}
+def healthz() -> JSONResponse:
+    return JSONResponse({"ok": True}, headers=NO_STORE)
+
+
+@app.get("/healthz/backup")
+def healthz_backup() -> JSONResponse:
+    """备份是否正常（PR-E）：上次成功在 30 小时内、磁盘剩余 > 10% 时 200，否则 503。本机探测不是 200 就发 Bark。"""
+    ok, body = backup_status.check()
+    return JSONResponse(body, status_code=200 if ok else 503, headers=NO_STORE)
 
 
 for r in (

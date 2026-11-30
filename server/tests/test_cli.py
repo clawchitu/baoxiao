@@ -1,3 +1,5 @@
+import uuid
+
 import sqlalchemy as sa
 
 from app import cli, db
@@ -71,3 +73,31 @@ def test_reset_link_refuses_disabled(clean_db, fake_clock, capsys):
     with db.tx() as conn:
         conn.execute(sa.update(db.users).values(status="disabled"))
     assert cli.main(["reset-link", "--phone", "13800000009"]) == 1
+
+
+def test_list_users(clean_db, fake_clock, capsys):
+    assert cli.main(["list-users"]) == 0
+    assert "还没有账号" in capsys.readouterr().out
+    cli.main(["create-admin", "--phone", "13800000009", "--name", "测试管理员"])
+    token = _link(capsys.readouterr().out)
+    c = new_client()
+    c.post("/api/password-links/use", json={"token": token, "password": "admin-pass-1"})
+    assert c.post("/api/admin/users", json={"phone": "13900001234", "name": "测试成员"}).status_code == 201
+    with db.tx() as conn:
+        conn.execute(
+            sa.insert(db.users).values(id=uuid.uuid4(), phone="13700005678", name="测试停用", status="disabled")
+        )
+    capsys.readouterr()
+    assert cli.main(["list-users"]) == 0
+    out = capsys.readouterr().out
+    lines = out.strip().splitlines()
+    assert lines[0] == "姓名\t手机尾号\t角色\t状态"
+    assert set(lines[1:4]) == {
+        "测试管理员\t0009\t管理员\t正常",
+        "测试成员\t1234\t成员\t待设密码",
+        "测试停用\t5678\t成员\t已停用",
+    }
+    assert lines[4] == "共 3 个账号"
+    # 不打印完整手机号、密码哈希、令牌
+    for secret in ("13800000009", "13900001234", "13700005678", "$argon2", "$scrypt", token):
+        assert secret not in out

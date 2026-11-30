@@ -31,6 +31,9 @@ NAV_DIR = "导航截图"
 COPY_CHUNK = 1024 * 1024
 
 _BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+# zip 里单个文件名（不含文件夹）最多 200 字节：Linux、安卓的 ext4 / f2fs 单个文件名上限 255 字节，
+# 起点、终点各 50 个汉字时导航截图的名字会超（PR #8 Opus 建议 5），超了就截短起点、终点。
+NAME_MAX_BYTES = 200
 
 
 def safe_part(s: str) -> str:
@@ -85,11 +88,37 @@ def attachment_layout(entries: Iterable[EntryFiles], cars: Iterable[CarFiles]) -
             name = f"{n[folder]:02d}_{label}_{e.date.isoformat()}_{j}.{ext}"
             out.append(PackFile(f"{folder}/{name}", key, aid, sha))
     for c in cars:
-        route = f"{safe_part(c.origin)}-{safe_part(c.destination)}"
         for aid, ext, key, sha in c.files:
             n[NAV_DIR] += 1
-            out.append(PackFile(f"{NAV_DIR}/{n[NAV_DIR]:02d}_{route}_{c.start_date.isoformat()}.{ext}", key, aid, sha))
+            head, tail = f"{n[NAV_DIR]:02d}_", f"_{c.start_date.isoformat()}.{ext}"
+            route = _route(c.origin, c.destination, NAME_MAX_BYTES - _nbytes(head + tail))
+            out.append(PackFile(f"{NAV_DIR}/{head}{route}{tail}", key, aid, sha))
     return out
+
+
+def _nbytes(s: str) -> int:
+    return len(s.encode("utf-8"))
+
+
+def _cut(s: str, max_bytes: int) -> str:
+    """按 UTF-8 字节截到不超过 `max_bytes`，不切断半个字。"""
+    return s.encode("utf-8")[: max(max_bytes, 0)].decode("utf-8", errors="ignore")
+
+
+def _route(origin: str, destination: str, budget: int) -> str:
+    """「起点-终点」，整段不超过 `budget` 字节：超了两头各留一半，一头短的话多出来的让给另一头。"""
+    o, d = safe_part(origin), safe_part(destination)
+    if _nbytes(o) + 1 + _nbytes(d) <= budget:
+        return f"{o}-{d}"
+    half = (budget - 1) // 2
+    if _nbytes(o) <= half:
+        d = _cut(d, budget - 1 - _nbytes(o))
+    elif _nbytes(d) <= half:
+        o = _cut(o, budget - 1 - _nbytes(d))
+    else:
+        o = _cut(o, half)
+        d = _cut(d, budget - 1 - _nbytes(o))
+    return f"{o}-{d}"
 
 
 def _info(name: str, when: dt.datetime) -> zipfile.ZipInfo:

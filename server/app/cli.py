@@ -3,6 +3,7 @@
 - migrate：跑数据库迁移（alembic upgrade head）；已经是最新时输出「没有新的迁移」。
 - create-admin --phone <11 位> --name <姓名>：建第一个管理员，打印一次性设置密码链接（只在终端里显示）。
 - reset-link --phone <11 位>：给已有账号出一条新的设置密码链接（之前没用过的作废）。
+- list-users：列出全部账号（姓名、手机号后四位、角色、状态），不打印完整手机号和任何密码、令牌。
 """
 
 from __future__ import annotations
@@ -111,6 +112,27 @@ def reset_link(args: argparse.Namespace) -> int:
     return 0
 
 
+STATUS_TEXT = {"invited": "待设密码", "active": "正常", "disabled": "已停用"}
+
+
+def list_users(_: argparse.Namespace) -> int:
+    from . import db
+
+    u = db.users
+    with db.tx() as conn:
+        rows = conn.execute(
+            sa.select(u.c.name, u.c.phone, u.c.is_admin, u.c.status).order_by(u.c.created_at, u.c.phone)
+        ).all()
+    if not rows:
+        print("还没有账号；先用 create-admin 建第一个管理员")
+        return 0
+    print("姓名\t手机尾号\t角色\t状态")
+    for r in rows:
+        print(f"{r.name}\t{r.phone[-4:]}\t{'管理员' if r.is_admin else '成员'}\t{STATUS_TEXT.get(r.status, r.status)}")
+    print(f"共 {len(rows)} 个账号")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -122,6 +144,7 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("reset-link", help="给已有账号出新的设置密码链接")
     r.add_argument("--phone", required=True)
     r.set_defaults(fn=reset_link)
+    sub.add_parser("list-users", help="列出账号（姓名、手机号后四位、角色、状态）").set_defaults(fn=list_users)
     return p
 
 

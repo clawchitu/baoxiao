@@ -313,3 +313,21 @@ def test_open_total_deadline_against_slow_drip(slow_server, path):
     assert time.monotonic() - started < 1.6
     # 工作线程那边的连接也断了（服务端写不进去），不会一直挂着
     assert slow_server.closed_early.wait(3)
+
+
+def test_open_timeout_while_queued_cancels_request(monkeypatch):
+    """两个工作线程都被占着、请求还在排队就到点了：取消它，之后不会再发出去（PR #7 Codex 第 2 轮建议）。"""
+    sent: list[str] = []
+    monkeypatch.setattr(amap, "_fetch", lambda url, timeout, holder: sent.append(url) or b"{}")
+    release = threading.Event()
+    busy = [amap._executor().submit(release.wait, 10) for _ in range(2)]
+    try:
+        with pytest.raises(TimeoutError):
+            amap._open("http://127.0.0.1:9/queued?key=x", 0.2)
+    finally:
+        release.set()
+    for f in busy:
+        f.result(timeout=5)
+    # 工作线程空出来以后再给它一点时间：被取消的请求不会跑
+    amap._executor().submit(lambda: None).result(timeout=5)
+    assert sent == []
