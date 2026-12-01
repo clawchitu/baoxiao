@@ -111,6 +111,11 @@ def spa(path: str):
         # 路径里有 NUL 或单段超长（扫描器才会发）：当作前端路由处理，不 500
         is_static = False
     if is_static:
+        # .webmanifest 不在 Python 自带的类型表里；Chrome 要 application/manifest+json，且别缓存太久（图标换了要能刷新）
+        if candidate.suffix == ".webmanifest":
+            return FileResponse(
+                candidate, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"}
+            )
         return FileResponse(candidate)
     if index.is_file():
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
