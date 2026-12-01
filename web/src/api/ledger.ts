@@ -390,6 +390,39 @@ export function uploadPath(owner: AttachmentOwner, ownerId: string, params: { id
  * 上传一个附件（请求体就是文件本身）。用 XHR 是为了拿上传进度。
  * 附件 id 由调用方生成并在重试时复用：上一次其实传成功了只是没收到响应，重试不会多一张。
  */
+/** 电子发票识别结果（服务端 app/invoice.py；文件不留） */
+export interface InvoiceParse {
+  invoice_no: string | null
+  date: string | null
+  amount: string | null
+  item: string | null
+  category: AmountField | null
+  /** ok：二维码和票面对上；mismatch：有对不上的（mismatch 里列出）；none：没有可核对的二维码 */
+  check: 'ok' | 'mismatch' | 'none'
+  mismatch: ('invoice_no' | 'amount' | 'date')[]
+  /** 自己已传过同一个发票号码的发票（最早那张挂的记账） */
+  duplicate: { entry_id: string; date: string; client: string | null; region: string | null } | null
+}
+
+/** 选了 PDF / OFD 马上识别；exclude 是这张文件自己的附件 id（编辑时选了就传，别把自己当重复） */
+export async function parseInvoice(file: Blob & { name: string }, exclude?: string): Promise<InvoiceParse> {
+  const q = new URLSearchParams({ name: file.name })
+  if (exclude) q.set('exclude', exclude)
+  let res: Response
+  try {
+    res = await fetch(`/api/invoices/parse?${q}`, {
+      method: 'POST',
+      body: file,
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'baoxiao', Accept: 'application/json', 'Content-Type': file.type || 'application/octet-stream' },
+    })
+  } catch {
+    throw new ApiError(0, 'network', NETWORK_MESSAGE)
+  }
+  if (!res.ok) throw new ApiError(res.status, 'http', `识别失败（${res.status}）`)
+  return (await res.json()) as InvoiceParse
+}
+
 export function uploadAttachment(
   ownerId: string,
   file: Blob,

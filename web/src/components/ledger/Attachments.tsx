@@ -27,8 +27,11 @@ export function AttachmentPanel({
   onAdded,
   inlineRetry = true,
   disabled = false,
+  onInvoiceDocs,
 }: {
   queue: UploadQueue
+  /** 选了 PDF / OFD 电子发票：页面拿去识别、填表（照片不识别） */
+  onInvoiceDocs?: (docs: PendingFile[]) => void
   /** 已经传上去的（编辑一笔时） */
   attachments: Attachment[]
   /** 记账已经存过（编辑时）：选了文件马上传；新记一笔时为 undefined，等保存后再传 */
@@ -52,7 +55,8 @@ export function AttachmentPanel({
 
   const addFiles = (files: FileList | null) => {
     if (disabled || !files || !files.length) return
-    queue.add(files, defaultKind)
+    const docs = queue.add(files, defaultKind).filter((x) => isInvoiceDoc(x.file))
+    if (docs.length) onInvoiceDocs?.(docs)
     onAdded?.()
   }
   // 编辑已存在的一笔：选了就传

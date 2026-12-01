@@ -90,21 +90,18 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
   )
 
   const add = useCallback(
-    (files: FileList | File[], kind: AttachmentKind | ((f: File) => AttachmentKind)) => {
-      const list = Array.from(files)
-      if (!list.length) return
-      update((xs) => [
-        ...xs,
-        ...list.map<PendingFile>((file) => ({
-          key: newId(),
-          attId: newId(),
-          file,
-          kind: typeof kind === 'function' ? kind(file) : kind,
-          status: 'waiting',
-          progress: 0,
-          preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined,
-        })),
-      ])
+    (files: FileList | File[], kind: AttachmentKind | ((f: File) => AttachmentKind)): PendingFile[] => {
+      const added = Array.from(files).map<PendingFile>((file) => ({
+        key: newId(),
+        attId: newId(),
+        file,
+        kind: typeof kind === 'function' ? kind(file) : kind,
+        status: 'waiting',
+        progress: 0,
+        preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined,
+      }))
+      if (added.length) update((xs) => [...xs, ...added])
+      return added
     },
     [update],
   )

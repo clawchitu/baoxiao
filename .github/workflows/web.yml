@@ -73,9 +73,11 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
-      - name: 装服务端依赖
+      - name: 装服务端依赖（含电子发票识别用的 poppler-utils）
         working-directory: server
-        run: uv sync --frozen
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends poppler-utils
+          uv sync --frozen
       - run: npm ci --no-audit --no-fund
       - name: 装浏览器（WebKit、Chromium）
         run: npx playwright install --with-deps webkit chromium

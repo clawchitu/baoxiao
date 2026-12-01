@@ -56,6 +56,21 @@ jobs:
           sys.exit(0 if mb < 120 else 1)
           PY
           docker rm -f bx
+      - name: 发票识别自检：镜像里 pdftotext / pdfimages / 二维码解码能用，识别时容器内存峰值 < 200 MB
+        run: |
+          docker run -d --name bxi --memory 256m --memory-swap 256m local/baoxiao/app:${{ github.sha }} >/dev/null
+          docker cp server/tests/fixtures/invoice_synthetic.pdf bxi:/tmp/inv.pdf
+          docker exec bxi pdftotext -v
+          docker exec bxi pdfimages -v
+          for i in $(seq 1 10); do docker exec bxi python -m app.invoice /tmp/inv.pdf > /tmp/inv.json; done
+          cat /tmp/inv.json
+          # 合成发票（虚构数据，tests/invoice_fixtures.py）：文字层和二维码都要认出来且对上
+          jq -e '.invoice_no == "12345678901234567890" and .date == "2026-11-23" and .amount == "285.15"
+                 and .category == "amt_lodging" and .check == "ok"' /tmp/inv.json
+          peak=$(docker exec bxi cat /sys/fs/cgroup/memory.peak)
+          echo "memory.peak: $((peak / 1024 / 1024)) MB"
+          test "$peak" -lt $((200 * 1024 * 1024))
+          docker rm -f bxi >/dev/null
       - name: 登录压测：40 并发、400 次登录（不存在的手机号），容器内存峰值 < 200 MB
         run: |
           IMG=local/baoxiao/app:${{ github.sha }}

@@ -3,6 +3,7 @@
  * 点进去补金额 → 提示消失。
  */
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { createAdmin } from './cli'
 
@@ -64,4 +65,33 @@ test('不填金额存为待补，结算页提示、确认后生成，补上金�
   await page.goto(`/settle/${month}`)
   await expect(page.getByTestId('settle-total')).toHaveText('¥70.00')
   await expect(page.getByTestId('pending-note')).toHaveCount(0)
+})
+
+test('选 PDF 电子发票自动填表；同一张再传提示「已经传过」', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('mobile'), '手机视口一条就够')
+  const link = createAdmin('13800001202', '测试员')
+  await page.goto(link.replace(/^https?:\/\/[^/]+/, ''))
+  await page.getByLabel('部门').fill('测试部')
+  await page.getByLabel('新密码').fill(PASSWORD)
+  await page.getByLabel('再输一次').fill(PASSWORD)
+  await page.getByRole('button', { name: '设置密码并登录' }).click()
+  await expect(page.getByRole('heading', { name: '你好，测试员' })).toBeVisible()
+  // 合成发票（虚构数据）：住宿费、价税合计 285.15、开票日期 2026-11-23，二维码对得上
+  const pdf = { name: '电子发票.pdf', mimeType: 'application/pdf', buffer: readFileSync(new URL('../../server/tests/fixtures/invoice_synthetic.pdf', import.meta.url)) }
+
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('发票测试公司')
+  await page.getByTestId('pick-pdf').setInputFiles(pdf)
+  await expect(page.getByTestId('invoice-filled')).toContainText('住宿费 ¥285.15')
+  await expect(page.getByLabel('住宿费')).toHaveValue('285.15')
+  await expect(page.locator('#entry-date')).toHaveValue('2026-11-23')
+  await expect(page.getByTestId('invoice-mismatch')).toHaveCount(0)
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-invoice-autofill.png`, fullPage: true })
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('发票测试公司')
+  await page.getByTestId('pick-pdf').setInputFiles(pdf)
+  await expect(page.getByTestId('invoice-duplicate')).toContainText('这张发票已经传过（11月23日那笔）')
 })

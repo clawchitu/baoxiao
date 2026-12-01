@@ -9,6 +9,11 @@ plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节。
   文件头是 ZIP、文件名是 .ofd 或声明 application/ofd、包里有 OFD.xml 才收（没有 OFD.xml 的 ZIP 一律拒）；
 - 存储位置由服务端生成（u/<user_id>/<yyyy>/<mm>/<uuid>.<ext>），不由文件名拼出；
 - 先落盘再写库；写库失败就删掉刚落盘的文件。附件 id 由客户端生成：同一个 id 重传返回已有的那条，不会多一张。
+- PDF / OFD 顺手读出发票号码存进 invoice_no（读不出是 NULL），查重复报销用。
+
+电子发票识别 `POST /api/invoices/parse`（PR-G）：请求体同上传（同样的上限和类型判断），只收 PDF / OFD，
+读出号码、日期、价税合计、类别（app/invoice.py），PDF 还用二维码核对；文件不留。号码和自己已传过的发票重了
+返回 duplicate（只查自己的）。`exclude` 是这张文件自己的附件 id（编辑时选了就传，别把自己当成重复）。
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 from starlette.requests import ClientDisconnect
 
-from .. import clock, db, ledger, storage
+from .. import clock, db, invoice, ledger, storage
 from ..auth.sessions import Me
 from ..errors import ApiError, not_found
 from ..storage.sniff import HEAD_BYTES, OFD, ZIP_MAGIC, is_ofd, sniff
@@ -189,6 +194,71 @@ async def upload_nav(
     return await _upload("car_trip", ledger.parse_id(car_id), request, response, user, id, "nav", name)
 
 
+async def _detect(request: Request, head: bytes, tmp: Path, name: str, *, ofd_ok: bool) -> tuple[str, str]:
+    """(mime, 扩展名)；认不出抛 415。OFD 只挂记账（导航截图不收）。"""
+    detected = sniff(head)
+    if (
+        detected is None
+        and ofd_ok
+        and head.startswith(ZIP_MAGIC)
+        and (name.lower().endswith(".ofd") or request.headers.get("content-type", "").startswith("application/ofd"))
+        and await run_in_threadpool(is_ofd, tmp)
+    ):
+        detected = OFD
+    if detected is None:
+        raise bad_type()
+    return detected
+
+
+@router.post("/api/invoices/parse")
+async def parse_invoice(request: Request, user: Me, name: str = "", exclude: str | None = None) -> dict:
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_SIZE:
+        raise too_large()
+    tmp = storage.storage().temp_path()
+    try:
+        try:
+            size, _, head = await _receive(request, tmp)
+        except ClientDisconnect:
+            raise ApiError(400, "disconnected", "上传中断了，请重试") from None
+        if size == 0:
+            raise ApiError(400, "empty", "文件是空的")
+        _, ext = await _detect(request, head, tmp, name, ofd_ok=True)
+        if ext not in ("pdf", "ofd"):
+            raise ApiError(415, "bad_type", "只能识别 PDF、OFD 电子发票")
+        parsed = await run_in_threadpool(invoice.parse_file, tmp, ext, tmp.parent)
+    finally:
+        tmp.unlink(missing_ok=True)
+    dup = await run_in_threadpool(_duplicate, user.id, parsed.invoice_no, exclude) if parsed.invoice_no else None
+    return {**parsed.json(), "duplicate": dup}
+
+
+def _duplicate(user_id: uuid.UUID, invoice_no: str, exclude: str | None) -> dict | None:
+    """自己已传过同一个发票号码的发票：最早那张挂的记账。"""
+    t = db.trips
+    q = (
+        sa.select(e.c.id, e.c.date, e.c.client, t.c.region)
+        .select_from(
+            a.join(e, sa.and_(e.c.user_id == a.c.user_id, e.c.id == a.c.entry_id)).outerjoin(
+                t, sa.and_(t.c.user_id == e.c.user_id, t.c.id == e.c.trip_id)
+            )
+        )
+        .where(a.c.user_id == user_id, a.c.invoice_no == invoice_no)
+        .order_by(a.c.created_at, a.c.id)
+        .limit(1)
+    )
+    try:
+        if exclude:
+            q = q.where(a.c.id != uuid.UUID(exclude))
+    except ValueError:
+        pass
+    with db.tx() as conn:
+        row = conn.execute(q).first()
+    if row is None:
+        return None
+    return {"entry_id": str(row.id), "date": row.date.isoformat(), "client": row.client, "region": row.region}
+
+
 async def _upload(
     owner: str, owner_id: uuid.UUID, request: Request, response: Response, user, raw_id: str, kind: str, name: str
 ) -> dict:
@@ -214,18 +284,11 @@ async def _upload(
             raise ApiError(400, "disconnected", "上传中断了，请重试") from None
         if size == 0:
             raise ApiError(400, "empty", "文件是空的")
-        detected = sniff(head)
-        if (
-            detected is None
-            and owner == "entry"
-            and head.startswith(ZIP_MAGIC)
-            and (name.lower().endswith(".ofd") or request.headers.get("content-type", "").startswith("application/ofd"))
-            and await run_in_threadpool(is_ofd, tmp)
-        ):
-            detected = OFD
-        if detected is None:
-            raise bad_type()
-        mime, ext = detected
+        mime, ext = await _detect(request, head, tmp, name, ofd_ok=owner == "entry")
+        invoice_no = None
+        if ext in ("pdf", "ofd"):
+            parsed = await run_in_threadpool(invoice.parse_file, tmp, ext, tmp.parent, with_qr=False)
+            invoice_no = parsed.invoice_no
         key = storage.new_key(user.id, clock.now(), ext)
         await run_in_threadpool(st.put, key, tmp)
     finally:
@@ -242,6 +305,7 @@ async def _upload(
         "sha256": sha256,
         "storage_key": key,
         "created_at": clock.now(),
+        "invoice_no": invoice_no,
     }
     try:
         row, created = await run_in_threadpool(_insert, values)
