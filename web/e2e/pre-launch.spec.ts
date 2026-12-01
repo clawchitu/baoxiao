@@ -137,3 +137,105 @@ test('记车补：刚加的导航截图点缩略图全屏预览，能关，表�
   await expect(page.getByTestId('full-viewer')).toHaveCount(0)
   await expect(page.getByLabel('起点')).toHaveValue('无锡')
 })
+
+/** 合成的 n 页 PDF（标准字体 Helvetica，每页写「Page i」和一个金额），xref 偏移照实算 */
+function multiPagePdf(n: number): Buffer {
+  const objs: string[] = []
+  const kids = Array.from({ length: n }, (_, i) => `${4 + 2 * i} 0 R`).join(' ')
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>'
+  objs[2] = `<< /Type /Pages /Kids [${kids}] /Count ${n} >>`
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  for (let i = 0; i < n; i++) {
+    const stream = `BT /F1 36 Tf 72 700 Td (Page ${i + 1}) Tj ET BT /F1 24 Tf 72 640 Td (Total 128.00) Tj ET`
+    objs[4 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`
+    objs[5 + 2 * i] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`
+  }
+  let out = '%PDF-1.4\n'
+  const offsets: number[] = []
+  for (let k = 1; k < objs.length; k++) {
+    offsets[k] = out.length
+    out += `${k} 0 obj\n${objs[k]}\nendobj\n`
+  }
+  const xref = out.length
+  out += `xref\n0 ${objs.length}\n0000000000 65535 f \n`
+  for (let k = 1; k < objs.length; k++) out += `${String(offsets[k]).padStart(10, '0')} 00000 n \n`
+  out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+
+/**
+ * 记下页面上的 CSP 拦截（pdf.js 的 worker、字体等都不能被拦），以及 pdf.js 退回「假 worker」（在主线程里跑）的警告。
+ * 主 bundle 里 zod 启动时用 new Function 探测能不能 JIT（自己 catch 住，早就有），这一条不算。
+ */
+async function watchCsp(page: Page) {
+  const warnings: string[] = []
+  page.on('console', (m) => /fake worker|Content Security Policy/i.test(m.text()) && warnings.push(m.text()))
+  await page.addInitScript(() => {
+    const w = window as unknown as { __csp: string[] }
+    w.__csp = []
+    document.addEventListener('securitypolicyviolation', (e) => {
+      if (!(e.blockedURI === 'eval' && /\/assets\/index-[^/]*\.js$/.test(e.sourceFile))) w.__csp.push(`${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`)
+    })
+  })
+  return async () => [...(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)), ...warnings.filter((t) => !/eval/.test(t) || /fake worker/i.test(t))]
+}
+
+async function expectPdfPages(page: Page, n: number) {
+  await expect(page.getByTestId('full-viewer')).toBeVisible()
+  await expect(page.getByTestId('pdf-page')).toHaveCount(n)
+  for (let i = 0; i < n; i++) await expect(page.getByTestId('pdf-page').nth(i)).toHaveAttribute('data-rendered', 'ok')
+  await expect(page.getByTestId('pdf-page-count')).toHaveText(`共 ${n} 页`)
+}
+
+test('PDF 预览（PR-L）：刚选的两页 PDF 在弹窗里两页都画出来、能滚到最后一页、能放大；关掉表单还在；OFD 只提示', async ({ page }, info) => {
+  const csp = await watchCsp(page)
+  await signUp(page, phoneFor(info.project.name, 6))
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('PDF 预览公司')
+  await page.getByLabel('办公费').fill('45.6')
+  const picker = info.project.name.startsWith('mobile') ? 'pick-pdf' : 'pick-desk'
+  await page.getByTestId(picker).setInputFiles({ name: '两页.pdf', mimeType: 'application/pdf', buffer: multiPagePdf(2) })
+  await page.getByTestId('thumb-pending').getByTestId('thumb-open').click()
+  await expectPdfPages(page, 2)
+  const last = page.getByTestId('pdf-page').nth(1)
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toBeInViewport()
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-pending-page2.png` })
+  await page.getByTestId('pdf-zoom-in').click()
+  await expect(page.getByTestId('pdf-scroll')).toHaveAttribute('data-zoom', '1.5')
+  await expect(page.getByTestId('pdf-page').first()).toHaveAttribute('data-rendered', 'ok')
+  await page.getByTestId('pdf-scroll').evaluate((el) => el.scrollTo(0, 0))
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-pending-zoom.png` })
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  await expect(page.getByLabel('客户')).toHaveValue('PDF 预览公司')
+  await expect(page.getByLabel('办公费')).toHaveValue('45.6')
+
+  await page.getByTestId(picker).setInputFiles({ name: '全电.ofd', mimeType: 'application/ofd', buffer: Buffer.from('PK\x03\x04') })
+  await page.getByTestId('thumb-pending').filter({ hasText: 'OFD' }).getByTestId('thumb-open').click()
+  await expect(page.getByTestId('viewer-ofd')).toHaveText('OFD 文件暂不支持预览')
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByLabel('客户')).toHaveValue('PDF 预览公司')
+  expect(await csp()).toEqual([])
+})
+
+test('PDF 预览（PR-L）：已存好的两页 PDF 带登录取回，两页都画出来', async ({ page }, info) => {
+  const csp = await watchCsp(page)
+  await signUp(page, phoneFor(info.project.name, 7))
+  const id = randomUUID()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id, mode: 'local', client: '示例公司', date: shanghaiToday(), amt_office: '10' } })
+  expect(r.status()).toBe(201)
+  const up = await page.request.post(`/api/entries/${id}/attachments?id=${randomUUID()}&kind=invoice&name=${encodeURIComponent('两页.pdf')}`, {
+    headers: { ...W, 'Content-Type': 'application/pdf' },
+    data: multiPagePdf(2),
+  })
+  expect(up.status()).toBe(201)
+  await page.goto(`/entries/${id}`)
+  await page.getByTestId('thumb-open').first().click()
+  await expectPdfPages(page, 2)
+  await page.getByTestId('pdf-page').nth(1).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-saved.png` })
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  expect(await csp()).toEqual([])
+})

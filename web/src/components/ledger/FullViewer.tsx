@@ -3,13 +3,16 @@
  * - 所有缩略图共用：刚选、还没保存的（本机文件）和已经存好的（带登录的地址）都走这里。
  * - 在当前页面上盖一层，不跳页：表单里填的内容不丢；iOS 主屏独立窗口里也不会跳到没登录的 Safari。
  * - 图片：双指缩放、双击放大/还原、放大后单指拖动；右上角「关闭」，按 Esc 也能关。
- * - PDF：取回来转成 blob 嵌进来（服务端禁止被嵌入页面，blob 不受影响）；OFD 手机上没有阅读器，只提示。
+ * - PDF（PR-L）：pdf.js 懒加载（单独的 chunk，只在打开 PDF 时下载），每页画成画布纵向排，多页都能滚着看；
+ *   双指或「＋ / －」放大。iOS 上 iframe 只显示第 1 页、不能滚，所以不用 iframe。
+ * - OFD：暂不支持预览，只提示。
  * 用 portal 挂到 body 上，不在表单里，里面的按钮不会触发提交。
  */
-import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from '@/components/Icons'
 import { currentEnv } from '@/lib/env'
+import type { PdfOpened } from '@/lib/pdf'
 
 export type ViewerSource = { name: string; doc: boolean } & ({ url: string } | { file: File; unsaved: true })
 
@@ -17,19 +20,17 @@ const MAX_SCALE = 5
 
 export function FullViewer({ source, onClose }: { source: ViewerSource; onClose: () => void }) {
   const ofd = /\.ofd$/i.test(source.name)
-  const [docUrl, setDocUrl] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
   const imgUrl = !source.doc ? ('url' in source ? source.url : null) : null
-  // 本机还没传的文件（图片或 PDF）：开预览时生成一个临时地址，关掉就释放
+  // 本机还没传的图片：开预览时生成一个临时地址，关掉就释放（PDF 直接读文件内容，不用地址）
   const [localUrl, setLocalUrl] = useState<string | null>(null)
   useEffect(() => {
     // 在同一个 effect 里建、在它的 cleanup 里释放：开发模式 StrictMode 重放 effect 也不会用到已释放的地址
-    if (!('file' in source) || ofd) return
+    if (!('file' in source) || source.doc) return
     const u = URL.createObjectURL(source.file)
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 地址要和释放配对，只能在 effect 里建
     setLocalUrl(u)
     return () => URL.revokeObjectURL(u)
-  }, [source, ofd])
+  }, [source])
 
   // Esc 关闭；预览期间页面不跟着滚
   useEffect(() => {
@@ -43,30 +44,7 @@ export function FullViewer({ source, onClose }: { source: ViewerSource; onClose:
     }
   }, [onClose])
 
-  // 已存好的 PDF：带登录取回来转成 blob 地址
-  useEffect(() => {
-    if (!source.doc || ofd || !('url' in source)) return
-    let url: string | null = null
-    let cancelled = false
-    const ctl = new AbortController()
-    const done = (b: Blob) => {
-      if (cancelled) return
-      url = URL.createObjectURL(b)
-      setDocUrl(url)
-    }
-    fetch(source.url, { credentials: 'same-origin', signal: ctl.signal })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-      .then(done)
-      .catch(() => !cancelled && setFailed(true))
-    return () => {
-      cancelled = true
-      ctl.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [source, ofd])
-
   const shownImg = imgUrl ?? localUrl
-  const shownDoc = 'file' in source ? localUrl : docUrl
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={`预览 ${source.name || '附件'}`} className="fixed inset-0 z-[100] flex flex-col bg-black" data-testid="full-viewer">
       <div className="flex items-center gap-3 px-3 pb-2 pt-[max(env(safe-area-inset-top),10px)] text-white">
@@ -90,19 +68,227 @@ export function FullViewer({ source, onClose }: { source: ViewerSource; onClose:
         {!source.doc ? (
           shownImg ? <ZoomImage src={shownImg} alt={source.name || '附件'} /> : null
         ) : ofd ? (
-          <p className="p-6 text-[16px] leading-relaxed text-white/90">
-            {'file' in source ? 'OFD 发票在这里看不了；保存后会一起存好，结算时打包。' : 'OFD 发票在这里看不了，已经存好了，结算时会一起打包；电脑上可以点「新窗口打开」下载。'}
+          <p className="p-6 text-[16px] leading-relaxed text-white/90" data-testid="viewer-ofd">
+            OFD 文件暂不支持预览
           </p>
-        ) : failed ? (
-          <p className="p-6 text-[16px] text-white/90">没打开，请稍后再试。</p>
-        ) : shownDoc ? (
-          <iframe src={shownDoc} title={source.name || 'PDF'} className="size-full bg-white" />
         ) : (
-          <p className="p-6 text-[16px] text-white/80">正在打开…</p>
+          <PdfView source={source} />
         )}
       </div>
     </div>,
     document.body,
+  )
+}
+
+type PdfModule = typeof import('@/lib/pdf')
+type PdfState = { s: 'loading' } | { s: 'failed'; msg: string } | { s: 'ok'; mod: PdfModule; opened: PdfOpened }
+
+/** PDF：取到文件内容（本机文件直接读；已存好的带登录取回），pdf.js 懒加载后逐页画成画布，纵向排、能滚到最后一页 */
+function PdfView({ source }: { source: ViewerSource }) {
+  const [st, setSt] = useState<PdfState>({ s: 'loading' })
+  useEffect(() => {
+    let cancelled = false
+    let doc: PdfOpened['doc'] | null = null
+    const ctl = new AbortController()
+    const fail = (msg: string) => !cancelled && setSt({ s: 'failed', msg })
+    void (async () => {
+      let buf: ArrayBuffer
+      let mod: PdfModule
+      try {
+        buf =
+          'file' in source
+            ? await source.file.arrayBuffer()
+            : await fetch(source.url, { credentials: 'same-origin', signal: ctl.signal }).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+        mod = await import('@/lib/pdf')
+      } catch {
+        return fail('没打开，请稍后再试。')
+      }
+      if (cancelled) return
+      try {
+        const opened = await mod.openPdf(new Uint8Array(buf))
+        if (cancelled) return void opened.doc.loadingTask.destroy()
+        doc = opened.doc
+        setSt({ s: 'ok', mod, opened })
+      } catch {
+        fail('这份 PDF 打不开。')
+      }
+    })()
+    return () => {
+      cancelled = true
+      ctl.abort()
+      void doc?.loadingTask.destroy()
+    }
+  }, [source])
+  if (st.s === 'loading') return <p className="p-6 text-[16px] text-white/80">正在打开…</p>
+  if (st.s === 'failed')
+    return (
+      <p className="p-6 text-[16px] leading-relaxed text-white/90" data-testid="viewer-pdf-failed">
+        {st.msg}
+        {'url' in source && !currentEnv().standalone && ' 电脑上可以点右上角「新窗口打开」。'}
+      </p>
+    )
+  return <PdfPages mod={st.mod} opened={st.opened} />
+}
+
+const PDF_ZOOMS = [1, 1.5, 2, 3, 4]
+
+/**
+ * 每页一张画布，宽度适配屏幕，纵向滚动；放大：双指缩放或右下角「＋ / －」。放大后重新按新宽度画（字是清楚的），
+ * 横竖都能滚着看。双指缩放只在这个区域里生效，不会把整个页面（连同「关闭」按钮）放大。
+ */
+function PdfPages({ mod, opened }: { mod: PdfModule; opened: PdfOpened }) {
+  const box = useRef<HTMLDivElement>(null)
+  const inner = useRef<HTMLDivElement>(null)
+  const [boxW, setBoxW] = useState(0)
+  const [zoom, setZoom] = useState(1)
+  const anchor = useRef<{ fx: number; fy: number; cx: number; cy: number } | null>(null)
+  const zoomRef = useRef(zoom)
+  useEffect(() => {
+    zoomRef.current = zoom
+  }, [zoom])
+
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => setBoxW(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  /** 以 (cx, cy)（相对滚动区域左上角）为中心缩放到 z */
+  const zoomTo = useCallback((z: number, cx?: number, cy?: number) => {
+    const el = box.current
+    if (!el) return
+    const next = Math.min(PDF_ZOOMS[PDF_ZOOMS.length - 1], Math.max(1, Math.round(z * 100) / 100))
+    const x = cx ?? el.clientWidth / 2
+    const y = cy ?? el.clientHeight / 2
+    anchor.current = { fx: (el.scrollLeft + x) / el.scrollWidth, fy: (el.scrollTop + y) / el.scrollHeight, cx: x, cy: y }
+    setZoom(next)
+  }, [])
+  useLayoutEffect(() => {
+    const el = box.current
+    const a = anchor.current
+    if (!el || !a) return
+    anchor.current = null
+    el.scrollLeft = a.fx * el.scrollWidth - a.cx
+    el.scrollTop = a.fy * el.scrollHeight - a.cy
+  }, [zoom])
+
+  // 双指缩放：手势过程中整体 CSS 放大看效果，松手后按新宽度重画
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    let pinch: { d0: number; z0: number; cx: number; cy: number; f: number } | null = null
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return
+      const r = el.getBoundingClientRect()
+      pinch = {
+        d0: dist(e.touches) || 1,
+        z0: zoomRef.current,
+        cx: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left,
+        cy: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top,
+        f: 1,
+      }
+      if (inner.current) inner.current.style.transformOrigin = `${el.scrollLeft + pinch.cx}px ${el.scrollTop + pinch.cy}px`
+    }
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return
+      e.preventDefault()
+      const z = Math.min(PDF_ZOOMS[PDF_ZOOMS.length - 1], Math.max(1, (pinch.z0 * dist(e.touches)) / pinch.d0))
+      pinch.f = z / pinch.z0
+      if (inner.current) inner.current.style.transform = `scale(${pinch.f})`
+    }
+    const onEnd = (e: TouchEvent) => {
+      if (!pinch || e.touches.length >= 2) return
+      const p = pinch
+      pinch = null
+      if (inner.current) inner.current.style.transform = ''
+      if (Math.abs(p.f - 1) > 0.02) zoomTo(p.z0 * p.f, p.cx, p.cy)
+    }
+    const stop = (e: Event) => e.preventDefault() // iOS Safari 的整页缩放手势
+    el.addEventListener('touchstart', onStart, { passive: true })
+    el.addEventListener('touchmove', onMove, { passive: false })
+    el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', onEnd)
+    el.addEventListener('gesturestart', stop)
+    return () => {
+      el.removeEventListener('touchstart', onStart)
+      el.removeEventListener('touchmove', onMove)
+      el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', onEnd)
+      el.removeEventListener('gesturestart', stop)
+    }
+  }, [zoomTo])
+
+  // 电脑上别铺满 1280 宽：一页最宽 900px
+  const pageW = Math.floor(Math.min(Math.max(boxW - 24, 0), 900) * zoom)
+  return (
+    <>
+      <div ref={box} className="absolute inset-0 overflow-auto overscroll-contain" data-testid="pdf-scroll" data-zoom={zoom}>
+        <div ref={inner} className="flex w-max min-w-full flex-col items-center gap-3 p-3">
+          {pageW > 0 &&
+            opened.sizes.map((s, i) => <PdfPage key={i} mod={mod} doc={opened.doc} pageNo={i + 1} width={pageW} height={Math.round((pageW * s.h) / s.w)} />)}
+          {opened.total > opened.sizes.length && (
+            <p className="py-2 text-[14px] text-white/80">
+              只显示前 {opened.sizes.length} 页（共 {opened.total} 页），其余请在电脑上看。
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="pointer-events-none absolute bottom-[max(env(safe-area-inset-bottom),12px)] right-3 flex items-center gap-2">
+        <span className="rounded-full bg-black/60 px-3 py-1.5 text-[13px] text-white" data-testid="pdf-page-count">
+          共 {opened.total} 页
+        </span>
+        <button
+          type="button"
+          aria-label="缩小"
+          data-testid="pdf-zoom-out"
+          disabled={zoom <= 1}
+          onClick={() => zoomTo([...PDF_ZOOMS].reverse().find((z) => z < zoom - 0.001) ?? 1)}
+          className="pointer-events-auto flex size-11 items-center justify-center rounded-full bg-black/60 text-[22px] font-bold text-white disabled:opacity-40"
+        >
+          －
+        </button>
+        <button
+          type="button"
+          aria-label="放大"
+          disabled={zoom >= PDF_ZOOMS[PDF_ZOOMS.length - 1]}
+          onClick={() => zoomTo(PDF_ZOOMS.find((z) => z > zoom + 0.001) ?? zoom)}
+          className="pointer-events-auto flex size-11 items-center justify-center rounded-full bg-black/60 text-[22px] font-bold text-white disabled:opacity-40"
+          data-testid="pdf-zoom-in"
+        >
+          ＋
+        </button>
+      </div>
+    </>
+  )
+}
+
+function PdfPage({ mod, doc, pageNo, width, height }: { mod: PdfModule; doc: PdfOpened['doc']; pageNo: number; width: number; height: number }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  // 记的是哪个宽度画完了：放大后重画期间不算「画好了」
+  const [done, setDone] = useState<{ width: number; ok: boolean } | null>(null)
+  useEffect(() => {
+    const c = ref.current
+    if (!c) return
+    return mod.renderPage(doc, pageNo, c, width, (ok) => setDone({ width, ok }))
+  }, [mod, doc, pageNo, width])
+  const state = done?.width !== width ? '' : done.ok ? 'ok' : 'failed'
+  // 关掉时把画布清空：iOS Safari 不及时回收画布内存
+  useEffect(() => {
+    const c = ref.current
+    return () => {
+      if (c) c.width = c.height = 0
+    }
+  }, [])
+  return (
+    <div className="relative shrink-0 bg-white" style={{ width, height }}>
+      <canvas ref={ref} className="block size-full" aria-label={`第 ${pageNo} 页`} data-testid="pdf-page" data-rendered={state} />
+      {state === 'failed' && <p className="absolute inset-0 flex items-center justify-center text-[15px] text-[#4b5563]">这一页画不出来</p>}
+    </div>
   )
 }
 
