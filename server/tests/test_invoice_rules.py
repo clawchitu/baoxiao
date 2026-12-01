@@ -500,9 +500,44 @@ def test_skipped_image_amount_follows_text_rule_only(tmp_path, monkeypatch):
     # (1) 文字只有小写一处 + 读到金额相同的二维码 + 有图跳过：二维码不算来源，不填
     p = _pdf(tmp_path, page(daxie=None))
     assert (p.amount, p.reason, p.multi, p.invoice_no) == (None, None, False, NO2)
+    assert (p.check, p.mismatch) == ("ok", [])  # 二维码和文字对得上，只是来源不够两处
     # (2) 大写和小写一致 + 读到金额相同的二维码 + 有图跳过：照文字填
     p = _pdf(tmp_path, page())
     assert (p.amount, p.date, p.invoice_no, p.check, p.mismatch) == ("285.15", "2026-11-20", NO2, "ok", [])
     # (3) 大写和小写一致 + 读到同号、金额不同的二维码 + 有图跳过：不填，红框
     p = _pdf(tmp_path, page(code=f"01,32,,{NO2},300.00,20261120,,X"))
     assert (p.amount, p.check, p.mismatch, p.multi) == (None, "mismatch", ["amount"], False)
+
+
+def test_skipped_image_qr_checked_against_every_text_amount_and_date(tmp_path, monkeypatch):
+    """有图跳过时，读到的二维码和文字里每个金额、开票日期都要比（PR-M Codex 第 5 轮必须修）。"""
+    from .invoice_fixtures import _lines
+
+    monkeypatch.setattr(invoice, "IMAGE_MAX", 1_000_000)
+    big = (f"01,32,,{NO2},285.15,20261120,,X", 48)  # 图文件超过 1 MB：跳过
+
+    def page(code, daxie="auto"):
+        lines = _lines(NO2, "2026年11月20日", "*生产生活服务*住宿费", "269.01", "16.14", "285.15", daxie)
+        return make_pdf(pages=[(lines, [code, big])])
+
+    # 文字只有小写 285.15，二维码 300.00：不填，红框
+    p = _pdf(tmp_path, page(f"01,32,,{NO2},300.00,20261120,,X", daxie=None))
+    assert (p.amount, p.check) == (None, "mismatch") and "amount" in p.mismatch
+    # 金额都对上、二维码日期和开票日期不同：金额照填，日期留文字的，标「日期对不上」
+    p = _pdf(tmp_path, page(f"01,32,,{NO2},285.15,20261121,,X"))
+    assert (p.amount, p.date, p.check, p.mismatch) == ("285.15", "2026-11-20", "mismatch", ["date"])
+    # 号码、金额、日期都对上：ok
+    p = _pdf(tmp_path, page(f"01,32,,{NO2},285.15,20261120,,X"))
+    assert (p.amount, p.check, p.mismatch) == ("285.15", "ok", [])
+
+
+def test_skipped_image_pretax_qr_does_not_veto(tmp_path, monkeypatch):
+    """有图跳过时，二维码是不含税金额（269.01，税额 16.14）：照 decide() 豁免，不否决，
+    照大写和小写填 285.15（PR-M Opus 第 5 轮建议 1）。"""
+    from .invoice_fixtures import _lines
+
+    monkeypatch.setattr(invoice, "IMAGE_MAX", 1_000_000)
+    big = (f"01,32,,{NO2},285.15,20261120,,X", 48)
+    lines = _lines(NO2, "2026年11月20日", "*生产生活服务*住宿费", "269.01", "16.14", "285.15")
+    p = _pdf(tmp_path, make_pdf(pages=[(lines, [f"01,32,,{NO2},269.01,20261120,,X", big])]))
+    assert (p.amount, p.check, p.mismatch) == ("285.15", "ok", [])

@@ -315,9 +315,8 @@ def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
     t = f.totals[0] if len(f.totals) == 1 else None
     qa = q["amount"] if q else None
     ref = t if t is not None else d
-    if qa is not None and ref is not None and qa != ref:
-        if qa == f.subtotal or (f.tax and qa + f.tax == ref):
-            qa = None  # 二维码是不含税金额：不算来源，也不算对不上
+    if qa is not None and _pretax_qr(qa, f, ref):
+        qa = None  # 二维码是不含税金额：不算来源，也不算对不上
     sources = [x for x in (d, t, qa) if x is not None]
     agreed = next((v for v in sources if sources.count(v) >= 2), None)
     if agreed is not None and not ambiguous:
@@ -327,6 +326,12 @@ def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
     if p.mismatch:
         p.check = "mismatch"
     return p
+
+
+def _pretax_qr(qa: Decimal, f: TextFacts, ref: Decimal | None) -> bool:
+    """二维码金额是不含税金额（= 合计行不含税，或 + 税额 = 价税合计）：不算来源，也不算对不上。
+    decide() 和有图跳过时共用。"""
+    return ref is not None and qa != ref and (qa == f.subtotal or bool(f.tax and qa + f.tax == ref))
 
 
 def parse_text(text: str) -> Parsed:
@@ -559,15 +564,23 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
                 return Parsed(reason="unreadable")
             # 金额只照文字规则（大写和小写 / 合计两处一致），读到的二维码金额不算来源（有图没看，可能少了别的来源）；
             # 读到的二维码金额和文字金额对不上：不填，红框（PR-M Codex 第 4 轮必须修）。日期、号码来自文字
+            # 读到的二维码和文字里每个金额（大写、小写 / 合计）、开票日期逐一比：金额对不上不填，
+            # 日期对不上照 decide() 留文字日期；都标红框。不含税的二维码金额照 decide() 豁免。
+            # 号码、金额、日期都能比且都对上才 check=ok（PR-M Codex 第 5 轮必须修、Opus 第 5 轮建议 1）
             p = decide(facts, [])
             if qrs:
-                p.check = "ok"
-                if p.amount is not None and any(q["amount"] != Decimal(p.amount) for q in qrs):
-                    p.amount = None
-                    if "amount" not in p.mismatch:
+                amounts = set(facts.daxie) | set(facts.totals)
+                ref = facts.totals[0] if len(facts.totals) == 1 else facts.daxie[0] if len(facts.daxie) == 1 else None
+                issue = facts.issue_dates[0] if facts.issue_dates else None
+                for q in qrs:
+                    pretax = _pretax_qr(q["amount"], facts, ref)
+                    if not pretax and any(v != q["amount"] for v in amounts) and "amount" not in p.mismatch:
                         p.mismatch.append("amount")
-                if p.mismatch:
-                    p.check = "mismatch"
+                    if issue and q["date"] != issue and "date" not in p.mismatch:
+                        p.mismatch.append("date")
+                if "amount" in p.mismatch:
+                    p.amount = None
+                p.check = "mismatch" if p.mismatch else "ok" if amounts and issue else "none"
             return p
         return decide(facts, qrs)
     except Exception:  # noqa: BLE001
