@@ -47,7 +47,7 @@ def test_category(item, field):
 def test_parse_text_fields():
     text = (
         "发票号码：00011122233344455566\n开票日期：2026年1月5日\n"
-        "*经营租赁*通行费  10.00\n价税合计（大写） 壹拾元整 （小写）¥1,010.30"
+        "*经营租赁*通行费  10.00\n价税合计（大写） 壹仟零壹拾圆叁角 （小写）¥1,010.30"
     )
     p = invoice.parse_text(text)
     assert (p.invoice_no, p.date, p.amount, p.item, p.category) == (
@@ -60,22 +60,27 @@ def test_parse_text_fields():
     assert invoice.parse_text("随便一段字").json()["invoice_no"] is None
 
 
+def _decide(text: str, qr: str | None):
+    q = invoice.parse_qr(qr) if qr else None
+    return invoice.decide(invoice.text_facts(text), [q] if q else [])
+
+
 def test_qr_cross_check():
-    text = "合 计 ¥269.01 ¥16.14 （小写）¥285.15"
-    base = invoice.Parsed(invoice_no=NO, date="2026-11-23", amount="285.15")
-    # 二维码金额是价税合计、或是不含税金额，都算对上
+    text = f"发票号码：{NO}\n开票日期：2026年11月23日\n合 计 ¥269.01 ¥16.14\n贰佰捌拾伍圆壹角伍分 （小写）¥285.15"
+    # 二维码金额是价税合计、或是不含税金额（不算来源，也不算对不上）
     for amt in ("285.15", "269.01"):
-        qr = invoice.parse_qr(f"01,32,,{NO},{amt},20261123,,X")
-        p = invoice.cross_check(invoice.Parsed(**base.json()), qr, text)
-        assert (p.check, p.mismatch) == ("ok", []), amt
-    # 税额、或别的 ¥ 数不算对上（PR #11 Codex 建议 1）
-    p = invoice.cross_check(invoice.Parsed(**base.json()), invoice.parse_qr(f"01,32,,{NO},16.14,20261123,,X"), text)
-    assert (p.check, p.mismatch) == ("mismatch", ["amount"])
-    qr = invoice.parse_qr("01,32,,99999999999999999999,300.00,20261124,,X")
-    p = invoice.cross_check(invoice.Parsed(**base.json()), qr, text)
-    assert p.check == "mismatch" and p.mismatch == ["invoice_no", "date", "amount"]
+        p = _decide(text, f"01,32,,{NO},{amt},20261123,,X")
+        assert (p.amount, p.check, p.mismatch) == ("285.15", "ok", []), amt
+    # 税额、或别的数不算对上（PR #11 Codex 建议 1）：大写和小写两处一致照填，红框
+    p = _decide(text, f"01,32,,{NO},16.14,20261123,,X")
+    assert (p.amount, p.check, p.mismatch) == ("285.15", "mismatch", ["amount"])
+    p = _decide(text, f"01,32,,{NO},300.00,20261124,,X")
+    assert p.check == "mismatch" and p.mismatch == ["date", "amount"] and p.amount == "285.15"
+    # 二维码号码和文字号码不同：可能是两张票，什么都不填（PR-M Codex 必须修 1）
+    p = _decide(text, "01,32,,99999999999999999999,285.15,20261123,,X")
+    assert p.multi and (p.amount, p.date, p.invoice_no) == (None, None, None)
     assert invoice.parse_qr("https://example.com") is None
-    assert invoice.cross_check(invoice.Parsed(**base.json()), None, text).check == "none"
+    assert _decide(text, None).check == "none"
 
 
 def _parse(c, data: bytes, name="发票.pdf", **params):
@@ -94,6 +99,8 @@ def test_parse_pdf_with_qr(user_a):
         "category": "amt_lodging",
         "check": "ok",
         "mismatch": [],
+        "multi": False,
+        "reason": None,
         "duplicate": None,
     }
 
@@ -149,11 +156,12 @@ def test_duplicate_and_isolation(user_a, user_b):
     assert _parse(a, make_pdf(), exclude=str(uuid.uuid4()))  # 不相干的 exclude 不影响
 
 
-def test_synthetic_fixture_file_matches_builder():
-    """镜像自检用的 tests/fixtures/invoice_synthetic.pdf 就是 make_pdf() 的输出。"""
-    from pathlib import Path
+def test_synthetic_fixture_files_match_builder():
+    """镜像自检和 e2e 用的 tests/fixtures/invoice_synth*.pdf 就是 e2e_fixtures() 的输出。"""
+    from .invoice_fixtures import e2e_fixtures
 
-    assert (Path(__file__).parent / "fixtures" / "invoice_synthetic.pdf").read_bytes() == make_pdf()
+    for name, data in e2e_fixtures().items():
+        assert (Path(__file__).parent / "fixtures" / name).read_bytes() == data, name
     assert QR_OK.split(",")[3] == NO
 
 
@@ -227,15 +235,3 @@ def test_zip64_locator_outside_tail_rejected(tmp_path):
         path = tmp_path / f"z64-{comment_len}.ofd"
         path.write_bytes(bytes(raw))
         assert not zip_dir_ok(path), comment_len
-
-
-def test_real_lodging_invoice(tmp_path):
-    """真实的数电普票（住宿，价税合计 285.15，不含税 269.01，2026-11-23）：负责人同意原件入库当夹具。
-    文字层和二维码都要读对，二维码金额是价税合计，核对通过。"""
-    path = Path(__file__).parent / "fixtures" / "invoice_real_lodging.pdf"
-    p = invoice.parse_file(path, "pdf", tmp_path)
-    assert p.amount == "285.15"
-    assert p.date == "2026-11-23"
-    assert p.category == "amt_lodging"
-    assert p.invoice_no == "26322000009714071326"
-    assert p.check == "ok" and p.mismatch == []

@@ -315,24 +315,30 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
  * 新增用客户端 id：失败后重试用同一个 id，服务端不会记两笔。
  * 上一次其实存上了（只是没收到响应）、用户又改了内容再点保存时，POST 会返回旧的那条：这时再 PUT 一次，存成现在的内容。
  */
+export async function saveEntry(id: string, existing: boolean, body: EntryInput): Promise<Entry> {
+  const put = () => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body })
+  if (existing) return put()
+  const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
+  return sameAsInput(created, body) ? created : put()
+}
+
 export function useSaveEntry(id: string, existing: boolean) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (body: EntryInput) => {
-      const put = () => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body })
-      if (existing) return put()
-      const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
-      return sameAsInput(created, body) ? created : put()
-    },
+    mutationFn: (body: EntryInput) => saveEntry(id, existing, body),
     onSuccess: () => invalidateLedger(qc),
     meta: { inline: true },
   })
 }
 
+export function deleteEntry(id: string): Promise<void> {
+  return api<void>(`/entries/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 export function useDeleteEntry(id: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => api<void>(`/entries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    mutationFn: () => deleteEntry(id),
     onSuccess: () => {
       qc.removeQueries({ queryKey: keys.entry(id) })
       invalidateLedger(qc)
@@ -400,6 +406,10 @@ export interface InvoiceParse {
   /** ok：二维码和票面对上；mismatch：有对不上的（mismatch 里列出）；none：没有可核对的二维码 */
   check: 'ok' | 'mismatch' | 'none'
   mismatch: ('invoice_no' | 'amount' | 'date')[]
+  /** 一个文件里有多张票（或文字和二维码的发票号码不同）：其余都是空的，提示拆开再传 */
+  multi: boolean
+  /** 没读完整个文件、没法排除多张票，什么都没填：pages 超过 20 页；unreadable 读不全（扫描件、太大、坏文件） */
+  reason: 'pages' | 'unreadable' | null
   /** 自己已传过同一个发票号码的发票（最早那张挂的记账） */
   duplicate: { entry_id: string; date: string; client: string | null; region: string | null } | null
 }
@@ -425,6 +435,31 @@ export async function parseInvoice(file: Blob & { name: string }, exclude?: stri
   }
   if (!res.ok) throw new ApiError(res.status, 'http', `识别失败（${res.status}）`)
   return (await res.json()) as InvoiceParse
+}
+
+/** 排队逐张识别（服务端同时最多 2 个识别，一次选很多张时别把它打满）：前一张回来（或失败）再发下一张 */
+let parseChain: Promise<unknown> = Promise.resolve()
+/** 排队里每一张最多等这么久：请求本身卡住（超时信号没生效）也不会让后面的一直「正在识别」（PR-M Opus 老问题 1） */
+export const PARSE_QUEUE_TIMEOUT_MS = PARSE_TIMEOUT_MS + 5_000
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new ApiError(0, 'timeout', '识别超时')), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      },
+    )
+  })
+}
+export function parseInvoiceQueued(file: Blob & { name: string }, exclude?: string): Promise<InvoiceParse> {
+  const p = parseChain.then(() => withTimeout(parseInvoice(file, exclude), PARSE_QUEUE_TIMEOUT_MS))
+  parseChain = p.catch(() => undefined)
+  return p
 }
 
 export function uploadAttachment(

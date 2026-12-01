@@ -67,6 +67,14 @@ jobs:
           # 合成发票（虚构数据，tests/invoice_fixtures.py）：文字层和二维码都要认出来且对上
           jq -e '.invoice_no == "12345678901234567890" and .date == "2026-11-23" and .amount == "285.15"
                  and .category == "amt_lodging" and .check == "ok"' /tmp/inv.json
+          # 三张真票（已脱敏，tests/fixtures/redact_real.py）：镜像里的 poppler 版本也要读对（PR-M）
+          for f in lodging:285.15:2026-11-23:amt_lodging airline:780.00:2026-11-04:amt_transport ctrip:777.00:2026-11-18:amt_transport; do
+            IFS=: read -r name amt day cat <<< "$f"
+            docker cp "server/tests/fixtures/invoice_real_$name.pdf" "bxi:/tmp/$name.pdf"
+            docker exec bxi python -m app.invoice "/tmp/$name.pdf" | tee "/tmp/$name.json"
+            jq -e --arg a "$amt" --arg d "$day" --arg c "$cat" \
+              '.amount == $a and .date == $d and .category == $c and .check == "ok" and .multi == false' "/tmp/$name.json"
+          done
           peak=$(docker exec bxi cat /sys/fs/cgroup/memory.peak)
           echo "memory.peak: $((peak / 1024 / 1024)) MB"
           test "$peak" -lt $((200 * 1024 * 1024))

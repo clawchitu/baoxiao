@@ -123,9 +123,9 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
    * 删成功才从列表里拿掉；网络不通删不掉就留着并提示，免得用户以为去掉了、实际还计在单据张数里。
    */
   const discard = useCallback(
-    async (key: string) => {
+    async (key: string): Promise<boolean> => {
       const it = ref.current.find((x) => x.key === key)
-      if (!it || it.status === 'uploading') return
+      if (!it || it.status === 'uploading') return false
       if (it.status === 'failed' && !it.fatal) {
         patch(key, { error: '正在删除…' })
         try {
@@ -133,10 +133,11 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
           invalidateLedger(qc)
         } catch (e) {
           patch(key, { error: `删不掉：${errorMessage(e)}` })
-          return
+          return false
         }
       }
       remove(key)
+      return true
     },
     [patch, remove, qc],
   )

@@ -1,14 +1,23 @@
-"""电子发票（PDF、OFD）识别：读文字层填表，PDF 再用二维码核对（黄总 12/1 反馈，PR-G）。
+"""电子发票（PDF、OFD）识别：读文字层填表，PDF 再用二维码核对（PR-G；PR-M 改成不分票种的通用规则）。
 
 不用 AI、不调云接口，全在本机：
-- PDF：`pdftotext -layout`（poppler）读前 2 页文字；`pdfimages` 抽第 1 页的图，zxing-cpp 认二维码。
+- PDF：`pdfinfo` 读页数，`pdftotext -layout`（poppler）读最多 20 页文字；`pdfimages` 抽这些页的图，zxing-cpp 认二维码。
   子进程都有超时（10 秒），同时最多 2 个识别在跑（容器 256 MB，子进程也算在里面）。
 - OFD：ZIP 包，读 `Doc_*/Pages/Page_*/Content.xml` 里的 TextCode；解压总量有上限（防 ZIP 炸弹），
   带 DOCTYPE / ENTITY 的 XML 直接不读（不展开实体）。
 - 认不出就返回空结果，不报错：用户照常手填。
 
-字段：发票号码、开票日期、价税合计（小写）、项目名称（`*生产生活服务*住宿费` 取最后一段）→ 类别。
-二维码内容 `01,32,,发票号码,金额,YYYYMMDD,,校验码`：金额可能是价税合计，也可能是不含税金额，两种都算对上。
+通用规则（PR-M，黄总 12/1 10:54；不按票种写模板）：
+1. 金额要两个来源对得上才填：①大写金额；②文字里的价税合计（小写）、行程单的「合计 CNY」、铁路客票的票价；
+   ③二维码金额。只有一个来源 → 不填。来源之间有对不上的 → mismatch 红框（有两个一致的照填那个，没有就不填）。
+2. 二维码先校验格式（首段 01、票种两位数字、号码 / 金额 / 日期合法），不合格当没读到。
+3. 二维码金额 = 不含税合计、或 + 税额 = 价税合计 → 二维码是不含税金额：不算来源，也不算对不上。
+   数电票（含航空行程单）二维码是价税合计，旧版电子普票 / 纸票的二维码可能是不含税。
+4. 「合计」只认行程单那种「合计 CNY」，不认普通发票「合 计 ¥不含税 ¥税额」那行，也不取最大的数。
+5. 一个文件里有多张票（文字、二维码里不止一个发票号码，含文字和二维码号码不同）→ 什么都不填，multi=True；
+   超过 20 页或没读全 → 没法排除多张票，也什么都不填，reason 说明原因。同一种金额来源读出不同的数 → 不填，红框。
+6. 类别：先看项目名称星号里的简称，再看后面的名称，再看行程单 / 铁路客票抬头；不全文搜（销售方名称会带偏）。
+7. 日期：行程单 / 铁路客票取第一段的乘机 / 乘车日期，否则开票日期（文字优先，二维码兜底）。
 """
 
 from __future__ import annotations
@@ -34,18 +43,20 @@ TIMEOUT = 10
 TEXT_MAX = 1024 * 1024  # 文字层最多读 1 MB
 IMAGE_MAX = 4 * 1024 * 1024  # 抽出来的单张图超过 4 MB 不认（发票二维码只有几十 KB）
 IMAGE_PIXELS_MAX = 4_000_000  # pdfimages -list 里有比这大的图就不抽（PR #11 Opus 建议 1）
-IMAGE_COUNT_MAX = 50
+IMAGE_COUNT_MAX = 120  # 20 页 × 每页二维码、印章、徽标及其蒙版
+PAGE_MAX = 20  # 多张票要看全每一页：最多读 20 页，再多就不自动填（PR-M Codex 必须修 2）
+LINE_MAX = 2000  # 每行最多看这么多字：正则不会在超长行上耗时（PR-M Codex 必须修 3）
 CHILD_AS = 256 * 1024 * 1024  # 子进程地址空间上限
 CHILD_FSIZE = 16 * 1024 * 1024  # 子进程单个输出文件上限
 OFD_TOTAL_MAX = 20 * 1024 * 1024  # OFD 解压后总量上限
 OFD_PAGE_MAX = 2 * 1024 * 1024  # 单页 Content.xml 上限
 _slots = threading.BoundedSemaphore(2)
 
-# 类别：按项目名称最后一段里的关键字，先匹配先得；都不像就留空让用户选
+# 类别：按关键字，先匹配先得；都不像就留空（前端先记在办公费）
 CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
-    ("amt_lodging", ("住宿",)),
+    ("amt_lodging", ("住宿", "酒店")),
     ("amt_entertain", ("餐饮",)),
-    ("amt_transport", ("运输", "客运", "机票", "火车", "通行费", "车票", "航空")),
+    ("amt_transport", ("运输", "客运", "机票", "火车", "铁路", "车票", "航空", "通行", "停车", "加油", "汽油", "柴油")),
     ("amt_office", ("办公", "文具", "纸制品", "耗材", "印刷")),
 ]
 
@@ -54,11 +65,13 @@ CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
 class Parsed:
     invoice_no: str | None = None
     date: str | None = None  # YYYY-MM-DD
-    amount: str | None = None  # 价税合计（小写），两位小数
-    item: str | None = None  # 项目名称最后一段，如「住宿费」
+    amount: str | None = None  # 价税合计（小写），两位小数；两个来源对不上或只有一个来源时为空
+    item: str | None = None  # 项目名称星号后面那段，如「住宿费」
     category: str | None = None  # amt_transport / amt_lodging / amt_entertain / amt_office
-    check: str = "none"  # ok：二维码和文字对上；mismatch：有对不上的；none：没有二维码可核对
+    check: str = "none"  # ok：二维码和文字对上；mismatch：有对不上的（含文字自己对不上）；none：没二维码
     mismatch: list[str] = field(default_factory=list)  # invoice_no / amount / date
+    multi: bool = False  # 一个文件里有多张票（或号码对不上）：什么都不填，前端提示拆开再传
+    reason: str | None = None  # 没读完整个文件、没法确认是不是只有一张票时什么都不填：pages 页数太多；unreadable 读不全
 
     def json(self) -> dict:
         return asdict(self)
@@ -75,9 +88,10 @@ def category_of(item: str | None) -> str | None:
 
 def _money(raw: str) -> Decimal | None:
     try:
-        return Decimal(raw.replace(",", "")).quantize(Decimal("0.01"))
+        v = Decimal(raw.replace(",", "")).quantize(Decimal("0.01"))
     except InvalidOperation:
         return None
+    return v if v.is_finite() else None
 
 
 def _date(y: str, m: str, d: str) -> str | None:
@@ -87,65 +101,228 @@ def _date(y: str, m: str, d: str) -> str | None:
         return None
 
 
-_NO = re.compile(r"发票号码\s*[:：]?\s*(\d{8,20})")
-_DATE = re.compile(r"开票日期\s*[:：]?\s*(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})")
-_TOTAL = re.compile(r"[（(]\s*小\s*写\s*[)）]\s*[¥￥]?\s*(\d[\d,]*\.\d{1,2})")
-_ITEM = re.compile(r"\*[^*\s]+\*([^\s*]+)")
-_SUBTOTAL = re.compile(r"(?<!税)合\s*计\s*[¥￥]\s*(\d[\d,]*\.\d{1,2})")  # 「合 计 ¥269.01 ¥16.14」的第一个
+_DIGITS = {"零": 0, "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5, "陆": 6, "柒": 7, "捌": 8, "玖": 9}
+_UNITS = {"拾": 10, "佰": 100, "仟": 1000}
+# 圆前面的整数部分可以没有（「伍角整」）；零角、零分照认（「壹佰圆零角伍分」「壹佰圆零伍分」）
+_DAXIE = re.compile(
+    r"(?=[零壹贰叁肆伍陆柒捌玖拾佰仟万亿])(?:([零壹贰叁肆伍陆柒捌玖拾佰仟万亿]{1,20})[圆元])?(?:([零壹贰叁肆伍陆柒捌玖])角)?零?(?:([零壹贰叁肆伍陆柒捌玖])分)?([整正])?"
+)
 
 
-def parse_text(text: str) -> Parsed:
-    p = Parsed()
-    if m := _NO.search(text):
-        p.invoice_no = m.group(1)
-    if m := _DATE.search(text):
-        p.date = _date(*m.groups())
-    if (m := _TOTAL.search(text)) and (v := _money(m.group(1))) is not None:
-        p.amount = str(v)
+def _daxie_int(s: str) -> int | None:
+    total = section = num = 0
+    for ch in s:
+        if ch in _DIGITS:
+            num = _DIGITS[ch]
+        elif ch in _UNITS:
+            if num == 0 and ch != "拾":
+                return None
+            section += (num or 1) * _UNITS[ch]
+            num = 0
+        elif ch == "万":
+            total += (section + num) * 10_000
+            section = num = 0
+        else:  # 亿
+            total = (total + section + num) * 100_000_000
+            section = num = 0
+    return total + section + num
+
+
+def daxie_amounts(text: str) -> list[Decimal]:
+    """大写金额（壹贰叁… 圆 角 分 整）→ 数字，去重保序。要以 整/正/角/分 收尾，免得把「万元」这类字眼当金额。"""
+    out: list[Decimal] = []
+    for m in _DAXIE.finditer(re.sub(r"\s+", "", text)):
+        whole, jiao, fen, zheng = m.groups()
+        whole = whole or ""
+        if not (zheng or jiao or fen) or not any(c in "壹贰叁肆伍陆柒捌玖" for c in whole + (jiao or "") + (fen or "")):
+            continue
+        if not whole and zheng and not (jiao or fen):
+            continue
+        n = _daxie_int(whole)
+        if n is None:
+            continue
+        v = Decimal(n) + Decimal(_DIGITS[jiao] if jiao else 0) / 10 + Decimal(_DIGITS[fen] if fen else 0) / 100
+        v = v.quantize(Decimal("0.01"))
+        if v > 0 and v not in out:
+            out.append(v)
+    return out
+
+
+_AMT = r"(?<![\d,.])(\d[\d,]{0,15}\.\d{2})(?!\d)"
+# 只认票头那种「发票号码」：前面紧挨着汉字的（备注里「原发票号码」「红冲蓝字数电发票号码」）不算（PR-M Opus 建议 4）
+_NO = re.compile(r"(?<![\u4e00-\u9fff])发票号码\s*(?:[:：]\s*)?(\d{8,20})(?!\d)")
+_YMD = r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+_ISSUE = re.compile(r"(?:开票|填开)日期\s*(?:[:：]\s*)?(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})")
+_TRAVEL_LABEL = re.compile(r"(?:乘机|乘车)日期\s*(?:[:：]\s*)?" + _YMD)
+_TOTAL = re.compile(r"[（(]\s*小\s*写\s*[)）]\s*(?:[¥￥]\s*)?" + _AMT)
+# 同一行里的「合计 CNY 780.00」；不跨行（表头「合计」下一行第一个数是票价，PR-M 自审建议 1）
+_CNY_TOTAL = re.compile(r"(?<![税价])合[ \t]*计[ \t]*(?:[:：][ \t]*)?CNY[ \t]*" + _AMT)
+_RAIL_FARE = re.compile(r"票\s*价\s*(?:[:：]\s*)?[¥￥]\s*" + _AMT)
+_ITEM = re.compile(r"\*([^*\s]+)\*([^\s*]*)")
+# 普通发票「合 计 ¥不含税 ¥税额」那行：只用来认二维码是不是不含税金额，不当价税合计
+_SUBTOTAL = re.compile(r"(?<![税价])合\s*计\s*[¥￥]\s*" + _AMT + r"\s+[¥￥]\s*" + _AMT)
+
+
+@dataclass
+class TextFacts:
+    """文字层里读到的东西（都去重保序），交给 decide() 按通用规则定结果。"""
+
+    numbers: list[str] = field(default_factory=list)
+    issue_dates: list[str] = field(default_factory=list)
+    travel_date: str | None = None
+    daxie: list[Decimal] = field(default_factory=list)
+    totals: list[Decimal] = field(default_factory=list)
+    subtotal: Decimal | None = None
+    tax: Decimal | None = None
+    abbr: str | None = None  # 项目名称星号里的简称，如「运输服务」
+    item: str | None = None
+    kind: str = "general"  # itinerary（行程单）/ rail（铁路客票）/ general
+
+
+def _add(xs: list, v) -> None:
+    if v is not None and v not in xs:
+        xs.append(v)
+
+
+def _column_total(lines: list[str]) -> list[Decimal]:
+    """行程单表格：表头一行「票价 燃油附加费 … 合计」，下一两行是「CNY 587.16 … CNY 780.00」。合计取同一列的值；
+    表头列数和值的个数对不上时，「合计」在最后一列就取最后一个 CNY 值。取到的数要不小于同一行别的 CNY 数。"""
+    out: list[Decimal] = []
+    for i, ln in enumerate(lines):
+        compact = re.sub(r"\s+", "", ln)
+        if "合计" not in compact or "价税合计" in compact or re.search(r"\d", ln):
+            continue
+        heads = ln.split()
+        idx = heads.index("合计") if "合计" in heads else (len(heads) - 1 if compact.endswith("合计") else None)
+        if idx is None:
+            continue
+        for nxt in [x for x in lines[i + 1 : i + 4] if x.strip()][:2]:
+            # 数字都从一串数字的开头匹配、长度有上限：长数字行上不会每个位置都重扫一遍
+            toks = re.findall(r"CNY\s{0,3}\d[\d,]{0,15}\.\d{2}|(?<![\d.])\d{1,3}(?:\.\d{1,4})?%|免税|不征税", nxt)
+            cny = [_money(t[3:].strip()) for t in toks if t.startswith("CNY")]
+            if len(cny) < 2:
+                continue
+            if len(toks) == len(heads):
+                pick = toks[idx]
+            elif idx == len(heads) - 1:
+                pick = toks[-1]
+            else:
+                break
+            v = _money(pick[3:].strip()) if pick.startswith("CNY") else None
+            if v is not None and all(c is not None and c <= v for c in cny):
+                _add(out, v)
+            break
+    return out
+
+
+def text_facts(text: str) -> TextFacts:
+    f = TextFacts()
+    text = "\n".join(ln[:LINE_MAX] for ln in text[:TEXT_MAX].splitlines())
+    compact = re.sub(r"\s+", "", text)
+    if "行程单" in compact:
+        f.kind = "itinerary"
+    elif "铁路电子客票" in compact:
+        f.kind = "rail"
+    for m in _NO.finditer(text):
+        _add(f.numbers, m.group(1))
+    issue_spans = []
+    for m in _ISSUE.finditer(text):
+        _add(f.issue_dates, _date(*m.groups()))
+        issue_spans.append(m.span())
+    if f.kind != "general":
+        if m := _TRAVEL_LABEL.search(text):
+            f.travel_date = _date(*m.groups())
+        else:
+            for m in re.finditer(_YMD, text):
+                if not any(a <= m.start() < b for a, b in issue_spans) and (d := _date(*m.groups())):
+                    f.travel_date = d
+                    break
+    f.daxie = daxie_amounts(text)
+    for m in _TOTAL.finditer(text):
+        _add(f.totals, _money(m.group(1)))
+    for m in _CNY_TOTAL.finditer(text):
+        _add(f.totals, _money(m.group(1)))
+    for v in _column_total(text.splitlines()):
+        _add(f.totals, v)
+    if f.kind == "rail":
+        for m in _RAIL_FARE.finditer(text):
+            _add(f.totals, _money(m.group(1)))
+    if m := _SUBTOTAL.search(text):
+        f.subtotal, f.tax = _money(m.group(1)), _money(m.group(2))
     if m := _ITEM.search(text):
-        p.item = m.group(1)
-        p.category = category_of(p.item)
-    return p
+        f.abbr, f.item = m.group(1), m.group(2) or None
+    return f
+
+
+def category_for(f: TextFacts) -> str | None:
+    """星号里的简称 → 后面的项目名 → 行程单 / 铁路客票抬头。"""
+    for s in (f.abbr, f.item):
+        if c := category_of(s):
+            return c
+    return "amt_transport" if f.kind != "general" else None
 
 
 def parse_qr(raw: str) -> dict | None:
-    """`01,32,,发票号码,金额,YYYYMMDD,,校验码` → {invoice_no, amount, date}；不是这个格式返回 None。"""
+    """发票二维码 → {invoice_no, amount, date}；格式不对（任何一项不合法）返回 None，当没读到。
+    数电票 `01,票种,,20 位发票号码,金额,YYYYMMDD,,校验码`；
+    旧版电子普票 `01,票种,发票代码,8 位号码,金额,YYYYMMDD,校验码,…`。"""
     parts = raw.strip().split(",")
-    if len(parts) < 6 or not parts[3].isdigit():
+    if len(parts) < 7 or parts[0] != "01" or not re.fullmatch(r"\d{2}", parts[1]):
         return None
-    d = parts[5]
-    return {
-        "invoice_no": parts[3],
-        "amount": _money(parts[4]) if parts[4] else None,
-        "date": _date(d[:4], d[4:6], d[6:8]) if len(d) == 8 and d.isdigit() else None,
-    }
+    code, no, amt, d = parts[2], parts[3], parts[4], parts[5]
+    if code == "":
+        if not re.fullmatch(r"\d{20}", no):
+            return None
+    elif not (re.fullmatch(r"\d{10}|\d{12}", code) and re.fullmatch(r"\d{8}", no)):
+        return None
+    if not re.fullmatch(r"\d{1,9}\.\d{2}", amt) or Decimal(amt) <= 0:
+        return None
+    date = _date(d[:4], d[4:6], d[6:8]) if re.fullmatch(r"\d{8}", d) else None
+    if date is None:
+        return None
+    return {"invoice_no": no, "amount": Decimal(amt), "date": date}
 
 
-def cross_check(p: Parsed, qr: dict | None, text: str) -> Parsed:
-    """二维码和文字层核对；文字层缺的号码、日期用二维码补。二维码金额等于价税合计或不含税金额（「合 计」那行的
-    第一个 ¥ 金额）都算对上；税额等别的数不算（PR #11 Codex 建议 1）。"""
-    if qr is None:
-        return p
-    p.check = "ok"
-    if qr["invoice_no"]:
-        if p.invoice_no is None:
-            p.invoice_no = qr["invoice_no"]
-        elif p.invoice_no != qr["invoice_no"]:
-            p.mismatch.append("invoice_no")
-    if qr["date"]:
-        if p.date is None:
-            p.date = qr["date"]
-        elif p.date != qr["date"]:
-            p.mismatch.append("date")
-    if qr["amount"] is not None and p.amount is not None:
-        ok = {Decimal(p.amount)}
-        if m := _SUBTOTAL.search(text):
-            ok.add(_money(m.group(1)))
-        if qr["amount"] not in ok:
-            p.mismatch.append("amount")
+def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
+    """按通用规则把文字和二维码合成结果（见文件开头）。"""
+    # 文字和二维码里出现不止一个发票号码（包括文字号码和二维码号码不同）：可能是两张票拼的，什么都不填、不拼字段
+    if len({q["invoice_no"] for q in qrs} | set(f.numbers)) > 1:
+        return Parsed(multi=True)
+    q = qrs[0] if qrs else None
+    p = Parsed(check="ok" if q else "none", item=f.item)
+    p.category = category_for(f)
+
+    text_no = f.numbers[0] if f.numbers else None
+    p.invoice_no = q["invoice_no"] if q else text_no
+
+    issue = f.issue_dates[0] if f.issue_dates else None
+    if q and issue and issue != q["date"]:
+        p.mismatch.append("date")
+    p.date = f.travel_date or issue or (q["date"] if q else None)
+
+    # 同一种来源读出不同的数（版式怪、或多张票只读到一个号码）：不填，红框
+    ambiguous = len(f.daxie) > 1 or len(f.totals) > 1
+    d = f.daxie[0] if len(f.daxie) == 1 else None
+    t = f.totals[0] if len(f.totals) == 1 else None
+    qa = q["amount"] if q else None
+    ref = t if t is not None else d
+    if qa is not None and ref is not None and qa != ref:
+        if qa == f.subtotal or (f.tax and qa + f.tax == ref):
+            qa = None  # 二维码是不含税金额：不算来源，也不算对不上
+    sources = [x for x in (d, t, qa) if x is not None]
+    agreed = next((v for v in sources if sources.count(v) >= 2), None)
+    if agreed is not None and not ambiguous:
+        p.amount = str(agreed)
+    if len(set(sources)) > 1 or ambiguous:
+        p.mismatch.append("amount")
     if p.mismatch:
         p.check = "mismatch"
     return p
+
+
+def parse_text(text: str) -> Parsed:
+    """只有文字（OFD、没读到二维码的 PDF）：同一套规则，金额要大写和合计两处一致。"""
+    return decide(text_facts(text), [])
 
 
 # ---------------------------------------------------------------------------
@@ -189,18 +366,30 @@ def _read(path: Path) -> str:
         return ""
 
 
-def pdf_text(path: Path, workdir: Path) -> str:
+def pdf_pages(path: Path, workdir: Path) -> int | None:
+    """`pdfinfo` 读页数；读不出返回 None。"""
+    with tempfile.TemporaryDirectory(dir=workdir) as d:
+        out = Path(d) / "info.txt"
+        if not _run(["pdfinfo", str(path)], stdout=out, fsize=64 * 1024):
+            return None
+        m = re.search(r"^Pages:\s{1,20}(\d{1,6})\s*$", _read(out), re.MULTILINE)
+        return int(m.group(1)) if m else None
+
+
+def pdf_text(path: Path, workdir: Path) -> tuple[str, bool]:
+    """前 PAGE_MAX 页的文字和「读全了没有」（超时、出错、超过 1 MB 被截断都算没读全）。"""
     with tempfile.TemporaryDirectory(dir=workdir) as d:
         out = Path(d) / "t.txt"
-        # 文字超过上限时 pdftotext 会被 SIGXFSZ 停掉；前面那部分照样能用
-        _run(["pdftotext", "-layout", "-enc", "UTF-8", "-l", "2", str(path), "-"], stdout=out, fsize=TEXT_MAX)
-        return _read(out)
+        ok = _run(
+            ["pdftotext", "-layout", "-enc", "UTF-8", "-l", str(PAGE_MAX), str(path), "-"], stdout=out, fsize=TEXT_MAX
+        )
+        return _read(out), ok and out.stat().st_size < TEXT_MAX
 
 
 def _images_small(path: Path, d: str) -> bool:
-    """`pdfimages -list` 看第 1 页：图不多、没有特别大的才抽（发票只有二维码、印章几张小图）。"""
+    """`pdfimages -list` 看前 PAGE_MAX 页：图不多、没有特别大的才抽（发票只有二维码、印章几张小图）。"""
     lst = Path(d) / "list.txt"
-    if not _run(["pdfimages", "-list", "-f", "1", "-l", "1", str(path)], stdout=lst, fsize=256 * 1024):
+    if not _run(["pdfimages", "-list", "-f", "1", "-l", str(PAGE_MAX), str(path)], stdout=lst, fsize=256 * 1024):
         return False
     rows = [x.split() for x in _read(lst).splitlines()[2:] if x.strip()]
     if len(rows) > IMAGE_COUNT_MAX:
@@ -238,11 +427,14 @@ def _gray(path: Path) -> tuple[bytes, int, int] | None:
     return bytes(out), w, h
 
 
-def pdf_qr(path: Path, workdir: Path) -> str | None:
+def pdf_qrs(path: Path, workdir: Path) -> list[dict] | None:
+    """前 PAGE_MAX 页图里格式合格的发票二维码（parse_qr 的结果），按发票号码去重。多于一个号码 = 多张票。
+    图太多、太大或抽图失败返回 None（没法确认是不是只有一张票）。"""
     import zxingcpp
 
+    found: list[dict] = []
     with tempfile.TemporaryDirectory(dir=workdir) as d:
-        if not _images_small(path, d) or not _run(["pdfimages", "-f", "1", "-l", "1", str(path), f"{d}/i"]):
+        if not _images_small(path, d) or not _run(["pdfimages", "-f", "1", "-l", str(PAGE_MAX), str(path), f"{d}/i"]):
             return None
         for f in sorted(Path(d).glob("i-*")):
             if f.stat().st_size > IMAGE_MAX:
@@ -251,13 +443,14 @@ def pdf_qr(path: Path, workdir: Path) -> str | None:
             if g is None or g[1] < 21 or g[2] < 21:
                 continue
             try:
-                found = zxingcpp.read_barcodes(memoryview(g[0]).cast("B", (g[2], g[1])))
+                codes = zxingcpp.read_barcodes(memoryview(g[0]).cast("B", (g[2], g[1])))
             except Exception:  # noqa: BLE001 —— 认不出就算了
                 continue
-            for b in found:
-                if parse_qr(b.text):
-                    return b.text
-    return None
+            for c in codes:
+                q = parse_qr(c.text)
+                if q and all(x["invoice_no"] != q["invoice_no"] for x in found):
+                    found.append(q)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -267,28 +460,39 @@ def pdf_qr(path: Path, workdir: Path) -> str | None:
 _PAGE = re.compile(r"^Doc_\d+/Pages/Page_\d+/Content\.xml$", re.IGNORECASE)
 
 
-def ofd_text(path: Path) -> str:
+def _page_no(name: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d{1,6}", name))
+
+
+def ofd_read(path: Path) -> tuple[str, str | None]:
+    """所有页的 TextCode 文字和没读全的原因（pages：超过 PAGE_MAX 页；unreadable：坏包、超限、带 DOCTYPE 的页）。"""
     if not zip_dir_ok(path):
-        return ""
+        return "", "unreadable"
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
             if sum(i.file_size for i in infos) > OFD_TOTAL_MAX:
-                return ""
-            pages = sorted((i for i in infos if _PAGE.match(i.filename)), key=lambda i: i.filename)[:2]
+                return "", "unreadable"
+            pages = sorted((i for i in infos if _PAGE.match(i.filename)), key=lambda i: _page_no(i.filename))
+            if len(pages) > PAGE_MAX:
+                return "", "pages"
             lines: list[str] = []
             for i in pages:
                 if i.file_size > OFD_PAGE_MAX:
-                    continue
+                    return "", "unreadable"
                 with zf.open(i) as f:
                     raw = f.read(OFD_PAGE_MAX + 1)
                 if len(raw) > OFD_PAGE_MAX or b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
-                    continue
+                    return "", "unreadable"
                 root = ElementTree.fromstring(raw)
                 lines += [el.text or "" for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "TextCode"]
-            return "\n".join(lines)
+            return "\n".join(lines), None
     except (zipfile.BadZipFile, OSError, ElementTree.ParseError, ValueError, RuntimeError):
-        return ""
+        return "", "unreadable"
+
+
+def ofd_text(path: Path) -> str:
+    return ofd_read(path)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -301,14 +505,22 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
     if not _slots.acquire(blocking=wait):
         return Parsed()
     try:
+        # 多张票要看全每一页才能排除：页数太多、读不全就什么都不填，告诉前端原因（PR-M Codex 必须修 2）
         if ext == "ofd":
-            return parse_text(ofd_text(path))
-        text = pdf_text(path, workdir)
-        p = parse_text(text)
-        if with_qr:
-            raw = pdf_qr(path, workdir)
-            p = cross_check(p, parse_qr(raw) if raw else None, text)
-        return p
+            text, reason = ofd_read(path)
+            return Parsed(reason=reason) if reason else parse_text(text)
+        pages = pdf_pages(path, workdir)
+        if pages is None:
+            return Parsed(reason="unreadable")
+        if pages > PAGE_MAX:
+            return Parsed(reason="pages")
+        text, ok = pdf_text(path, workdir)
+        if not ok:
+            return Parsed(reason="unreadable")
+        qrs = pdf_qrs(path, workdir) if with_qr else []
+        if qrs is None:
+            return Parsed(reason="unreadable")
+        return decide(text_facts(text), qrs)
     except Exception:  # noqa: BLE001
         return Parsed()
     finally:
