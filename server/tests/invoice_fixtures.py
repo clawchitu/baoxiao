@@ -152,20 +152,19 @@ def rail_lines(*, no: str, fare: str, ride_date: str, issue_date: str) -> list[t
     ]
 
 
-def _qr_image(text: str) -> tuple[bytes, int]:
+def _qr_image(text: str, scale: int = 4) -> tuple[bytes, int]:
+    """二维码灰度图：每个模块 scale×scale 像素，四周留 4 个模块的白边。scale 大 = 模拟扫描页、照片里的大图。"""
     m = segno.make(text, error="m", micro=False).matrix
-    scale, quiet = 4, 4
+    quiet = 4
     n = (len(m) + 2 * quiet) * scale
+    span = range(-quiet, len(m) + quiet)
     rows = []
-    for y in range(n):
-        my = y // scale - quiet
-        row = bytearray(b"\xff" * n)
+    for my in span:
         if 0 <= my < len(m):
-            for x in range(n):
-                mx = x // scale - quiet
-                if 0 <= mx < len(m) and m[my][mx]:
-                    row[x] = 0
-        rows.append(bytes(row))
+            row = b"".join((b"\x00" if 0 <= mx < len(m) and m[my][mx] else b"\xff") * scale for mx in span)
+        else:
+            row = b"\xff" * n
+        rows.append(row * scale)
     return b"".join(rows), n
 
 
@@ -180,7 +179,7 @@ def make_pdf(
     daxie: str | None = AUTO,
     qr: str | None = QR_OK,
     lines: list[tuple[int, int, str]] | None = None,
-    pages: list[tuple[list[tuple[int, int, str]], str | None]] | None = None,
+    pages: list[tuple[list[tuple[int, int, str]], object]] | None = None,
 ) -> bytes:
     """一页普通发票（默认）；lines 换成别的版式（行程单、客票）；pages 每页一张票（多张票合在一个 PDF 里）。"""
     if pages is None:
@@ -197,10 +196,13 @@ def make_pdf(
         for x, y, t in rows:
             hexs = "".join(f"{cid[c]:04X}" for c in t)
             content.append(f"BT /F1 10 Tf {x} {y} Td <{hexs}> Tj ET")
-        xobj = ""
-        if code is not None:
-            img, n = _qr_image(code)
-            content.append("q 80 0 0 80 40 520 cm /Q1 Do Q")
+        # 一页的二维码：None、一段文字，或几张（文字, 每模块像素）——第 2 张起放在别的位置
+        codes = [] if code is None else code if isinstance(code, list) else [code]
+        refs = []
+        for k, one in enumerate(codes, 1):
+            text, scale = one if isinstance(one, tuple) else (one, 4)
+            img, n = _qr_image(text, scale)
+            content.append(f"q 80 0 0 80 {40 + 100 * (k - 1)} 520 cm /Q{k} Do Q")
             data = zlib.compress(img)
             objs[nxt] = (
                 f"<< /Type /XObject /Subtype /Image /Width {n} /Height {n} /ColorSpace /DeviceGray "
@@ -208,8 +210,9 @@ def make_pdf(
                 + data
                 + b"\nendstream"
             )
-            xobj = f"/XObject << /Q1 {nxt} 0 R >>"
+            refs.append(f"/Q{k} {nxt} 0 R")
             nxt += 1
+        xobj = f"/XObject << {' '.join(refs)} >>" if refs else ""
         stream = "\n".join(content).encode()
         objs[page_id] = (
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "

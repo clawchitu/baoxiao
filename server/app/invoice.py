@@ -442,36 +442,41 @@ def _gray(path: Path) -> tuple[bytes, int, int] | str | None:
 QR_SKIPPED = "skipped"
 
 
-def pdf_qrs(path: Path, workdir: Path) -> list[dict] | str | None:
-    """前 PAGE_MAX 页图里格式合格的发票二维码（parse_qr 的结果），按发票号码去重。多于一个号码 = 多张票。
-    只因为图太多、太大没抽 → QR_SKIPPED（调用方看文字层，PR-M Opus 第 2 轮建议 1）；
-    抽图失败、格式认不出、解码出错 → None（没读全，PR-M Codex 第 2 轮必须修 2）。"""
+def pdf_qrs(path: Path, workdir: Path) -> tuple[list[dict], str]:
+    """前 PAGE_MAX 页图里格式合格的发票二维码（parse_qr 的结果，按发票号码去重）和状态：
+    ok 每张图都看过；skipped 有图因为太多、太大没看（已经读到的二维码照样带回，调用方和文字号码合起来数，
+    PR-M Opus 第 3 轮必须修）；fail 抽图失败、格式认不出、解码出错（没读全，PR-M Codex 第 2 轮必须修 2）。"""
     import zxingcpp
 
     found: list[dict] = []
+    status = "ok"
     with tempfile.TemporaryDirectory(dir=workdir) as d:
         listed = _images_small(path, d)
         if listed != "ok":
-            return QR_SKIPPED if listed == "big" else None
+            return found, ("skipped" if listed == "big" else "fail")
         if not _run(["pdfimages", "-f", "1", "-l", str(PAGE_MAX), str(path), f"{d}/i"]):
-            return None
+            return found, "fail"
         for f in sorted(Path(d).glob("i-*")):
             if f.stat().st_size > IMAGE_MAX:
-                return QR_SKIPPED
+                status = "skipped"
+                continue
             g = _gray(f)
-            if g is None or isinstance(g, str):
-                return g
+            if g is None:
+                return found, "fail"
+            if isinstance(g, str):
+                status = "skipped"
+                continue
             if g[1] < 21 or g[2] < 21:  # 太小，放不下二维码
                 continue
             try:
                 codes = zxingcpp.read_barcodes(memoryview(g[0]).cast("B", (g[2], g[1])))
             except Exception:  # noqa: BLE001
-                return None
+                return found, "fail"
             for c in codes:
                 q = parse_qr(c.text)
                 if q and all(x["invoice_no"] != q["invoice_no"] for x in found):
                     found.append(q)
-    return found
+    return found, status
 
 
 # ---------------------------------------------------------------------------
@@ -541,15 +546,17 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
         if not ok:
             return Parsed(reason="unreadable")
         facts = text_facts(text)
-        qrs = pdf_qrs(path, workdir) if with_qr else []
-        if qrs is None:
+        qrs, status = pdf_qrs(path, workdir) if with_qr else ([], "ok")
+        if status == "fail":
             return Parsed(reason="unreadable")
-        if qrs == QR_SKIPPED:
-            # 图太多、太大没认二维码（高清底图的平台发票）：文字读全了、只有一个发票号码时照文字规则
-            # （仍要大写和小写 / 合计两处一致才填金额）；否则没法排除多张票，不填
-            if facts.truncated or len(facts.numbers) != 1:
+        if status == "skipped":
+            # 有图太多、太大没认二维码：已经读到的二维码号码和文字号码合起来不止一个 → 多张票，不填。
+            # 只有一页（平台票的高清底图）、文字读全了、文字里正好一个号码时，才照文字规则（仍要两处金额一致才填）；
+            # 多页的可能是「电子票 + 扫描 / 拍照的票」，没法排除多张票，不填（PR-M Opus 第 3 轮必须修）
+            if len({q["invoice_no"] for q in qrs} | set(facts.numbers)) > 1:
+                return Parsed(multi=True)
+            if pages != 1 or facts.truncated or len(facts.numbers) != 1:
                 return Parsed(reason="unreadable")
-            qrs = []
         return decide(facts, qrs)
     except Exception:  # noqa: BLE001
         return Parsed()

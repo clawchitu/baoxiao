@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import uuid
 from typing import Literal
 
@@ -25,6 +26,7 @@ from ..schemas import Str
 
 router = APIRouter(prefix="/api/entries")
 e, t, a = db.entries, db.trips, db.attachments
+tomb = db.entry_tombstones
 
 
 def car_toll_locked() -> ApiError:
@@ -141,10 +143,13 @@ def list_entries(user: Me, month: str | None = None, trip_id: str | None = None)
 @router.post("", status_code=201)
 def create_entry(body: EntryCreate, user: Me, response: Response) -> dict:
     """判重按 (user_id, id)：自己重复提交返回已有那条；id 被别人的记账占着（只有故意拿别人的 id 才会）返回 409，
-    不读、不改、不回显那一行。"""
+    不读、不改、不回显那一行。这个 id 自己删过（取消标记，见 delete_entry）：返回 409「已取消」，不再建。"""
     now = clock.now()
     with db.tx() as conn:
+        _lock_id(conn, user.id, body.id)
         mine = conn.execute(sa.select(e).where(e.c.user_id == user.id, e.c.id == body.id)).first()
+        if mine is None and _cancelled(conn, user.id, body.id):
+            raise ApiError(409, "cancelled", "这一笔已取消")
         if mine is None:
             values = _clean(conn, user.id, body)
             row = conn.execute(
@@ -197,14 +202,33 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
 
 @router.delete("/{entry_id}", status_code=204)
 def delete_entry(entry_id: str, user: Me) -> None:
-    """连同附件一起删（外键级联）；提交之后再删附件文件。"""
+    """连同附件一起删（外键级联）；提交之后再删附件文件。
+    不管这笔在不在，都记下取消标记 (user_id, id)：建记账的请求晚到（「不要」的删除先到了）也建不出来，
+    重试也不会把删掉的那笔建回来（PR-M Codex 第 3 轮必须修）。这笔不在照旧返回 404。"""
     eid = ledger.parse_id(entry_id)
     with db.tx() as conn:
-        row = _get(conn, user.id, eid, lock=True)
-        if row.car_trip_id is not None:
+        _lock_id(conn, user.id, eid)
+        row = conn.execute(sa.select(e).where(e.c.user_id == user.id, e.c.id == eid).with_for_update()).first()
+        if row is not None and row.car_trip_id is not None:
             raise car_toll_locked()
-        keys = list(
-            conn.execute(sa.select(a.c.storage_key).where(a.c.user_id == user.id, a.c.entry_id == eid)).scalars()
-        )
-        conn.execute(sa.delete(e).where(e.c.user_id == user.id, e.c.id == eid))
+        conn.execute(insert(tomb).values(user_id=user.id, id=eid, created_at=clock.now()).on_conflict_do_nothing())
+        keys = []
+        if row is not None:
+            keys = list(
+                conn.execute(sa.select(a.c.storage_key).where(a.c.user_id == user.id, a.c.entry_id == eid)).scalars()
+            )
+            conn.execute(sa.delete(e).where(e.c.user_id == user.id, e.c.id == eid))
+    if row is None:
+        raise not_found()
     storage.remove_files(keys)
+
+
+def _lock_id(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID) -> None:
+    """同一个记账 id 的建和删排队（事务级 advisory lock，提交或回滚时放开）：删除和晚到的建记账不会交错。"""
+    d = hashlib.sha256(f"entry:{user_id}:{entry_id}".encode()).digest()
+    conn.execute(sa.select(sa.func.pg_advisory_xact_lock(int.from_bytes(d[:8], "big", signed=True))))
+
+
+def _cancelled(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID) -> bool:
+    q = sa.select(tomb.c.id).where(tomb.c.user_id == user_id, tomb.c.id == entry_id)
+    return conn.execute(q).first() is not None

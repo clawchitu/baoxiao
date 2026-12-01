@@ -192,6 +192,16 @@ entries = sa.Table(
     sa.Index("entries_car_trip_id", "car_trip_id"),
 )
 
+# 取消标记（迁移 0003，PR-M）：删过的记账 id（含删除时还不存在的），之后不许再用它建记账
+entry_tombstones = sa.Table(
+    "entry_tombstones",
+    metadata,
+    sa.Column("user_id", UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("id", UUID(as_uuid=True), nullable=False),
+    sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.PrimaryKeyConstraint("user_id", "id", name="entry_tombstones_pkey"),
+)
+
 attachments = sa.Table(
     "attachments",
     metadata,

@@ -447,3 +447,36 @@ def test_qr_skipped_for_big_images_falls_back_to_text(tmp_path, monkeypatch, lim
     # 文字里两个号码：多张票
     p = _pdf(tmp_path, make_pdf(pages=[_page(NO2, "100.00", "20"), _page("24442000000087654321", "200.00", "21")]))
     assert p.amount is None and (p.multi or p.reason)
+
+
+# ---------------------------------------------------------------------------
+# Opus 第 3 轮必须修：「电子票 + 扫描 / 拍照的票」合成的 PDF，不能因为大图没认二维码就按第一张填
+
+
+OTHER = "01,32,,24442000000099999999,999.00,20261121,,X"
+
+
+@pytest.mark.parametrize("factor", [12, 14])
+def test_einvoice_plus_big_scanned_qr_page_fills_nothing(tmp_path, factor):
+    """第 1 页电子票（文字 + 小二维码），第 2 页只有另一张票放大 factor 倍的二维码（模拟 300dpi 扫描或手机照片）：
+    认出来就是多张票，认不出（图太大）也因为不止一页而不填。"""
+    page1 = _page(NO2, "285.15", "20")
+    p = _pdf(tmp_path, make_pdf(pages=[page1, ([], (OTHER, 4 * factor))]))
+    assert (p.amount, p.date, p.invoice_no) == (None, None, None)
+    assert p.multi or p.reason == "unreadable"
+
+
+def test_big_image_skipped_keeps_decoded_qr_numbers(tmp_path, monkeypatch):
+    """有图太大没看，但已经读到的二维码照样算数：
+    - 两页、第 2 页的大图跳过：不止一页，不填；
+    - 一页、文字是甲、小二维码是乙、另有一张大图跳过：甲乙两个号码 → 多张票，不填。"""
+    monkeypatch.setattr(invoice, "IMAGE_MAX", 1_000_000)
+    page1 = _page(NO2, "285.15", "20")
+    big = (page1[1], 48)  # 甲自己的二维码放大，图文件超过 1 MB：跳过
+    p = _pdf(tmp_path, make_pdf(pages=[page1, ([], big)]))
+    assert (p.reason, p.amount, p.invoice_no) == ("unreadable", None, None)
+    p = _pdf(tmp_path, make_pdf(pages=[(page1[0], [OTHER, big])]))
+    assert p.multi and (p.amount, p.date, p.invoice_no) == (None, None, None)
+    # 对照：一页、文字和小二维码都是甲、另有大图跳过：照文字规则填（单页高清底图的平台票）
+    p = _pdf(tmp_path, make_pdf(pages=[(page1[0], [page1[1], big])]))
+    assert (p.amount, p.invoice_no, p.reason, p.multi) == ("285.15", NO2, None, False)

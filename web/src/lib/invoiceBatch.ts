@@ -97,6 +97,11 @@ export function inflightTracker() {
   }
 }
 
+/** 服务端说这个 id 已经取消过（「不要」的删除先到了，记了取消标记）：这一行按已去掉处理 */
+export function isCancelled(e: unknown): boolean {
+  return isApiError(e, 409) && e.code === 'cancelled'
+}
+
 export function cleanParse(r: InvoiceParse | null): boolean {
   return !!r && !!r.amount && !!r.date && !r.multi && r.mismatch.length === 0 && !r.duplicate
 }
@@ -175,6 +180,13 @@ export function useInvoiceBatch(opts: { onDropped?: (row: BatchRow) => void } = 
       patch(key, { created: true })
       await uploadAttachment(row.entryId, row.file, { id: row.attId, kind: 'invoice', name: row.file.name })
     } catch (e) {
+      if (isCancelled(e)) {
+        // 之前点过「不要」、删除已经在服务端生效（响应丢了）：这一笔不会再建，按已去掉处理（PR-M Codex 第 3 轮必须修）
+        update((xs) => xs.filter((x) => x.key !== key))
+        invalidateLedger(qc)
+        opts.onDropped?.(row)
+        return false
+      }
       patch(key, { status: 'ready', error: `${errorMessage(e)}，点「保存这一笔」重试（不会记成两笔）` })
       invalidateLedger(qc)
       return false

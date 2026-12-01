@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PARSE_QUEUE_TIMEOUT_MS, parseInvoiceQueued, type InvoiceParse } from '@/api/ledger'
-import { cleanParse, duplicateKeys, inflightTracker, rowInput } from './invoiceBatch'
+import { ApiError } from '@/api/client'
+import { cleanParse, duplicateKeys, inflightTracker, isCancelled, rowInput } from './invoiceBatch'
 
 const ok: InvoiceParse = {
   invoice_no: '22222222222222222222',
@@ -121,5 +122,14 @@ describe('inflightTracker：「不要」等正在跑的保存落定再删', () =
     fail(new Error('network'))
     expect(await drop2).toBe('deleted')
     expect(await t.settled('none').then(() => 'ok')).toBe('ok')
+  })
+})
+
+describe('isCancelled：服务端的「已取消」', () => {
+  it('只认 409 cancelled', () => {
+    expect(isCancelled(new ApiError(409, 'cancelled', '这一笔已取消'))).toBe(true)
+    expect(isCancelled(new ApiError(409, 'id_conflict', '记账编号冲突'))).toBe(false)
+    expect(isCancelled(new ApiError(0, 'network', '网络不通'))).toBe(false)
+    expect(isCancelled(new Error('x'))).toBe(false)
   })
 })

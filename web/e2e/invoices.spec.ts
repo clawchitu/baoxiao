@@ -276,8 +276,19 @@ test('逐笔确认：存的结果不知道时「不要」按 id 删掉、重试�
   await expect(rows.nth(0).getByRole('alert').last()).toContainText('重试')
   await page.unroute('**/api/entries', lose)
   expect(await localEntries(page, '丁公司')).toHaveLength(1)
-  // 「不要」：按客户端 id 删掉那笔
+  // 「不要」：按客户端 id 删掉那笔。删除的响应也丢了：服务端已经删掉、记了取消标记，这一行还在；
+  // 再点「保存这一笔」服务端回「已取消」，这一行按已去掉处理，不会建回来（PR-M Codex 第 3 轮必须修）
+  const loseDelete = async (route: import('@playwright/test').Route) => {
+    if (route.request().method() !== 'DELETE') return route.continue()
+    await route.fetch()
+    await route.abort()
+  }
+  await page.route('**/api/entries/*', loseDelete)
   await rows.nth(0).getByTestId('batch-drop').click()
+  await expect(rows.nth(0).getByRole('alert').last()).toContainText('没删掉')
+  await page.unroute('**/api/entries/*', loseDelete)
+  await expect.poll(async () => (await localEntries(page, '丁公司')).length).toBe(0)
+  await rows.nth(0).getByTestId('batch-save').click()
   await expect(rows).toHaveCount(1)
   await expect.poll(async () => (await localEntries(page, '丁公司')).length).toBe(0)
   // 重试：同一个 id，不会记成两笔
