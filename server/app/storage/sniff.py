@@ -61,9 +61,12 @@ def zip_dir_ok(path: Path) -> bool:
             # 发票用不到 ZIP64：只要有 ZIP64 定位记录就不收。不同 Python 版本的 zipfile 读 ZIP64 记录的位置不一样
             # （按定位记录里的偏移，或紧挨着定位记录前面），我们自己核对的和它实际用的可能不是同一条
             # （PR #11 Codex 第 2 轮必须修）。
-            loc = pos - 20
-            if loc >= 0 and tail[loc : loc + 4] == b"PK\x06\x07":
-                return False
+            # 定位记录按文件里的绝对位置读：EOCD 带长注释时它可能落在上面读的文件尾之外（PR #11 Codex 第 3 轮）
+            loc = start + pos - 20
+            if loc >= 0:
+                f.seek(loc)
+                if f.read(4) == b"PK\x06\x07":
+                    return False
             return entries <= ZIP_MAX_ENTRIES and cd_size <= ZIP_MAX_CD
     except (OSError, struct.error):
         return False

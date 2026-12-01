@@ -208,3 +208,21 @@ def test_zip64_ofd_rejected(tmp_path):
     ok = tmp_path / "ok.ofd"
     ok.write_bytes(make_ofd())
     assert zip_dir_ok(ok) and is_ofd(ok)
+
+
+def test_zip64_locator_outside_tail_rejected(tmp_path):
+    """EOCD 带接近 64 KB 的注释时，ZIP64 定位记录落在预检读的文件尾之外，也要认出来（PR #11 Codex 第 3 轮）。"""
+    import io
+    import zipfile
+
+    for comment_len in (65_516, 65_530, 65_535):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("OFD.xml", "<ofd/>")
+            zf.comment = b"x" * comment_len
+        raw = bytearray(buf.getvalue())
+        eocd = raw.rfind(b"PK\x05\x06", 0, len(raw) - comment_len)
+        raw[eocd:eocd] = b"PK\x06\x07" + b"\x00" * 16
+        path = tmp_path / f"z64-{comment_len}.ofd"
+        path.write_bytes(bytes(raw))
+        assert not zip_dir_ok(path), comment_len
