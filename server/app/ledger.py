@@ -150,6 +150,36 @@ def entry_total(e) -> Decimal:
     return sum((getattr(e, f) for f in AMOUNT_FIELDS), ZERO)
 
 
+def not_pending():
+    """SQL 条件：不是「待补」（至少一项金额 > 0）。待补的记账不进 build_rows（结算、导出、统计、首页合计），
+    它的发票也就不计数、不打包。"""
+    e = db.entries
+    return sa.or_(*(e.c[f] != 0 for f in AMOUNT_FIELDS))
+
+
+def month_pending(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[dict]:
+    """结算月里待补的记账（四项金额都是 0），按日期排：结算页逐条列出，点进去补。"""
+    start, end = month_bounds(month)
+    e, t = db.entries, db.trips
+    rows = conn.execute(
+        sa.select(e.c.id, e.c.date, e.c.client, t.c.region)
+        .select_from(e.outerjoin(t, sa.and_(t.c.id == e.c.trip_id, t.c.user_id == user_id)))
+        .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end, sa.not_(not_pending()))
+        .order_by(e.c.date, e.c.created_at, e.c.id)
+    ).all()
+    counts = attachment_counts(conn, user_id, [x.id for x in rows])
+    return [
+        {
+            "id": str(x.id),
+            "date": x.date.isoformat(),
+            "client": x.client,
+            "region": x.region,
+            "attachment_count": sum(counts.get(x.id, (0, 0))),
+        }
+        for x in rows
+    ]
+
+
 def attachment_counts(conn: sa.Connection, user_id: uuid.UUID, entry_ids: Iterable[uuid.UUID]) -> dict:
     """{entry_id: (发票张数, 其他凭证张数)}"""
     ids = list(entry_ids)
@@ -187,6 +217,7 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
         "date": e.date.isoformat(),
         **{f: money_str(getattr(e, f)) for f in AMOUNT_FIELDS},
         "total": money_str(entry_total(e)),
+        "pending": entry_total(e) == 0,
         "description": e.description,
         "car_trip_id": str(e.car_trip_id) if e.car_trip_id else None,
         "invoice_count": counts[0],
@@ -234,7 +265,9 @@ def month_rows(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[rule
     """结算月 `month` 的主报销单行：取数后交给 PR3 的 `build_rows`（policy 用生产默认 boss）。"""
     start, end = month_bounds(month)
     e, t, a = db.entries, db.trips, db.attachments
-    ents = conn.execute(sa.select(e).where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end)).all()
+    ents = conn.execute(
+        sa.select(e).where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end, not_pending())
+    ).all()
     trip_ids = {x.trip_id for x in ents if x.trip_id is not None}
     trip_rows = conn.execute(
         sa.select(t).where(

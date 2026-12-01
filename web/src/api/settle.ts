@@ -1,6 +1,6 @@
 /** 月度结算、历史存档、下载和免登录链接（server/app/routes/settle.py）。金额都是服务端算好的字符串。 */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from './client'
+import { api, isApiError } from './client'
 
 export interface SettleRow {
   kind: 'trip' | 'local' | 'subsidy_only'
@@ -122,8 +122,18 @@ export interface Preview {
   outputs: { xlsx: boolean; docx: boolean }
   can_generate: boolean
   problems: Problem[]
+  /** 没填金额（待补）的记账：不算进这次报销单，生成前要用户确认 */
+  pending_entries: PendingEntry[]
   remark_default: string
   latest: SettlementBrief | null
+}
+
+export interface PendingEntry {
+  id: string
+  date: string
+  client: string | null
+  region: string | null
+  attachment_count: number
 }
 
 export interface HistoryMonth {
@@ -181,9 +191,14 @@ export function useSettlement(id: string) {
 export function useGenerate(month: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, remark }: { id: string; remark: string }) =>
-      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark } }),
+    /** ack：用户已确认先不算待补的记账（有待补时服务端要它，不带返回 409 pending_entries） */
+    mutationFn: ({ id, remark, ack = false }: { id: string; remark: string; ack?: boolean }) =>
+      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark, include_pending_ack: ack } }),
     meta: { inline: true },
+    onError: (e) => {
+      // 待补的笔数变了（别处新记了一笔）：刷新预览，让提示跟上
+      if (isApiError(e, 409) && e.code === 'pending_entries') void qc.invalidateQueries({ queryKey: settleKeys.preview(month) })
+    },
     onSuccess: (s) => {
       qc.setQueryData(settleKeys.one(s.id), s)
       for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month), ['stats-month', month]]) void qc.invalidateQueries({ queryKey: k })

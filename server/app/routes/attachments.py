@@ -5,7 +5,8 @@ plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节。
 上传（REVIEW.md 12.3 第 5 条、第 8 条）：
 - 请求体就是文件本身（不走 multipart），边收边写进 FILES_DIR/tmp 的临时文件，同时算 sha256，不整个读进内存；
 - 单个上限 15 MB：Content-Length 超了直接 413，没带长度的边收边数，超了也 413；
-- 类型只按文件头判断（JPEG、PNG、WebP、PDF），扩展名和 Content-Type 都不信；
+- 类型只按文件头判断（JPEG、PNG、WebP、PDF），扩展名和 Content-Type 都不信；OFD（全电发票，只挂记账）是 ZIP 包：
+  文件头是 ZIP、文件名是 .ofd 或声明 application/ofd、包里有 OFD.xml 才收（没有 OFD.xml 的 ZIP 一律拒）；
 - 存储位置由服务端生成（u/<user_id>/<yyyy>/<mm>/<uuid>.<ext>），不由文件名拼出；
 - 先落盘再写库；写库失败就删掉刚落盘的文件。附件 id 由客户端生成：同一个 id 重传返回已有的那条，不会多一张。
 """
@@ -31,14 +32,20 @@ from starlette.requests import ClientDisconnect
 from .. import clock, db, ledger, storage
 from ..auth.sessions import Me
 from ..errors import ApiError, not_found
-from ..storage.sniff import HEAD_BYTES, sniff
+from ..storage.sniff import HEAD_BYTES, OFD, ZIP_MAGIC, is_ofd, sniff
 
 router = APIRouter()
 a, e, ct = db.attachments, db.entries, db.car_trips
 
 MAX_SIZE = 15 * 1024 * 1024
 NAME_MAX = 100
-EXT_OF_MIME = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf"}
+EXT_OF_MIME = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "application/pdf": "pdf",
+    "application/ofd": "ofd",
+}
 
 
 def too_large() -> ApiError:
@@ -46,7 +53,7 @@ def too_large() -> ApiError:
 
 
 def bad_type() -> ApiError:
-    return ApiError(415, "bad_type", "只能传 JPEG、PNG、WebP 图片或 PDF")
+    return ApiError(415, "bad_type", "只能传 JPEG、PNG、WebP 图片或 PDF、OFD")
 
 
 def _clean_name(raw: str) -> str:
@@ -208,6 +215,14 @@ async def _upload(
         if size == 0:
             raise ApiError(400, "empty", "文件是空的")
         detected = sniff(head)
+        if (
+            detected is None
+            and owner == "entry"
+            and head.startswith(ZIP_MAGIC)
+            and (name.lower().endswith(".ofd") or request.headers.get("content-type", "").startswith("application/ofd"))
+            and await run_in_threadpool(is_ofd, tmp)
+        ):
+            detected = OFD
         if detected is None:
             raise bad_type()
         mime, ext = detected
@@ -291,7 +306,9 @@ def view_file(att_id: str, user: Me) -> FileResponse:
         raise ApiError(404, "file_missing", "文件不见了") from None
     ext = EXT_OF_MIME[row.mime]
     base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", row.orig_name) or "附件"
-    disposition = f"inline; filename=\"attachment.{ext}\"; filename*=UTF-8''{quote(f'{base}.{ext}', safe='')}"
+    # OFD 浏览器打不开，直接下载
+    how = "attachment" if ext == "ofd" else "inline"
+    disposition = f"{how}; filename=\"attachment.{ext}\"; filename*=UTF-8''{quote(f'{base}.{ext}', safe='')}"
     return FileResponse(
         path,
         media_type=row.mime,

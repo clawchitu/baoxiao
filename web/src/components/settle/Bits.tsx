@@ -1,7 +1,7 @@
 /** 结算页面共用的小块：微信黄条、「重新生成（新一版）」确认框、存档状态标签。 */
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { errorMessage } from '@/api/client'
+import { errorMessage, isApiError } from '@/api/client'
 import { newId } from '@/api/ledger'
 import { useGenerate } from '@/api/settle'
 import { Icon } from '@/components/Icons'
@@ -34,7 +34,8 @@ export function ArchiveTag({ changed }: { changed: boolean | null }) {
 
 /**
  * 「重新生成（新一版）」：先确认（L6-13：有车补时提示按现在的标准算），再生成，成功后去结果页。
- * 生成期间按钮变「正在生成…」并禁用，对话框不能关。
+ * 生成期间按钮变「正在生成…」并禁用，对话框不能关。这个月有待补的记账时服务端返回 409 pending_entries，
+ * 对话框里问「还有 N 笔待补，确定先不算它们？」，确认后带 ack 再发（和结算页同一个确认）。
  */
 export function RegenerateButton({
   month,
@@ -57,9 +58,11 @@ export function RegenerateButton({
   const [id, setId] = useState(newId)
   const gen = useGenerate(month)
   const nav = useNavigate()
-  const run = () =>
+  const pendingErr = isApiError(gen.error, 409) && gen.error.code === 'pending_entries' ? gen.error : null
+  const pendingCount = Array.isArray(pendingErr?.data.pending_entries) ? pendingErr.data.pending_entries.length : 0
+  const run = (ack = false) =>
     gen.mutate(
-      { id, remark },
+      { id, remark, ack },
       {
         onSuccess: (s) => {
           setId(newId())
@@ -84,10 +87,16 @@ export function RegenerateButton({
             </b>
           )}
         </DialogDescription>
-        {gen.isError && (
-          <p role="alert" className="mt-3 text-[15px] text-destructive">
-            {errorMessage(gen.error)}
+        {pendingErr ? (
+          <p role="alert" className="mt-3 rounded-lg bg-[#fef3c7] px-3 py-2 text-[15px] font-semibold text-[#78350f]" data-testid="regen-pending">
+            还有 {pendingCount} 笔待补，确定先不算它们？没填金额的不会算进报销单，发票也不打包。
           </p>
+        ) : (
+          gen.isError && (
+            <p role="alert" className="mt-3 text-[15px] text-destructive">
+              {errorMessage(gen.error)}
+            </p>
+          )
         )}
         <DialogFooter>
           <DialogClose asChild>
@@ -95,9 +104,9 @@ export function RegenerateButton({
               取消
             </Button>
           </DialogClose>
-          <Button disabled={gen.isPending} onClick={run} data-testid="regen-confirm">
+          <Button disabled={gen.isPending} onClick={() => run(!!pendingErr)} data-testid="regen-confirm">
             <Icon name="box" size={18} />
-            {gen.isPending ? '正在生成…' : '生成新一版'}
+            {gen.isPending ? '正在生成…' : pendingErr ? '先不算，生成' : '生成新一版'}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -2,7 +2,7 @@
 
 - 目录 `FILES_DIR`（生产 /data/files，在 Web 根之外），只能经过带鉴权的接口读。
 - 存储位置（key）`u/<user_id>/<yyyy>/<mm>/<uuid>.<ext>` 由服务端生成（`new_key`），不由用户输入拼出；
-  附件只会是 jpg/png/webp/pdf（按文件头认），结算存档的产物是 xlsx/docx/zip（PR-D，存进去就不再改）；
+  附件只会是 jpg/png/webp/pdf/ofd（按文件头认），结算存档的产物是 xlsx/docx/zip（PR-D，存进去就不再改）；
   三个方法都先用 `check_key` 核对格式，再确认解析后的路径仍在根目录里，防路径穿越。
 - 上传先流式写进 `FILES_DIR/tmp/` 下的临时文件（`temp_path`），校验通过后 `put` 原子地挪到正式位置。
 """
@@ -21,7 +21,7 @@ from typing import Protocol
 log = logging.getLogger(__name__)
 STALE_PART_SECONDS = 24 * 3600
 
-EXTS = ("jpg", "png", "webp", "pdf", "xlsx", "docx", "zip")
+EXTS = ("jpg", "png", "webp", "pdf", "ofd", "xlsx", "docx", "zip")
 KEY_RE = re.compile(
     r"^u/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9]{4}/(0[1-9]|1[0-2])/"
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(" + "|".join(EXTS) + r")$"

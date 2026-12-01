@@ -2,7 +2,8 @@
 
 - 新增用客户端生成的 uuid 作 id（plan.md L6-11）：同一个 id 重复提交返回已有的那条，不新增（断网重试不会记两笔）。
 - 出差记账挂自己的行程（别人的、不存在的一律 404）；日期不限在行程内（L6-9，前端只提示）。
-- 金额：字符串进来，Decimal 校验（≥ 0、最多两位小数、至少一项 > 0），numeric(12,2) 存，字符串出去。
+- 金额：字符串进来，Decimal 校验（≥ 0、最多两位小数），numeric(12,2) 存，字符串出去。
+  可以全空（先记后补，黄总 12/1 反馈）：四项都是 0 的一笔是「待补」（`pending`），不进结算和统计。
 - 带 car_trip_id 的是车补生成的过路费记账（PR9）：这里只读，改和删返回 409「请回车补页修改」。附件照常能加（L4）。
 """
 
@@ -59,10 +60,7 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
             trip_id=None,
             client=ledger.clean_text("client", "客户", body.client or "", ledger.CLIENT_MAX, required=True),
         )
-    amounts = {f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS}
-    if all(v == 0 for v in amounts.values()):
-        raise ApiError(422, "invalid", "请至少填一项大于 0 的金额", fields=list(ledger.AMOUNT_FIELDS))
-    values.update(amounts)
+    values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )

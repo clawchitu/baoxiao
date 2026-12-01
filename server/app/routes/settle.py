@@ -56,13 +56,17 @@ def preview(month: str, user: Me) -> dict:
 class GenerateIn(BaseModel):
     id: uuid.UUID
     remark: Str(500) = ""
+    # 这个月有待补的记账时必须带 true（用户已确认先不算它们），否则 409 pending_entries
+    include_pending_ack: bool = False
 
 
 @router.post("/api/settle/{month}/generate", status_code=201)
 async def generate(month: str, body: GenerateIn, user: Me, response: Response) -> dict:
     m = _month(month)
     remark = settlement.clean_remark(body.remark)
-    row, created = await run_in_threadpool(settlement.generate, user.id, m, body.id, remark)
+    row, created = await run_in_threadpool(
+        settlement.generate, user.id, m, body.id, remark, pending_ack=body.include_pending_ack
+    )
     if not created:
         response.status_code = 200
     return settlement.detail_json(row, changed=False if created else await run_in_threadpool(_changed, user.id, row))

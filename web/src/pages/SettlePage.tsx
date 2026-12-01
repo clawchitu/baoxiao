@@ -6,12 +6,14 @@
  * - 本月备注默认带出这个月上一版存档的备注（D8）。
  * - 生成和下载分两步（L3）：点「生成报销包」→ 服务端出包存档 → 跳结果页再下载 / 分享 / 复制链接。
  *   生成期间按钮「正在生成…」并禁用、备注框锁住；存档 id 由这里生成，响应丢了再点不会多出一版。
+ * - 有待补（没填金额）的记账：生成按钮上方黄色提示逐条列出、点进去补；点生成先弹确认框，确认后才带
+ *   include_pending_ack 发（服务端不带就 409，不会悄悄漏掉）。
  */
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
 import { newId } from '@/api/ledger'
-import { usePreview, useGenerate, type Preview, type SettleRow } from '@/api/settle'
+import { usePreview, useGenerate, type PendingEntry, type Preview, type SettleRow } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { MonthPicker } from '@/components/ledger/Bits'
 import { WechatBar } from '@/components/settle/Bits'
@@ -20,6 +22,7 @@ import { ErrorCard, Loading } from '@/components/States'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/input'
 import { isMonth, monthLabel, monthOf, shortDate, todayShanghai } from '@/lib/dates'
 import { currentEnv } from '@/lib/env'
@@ -350,11 +353,12 @@ function GenerateCard({ p }: { p: Preview }) {
   const gen = useGenerate(p.month)
   const busy = gen.isPending
   const tooLong = remark.trim().length > REMARK_MAX
-  const onSubmit = (ev: FormEvent) => {
-    ev.preventDefault()
-    if (busy || tooLong || !p.can_generate) return
+  const pending = p.pending_entries
+  const [askPending, setAskPending] = useState(false)
+  const run = (ack: boolean) => {
+    setAskPending(false)
     gen.mutate(
-      { id, remark: remark.trim() },
+      { id, remark: remark.trim(), ack },
       {
         onSuccess: (s) => {
           setId(newId())
@@ -362,6 +366,12 @@ function GenerateCard({ p }: { p: Preview }) {
         },
       },
     )
+  }
+  const onSubmit = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (busy || tooLong || !p.can_generate) return
+    if (pending.length) setAskPending(true)
+    else run(false)
   }
   const headerProblems = p.problems.filter((x) => x.code !== 'empty')
   const outputs = [p.outputs.xlsx ? '报销单.xlsx' : '', p.outputs.docx ? '车补报销单.docx' : ''].filter(Boolean)
@@ -428,6 +438,7 @@ function GenerateCard({ p }: { p: Preview }) {
             {isApiError(gen.error, 409) && gen.error.code === 'busy' ? '这个月正在生成，请稍等几秒再到「历史月份」里看' : errorMessage(gen.error)}
           </p>
         )}
+        {pending.length > 0 && <PendingNote pending={pending} />}
         <Button type="submit" block className="mt-4" disabled={busy || tooLong || !p.can_generate} data-testid="generate">
           <Icon name="box" size={20} />
           {busy ? '正在生成…' : p.latest ? '生成新一版报销包' : '生成报销包'}
@@ -438,6 +449,42 @@ function GenerateCard({ p }: { p: Preview }) {
             : '有内容、表头填好之后才能生成。'}
         </CardHint>
       </form>
+      <Dialog open={askPending} onOpenChange={setAskPending}>
+        <DialogContent>
+          <DialogTitle>还有 {pending.length} 笔待补，确定先不算它们？</DialogTitle>
+          <DialogDescription>没填金额的不会算进这次报销单，它们的发票也不打包。补上金额后可以再生成新一版。</DialogDescription>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="ghost">先去补</Button>
+            </DialogClose>
+            <Button onClick={() => run(true)} data-testid="pending-confirm">
+              先不算，生成
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
+  )
+}
+
+/** 待补的记账：黄色提示 + 逐条列出，点进去补金额 */
+function PendingNote({ pending }: { pending: PendingEntry[] }) {
+  return (
+    <div role="alert" data-testid="pending-note" className="mt-3 rounded-lg border border-[#fde68a] bg-[#fef3c7] px-3 py-2.5 text-[15px] text-[#78350f]">
+      <b className="block">还有 {pending.length} 笔没填金额（待补），不会算进这次报销单，发票也不打包</b>
+      <ul className="mt-1.5">
+        {pending.map((x) => (
+          <li key={x.id}>
+            <Link to={`/entries/${x.id}`} className="flex items-center justify-between gap-2 border-t border-[#fde68a] py-2 first:border-t-0">
+              <span className="min-w-0 truncate">
+                {shortDate(x.date)} {x.client ?? x.region ?? ''}
+                {x.attachment_count ? ` · 附件 ${x.attachment_count} 张` : ''}
+              </span>
+              <b className="flex-none text-primary">去补 ›</b>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }

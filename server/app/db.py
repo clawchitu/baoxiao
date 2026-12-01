@@ -176,7 +176,7 @@ entries = sa.Table(
         "amt_transport >= 0 AND amt_lodging >= 0 AND amt_entertain >= 0 AND amt_office >= 0",
         name="entries_amounts_nonneg",
     ),
-    sa.CheckConstraint("amt_transport + amt_lodging + amt_entertain + amt_office > 0", name="entries_amounts_sum"),
+    # 四项全 0 = 「待补」（先记后补，迁移 0002 去掉了 entries_amounts_sum）
     sa.ForeignKeyConstraint(
         ["user_id", "trip_id"], ["trips.user_id", "trips.id"], ondelete="CASCADE", name="entries_trip_fk"
     ),

@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 import type { Me } from '@/api/account'
 import { useSummary, type OngoingTrip } from '@/api/ledger'
 import { Icon, type IconName } from '@/components/Icons'
-import { Stat } from '@/components/ledger/Bits'
+import { PendingTag, Stat } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
 import { Badge } from '@/components/ui/badge'
@@ -52,6 +52,11 @@ export function HomePage({ me }: { me: Me }) {
                   </span>
                 )}
               </p>
+              {s!.pending_count > 0 && (
+                <Link to={`/settle/${s!.month}`} className="mt-2 block rounded-xl bg-[#fef3c7] px-3 py-2 text-[14px] font-semibold text-[#78350f]" data-testid="home-pending">
+                  有 {s!.pending_count} 笔待补（没填金额，不算进合计），点这里去补 ›
+                </Link>
+              )}
             </Card>
             {s!.ongoing.map((t) => (
               <OngoingCard key={t.id} trip={t} today={s!.today} />
@@ -85,7 +90,14 @@ export function HomePage({ me }: { me: Me }) {
                           {[shortDate(e.date), e.description, e.invoice_count ? `${e.invoice_count} 张发票` : '还没有发票'].filter(Boolean).join(' · ')}
                         </span>
                       </span>
-                      <b className="flex-none text-base tabular-nums">{formatMoney(e.total)}</b>
+                      {e.pending ? (
+                        <span className="flex flex-none items-center gap-1.5">
+                          <PendingTag />
+                          <b className="text-[15px] text-[#b45309]">待补金额</b>
+                        </span>
+                      ) : (
+                        <b className="flex-none text-base tabular-nums">{formatMoney(e.total)}</b>
+                      )}
                     </Link>
                   </li>
                 ))}

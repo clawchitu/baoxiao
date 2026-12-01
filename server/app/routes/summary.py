@@ -27,6 +27,7 @@ def summary(user: Me, month: str | None = None) -> dict:
     e, t = db.entries, db.trips
     with db.tx() as conn:
         rows = ledger.month_rows(conn, user.id, month_v)
+        pending_count = len(ledger.month_pending(conn, user.id, month_v))
         car_totals = car.month_totals(car.month_car_trips(conn, user.id, month_v), car.get_rate(conn))
         ongoing = conn.execute(
             sa.select(t)
@@ -66,6 +67,7 @@ def summary(user: Me, month: str | None = None) -> dict:
         "subsidy": ledger.money_str(subsidy),
         "invoice_count": sum(r.invoice_count for r in rows),
         "row_count": len(rows),
+        "pending_count": pending_count,
         # 车补单独一张，不进上面的合计（design.md 5.1）：按结束日归属本月的公里总计 × 当前标准
         "car_km": car_totals["km_total"],
         "car_amount": car_totals["amount"],

@@ -3,6 +3,7 @@
  * - 出差 / 本地切换；出差选行程（默认进行中的那个）、日期（默认今天，能选行程以外的日子，超出只提示）；
  *   本地填客户（带用过的客户名联想）。4 个金额框（inputmode=decimal，最多两位小数）、摘要。
  * - 保存按钮「保存 · 共 ¥X」：X 用整数分加总（lib/money.ts），不用浮点。
+ * - 金额可以全空（先记后补，黄总 12/1 反馈）：按钮变「先存为待补」，存成「待补」，不进结算和统计，记得回来补。
  * - 新记一笔用客户端 id：保存失败可以重试，不会记两笔。先存记账，再逐个传附件，没传上的「点重试」。
  * - 车补生成的过路费记账（带 car_trip_id）只能看、加附件，改和删回车补页。
  */
@@ -132,7 +133,6 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       const p = parsed[f]
       if (!p.ok) errs[f] = `${AMOUNT_LABELS[f]}${p.error}`
     }
-    if (!AMOUNT_FIELDS.some((f) => errs[f]) && totalCents <= 0) errs.amounts = '请至少填一项大于 0 的金额'
     if (draft.description.trim().length > 100) errs.description = '摘要最多 100 个字'
     setErrors(errs)
     if (Object.keys(errs).length) return null
@@ -148,8 +148,10 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
 
+  // 表单在存的过程中是锁住的，totalCents 就是存进去的金额
+  const savedMessage = () => (totalCents === 0 ? '已存为待补，记得补金额' : '已保存')
   const finish = (d: Draft) => {
-    toast.success('已保存')
+    toast.success(savedMessage())
     nav(destination(d), { replace: true })
   }
 
@@ -208,7 +210,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     }
     const failed = queue.items.filter((x) => x.status === 'failed').length
     if (failed) toast.warning(`记账已保存，${failed} 张附件没传上，可以进这一笔再补传`)
-    else toast.success('已保存')
+    else toast.success(savedMessage())
     nav(afterSave ?? destination(draft), { replace: true })
   }
 
@@ -317,7 +319,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         ) : (
           !readOnly && (
             <Button type="submit" block disabled={busy} data-testid="save-entry">
-              {save.isPending ? '保存中…' : busy ? '上传中…' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
+              {save.isPending ? '保存中…' : busy ? '上传中…' : totalCents === 0 ? '先存为待补' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
             </Button>
           )
         )}

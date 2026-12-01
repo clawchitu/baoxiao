@@ -73,6 +73,8 @@ export interface Entry {
   amt_entertain: string
   amt_office: string
   total: string
+  /** 待补：四项金额都是 0（先记后补），不进结算和统计 */
+  pending: boolean
   description: string
   car_trip_id: string | null
   invoice_count: number
@@ -125,6 +127,8 @@ export interface Summary {
   subsidy: string
   invoice_count: number
   row_count: number
+  /** 本月待补（没填金额）的笔数 */
+  pending_count: number
   car_km: string
   car_amount: string
   car_rate: string

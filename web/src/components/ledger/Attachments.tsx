@@ -1,25 +1,24 @@
 /*
  * 附件（plan.md PR8、L6-11、O5、O7；design.md 第 7 节、第 8 节第 14 条）：
- * - 手机：「拍发票」「拍其他凭证」（调后置相机）、「从相册选」（多选）、「选文件（PDF）」；
+ * - 手机：「拍照」（调后置相机）、「从相册选」（多选）、「选文件（PDF/OFD）」；
  *   电脑：在这一笔的编辑框里拖拽或点选（不做全局拖拽区）。
+ * - 默认类型只看文件类型（黄总 12/1 定的，lib/defaultKind.ts）：PDF、OFD 算发票，图片一律先算其他凭证；
+ *   每张缩略图下面一个大按钮「这是发票」/「改回其他凭证」。
  * - 先在浏览器里压缩（lib/shrink.ts），再逐个上传、带进度；附件 id 客户端生成，重试不会多一张。
  *   新记一笔时先存记账再传附件；传失败的显示「N 张没传上，点重试」。
- * - 已传的显示缩略图（点进一笔才加载，服务端不做缩略图），标签点一下「发票 ⇄ 凭证」切换，PDF 点开在新页里看。
+ * - 已传的显示缩略图（点进一笔才加载，服务端不做缩略图），PDF 点开在新页里看，OFD 点开是下载。
  */
 import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type Ref } from 'react'
 import { fileUrl, useDeleteAttachment, useSetAttachmentKind, type Attachment, type AttachmentKind } from '@/api/ledger'
 import { Icon, type IconName } from '@/components/Icons'
-import { Seg } from '@/components/ledger/Bits'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
+import { defaultKind, isInvoiceDoc } from '@/lib/defaultKind'
 import type { PendingFile, UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 const KIND_LABEL: Record<AttachmentKind | 'nav', string> = { invoice: '发票', other: '凭证', nav: '导航截图' }
-
-function isPdf(f: { type?: string; mime?: string; name?: string }): boolean {
-  return (f.type ?? f.mime ?? '') === 'application/pdf' || /\.pdf$/i.test(f.name ?? '')
-}
+const DOC_ACCEPT = 'application/pdf,.pdf,application/ofd,.ofd'
 
 export function AttachmentPanel({
   queue,
@@ -41,21 +40,19 @@ export function AttachmentPanel({
   disabled?: boolean
 }) {
   const inputs = {
-    camInvoice: useRef<HTMLInputElement>(null),
-    camOther: useRef<HTMLInputElement>(null),
+    camera: useRef<HTMLInputElement>(null),
     album: useRef<HTMLInputElement>(null),
     pdf: useRef<HTMLInputElement>(null),
     desk: useRef<HTMLInputElement>(null),
   }
-  const [dropKind, setDropKind] = useState<AttachmentKind>('invoice')
   const [dragging, setDragging] = useState(false)
   const [toDelete, setToDelete] = useState<Attachment | null>(null)
   const setKind = useSetAttachmentKind()
   const del = useDeleteAttachment()
 
-  const addFiles = (files: FileList | null, kind: AttachmentKind) => {
+  const addFiles = (files: FileList | null) => {
     if (disabled || !files || !files.length) return
-    queue.add(files, kind)
+    queue.add(files, defaultKind)
     onAdded?.()
   }
   // 编辑已存在的一笔：选了就传
@@ -69,37 +66,26 @@ export function AttachmentPanel({
   const onDrop = (ev: DragEvent) => {
     ev.preventDefault()
     setDragging(false)
-    addFiles(ev.dataTransfer.files, dropKind)
+    addFiles(ev.dataTransfer.files)
   }
 
   return (
     <div>
-      <HiddenPicker disabled={disabled} ref={inputs.camInvoice} accept="image/*" capture="environment" testid="pick-cam-invoice" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker disabled={disabled} ref={inputs.camOther} accept="image/*" capture="environment" testid="pick-cam-other" onFiles={(f) => addFiles(f, 'other')} />
-      <HiddenPicker disabled={disabled} ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker disabled={disabled} ref={inputs.pdf} accept="application/pdf,.pdf" multiple testid="pick-pdf" onFiles={(f) => addFiles(f, 'invoice')} />
-      <HiddenPicker disabled={disabled} ref={inputs.desk} accept="image/*,application/pdf,.pdf" multiple testid="pick-desk" onFiles={(f) => addFiles(f, dropKind)} />
+      <HiddenPicker disabled={disabled} ref={inputs.camera} accept="image/*" capture="environment" testid="pick-camera" onFiles={addFiles} />
+      <HiddenPicker disabled={disabled} ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={addFiles} />
+      <HiddenPicker disabled={disabled} ref={inputs.pdf} accept={DOC_ACCEPT} multiple testid="pick-pdf" onFiles={addFiles} />
+      <HiddenPicker disabled={disabled} ref={inputs.desk} accept={`image/*,${DOC_ACCEPT}`} multiple testid="pick-desk" onFiles={addFiles} />
 
       {/* 手机 */}
       <div className="grid grid-cols-2 gap-2.5 lg:hidden">
-        <PickButton disabled={disabled} icon="cam" title="拍发票" sub="算单据张数" soft onClick={() => inputs.camInvoice.current?.click()} />
-        <PickButton disabled={disabled} icon="clip" title="拍其他凭证" sub="付款截图等，不计数" onClick={() => inputs.camOther.current?.click()} />
-        <PickButton disabled={disabled} icon="image" title="从相册选" sub="可多选，默认算发票" onClick={() => inputs.album.current?.click()} />
-        <PickButton disabled={disabled} icon="file" title="选文件（PDF）" sub="电子发票" onClick={() => inputs.pdf.current?.click()} />
+        <PickButton disabled={disabled} icon="cam" title="拍照" sub="拍的是发票，拍完点「这是发票」" soft className="col-span-2" onClick={() => inputs.camera.current?.click()} />
+        <PickButton disabled={disabled} icon="image" title="从相册选" sub="可多选，先算其他凭证" onClick={() => inputs.album.current?.click()} />
+        <PickButton disabled={disabled} icon="file" title="选文件" sub="PDF、OFD 电子发票" onClick={() => inputs.pdf.current?.click()} />
       </div>
+      <p className="mt-2 text-[13px] leading-snug text-muted-foreground lg:hidden">只有发票算单据张数。图片先算其他凭证，是发票的点它下面的「这是发票」。</p>
 
       {/* 电脑：只在这一笔的编辑框里拖拽 */}
       <div className="hidden lg:block">
-        <Seg
-          label="拖进来的算"
-          className="mb-2.5"
-          value={dropKind}
-          onChange={setDropKind}
-          options={[
-            { value: 'invoice', label: '发票' },
-            { value: 'other', label: '其他凭证' },
-          ]}
-        />
         <button
           type="button"
           data-testid="drop-zone"
@@ -117,8 +103,9 @@ export function AttachmentPanel({
           )}
         >
           <Icon name="dl" size={30} className="mx-auto" />
-          <b className="mb-0.5 mt-1.5 block text-base">把{KIND_LABEL[dropKind]}拖到这里</b>
-          <span className="text-[13.5px]">或点击选择文件（图片、PDF）</span>
+          <b className="mb-0.5 mt-1.5 block text-base">把发票或凭证拖到这里</b>
+          <span className="block text-[13.5px]">或点击选择文件（图片、PDF、OFD）</span>
+          <span className="text-[13px] text-muted-foreground">PDF、OFD 算发票；图片先算其他凭证，是发票的点「这是发票」</span>
         </button>
       </div>
 
@@ -128,8 +115,8 @@ export function AttachmentPanel({
             <Thumb
               key={a.id}
               name={a.orig_name}
-              pdf={isPdf(a)}
-              src={isPdf(a) ? undefined : fileUrl(a.id)}
+              pdf={isInvoiceDoc(a)}
+              src={isInvoiceDoc(a) ? undefined : fileUrl(a.id)}
               href={fileUrl(a.id)}
               kind={a.kind}
               busy={setKind.isPending && setKind.variables?.id === a.id}
@@ -141,7 +128,7 @@ export function AttachmentPanel({
             <Thumb
               key={p.key}
               name={p.file.name}
-              pdf={isPdf(p.file)}
+              pdf={isInvoiceDoc(p.file)}
               src={p.preview}
               kind={p.kind}
               pending={p}
@@ -295,9 +282,25 @@ export function NavPanel({
   )
 }
 
-function PickButton({ icon, title, sub, soft, disabled, onClick }: { icon: IconName; title: string; sub: string; soft?: boolean; disabled?: boolean; onClick: () => void }) {
+function PickButton({
+  icon,
+  title,
+  sub,
+  soft,
+  disabled,
+  className,
+  onClick,
+}: {
+  icon: IconName
+  title: string
+  sub: string
+  soft?: boolean
+  disabled?: boolean
+  className?: string
+  onClick: () => void
+}) {
   return (
-    <Button variant={soft ? 'soft' : 'ghost'} className="h-16 flex-col gap-0.5 px-2 text-[15px]" disabled={disabled} onClick={onClick}>
+    <Button variant={soft ? 'soft' : 'ghost'} className={cn('h-16 flex-col gap-0.5 px-2 text-[15px]', className)} disabled={disabled} onClick={onClick}>
       <span className="flex items-center gap-1.5">
         <Icon name={icon} size={20} />
         {title}
@@ -328,14 +331,26 @@ function Thumb({
   onToggle?: () => void
   onRemove?: () => void
 }) {
+  const ext = /\.ofd$/i.test(name) ? 'OFD' : 'PDF'
   const img = (
-    <div className="relative size-[78px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
+    <div className="relative size-[96px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
       {src && !pdf ? (
         <img src={src} alt={name || '附件'} loading="lazy" className="size-full object-cover" />
       ) : (
-        <span className="flex size-full flex-col items-center justify-center text-xs font-bold text-[#4b5563]">
-          <Icon name="file" size={26} />
-          PDF
+        <span className="flex size-full flex-col items-center justify-center px-1 text-xs font-bold text-[#4b5563]">
+          <Icon name="file" size={24} />
+          {ext}
+          <span className="mt-0.5 line-clamp-2 break-all text-center text-[10.5px] font-medium leading-tight">{name}</span>
+        </span>
+      )}
+      {kind !== 'nav' && (
+        <span
+          className={cn(
+            'absolute left-1 top-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-bold',
+            kind === 'invoice' ? 'bg-primary text-primary-foreground' : 'bg-white/90 text-[#4b5563]',
+          )}
+        >
+          {kind === 'invoice' ? '发票' : '其他凭证'}
         </span>
       )}
       {pending && pending.status !== 'failed' && (
@@ -347,7 +362,7 @@ function Thumb({
     </div>
   )
   return (
-    <div className="relative w-[78px]" data-testid={pending ? 'thumb-pending' : 'thumb'} title={pending?.error}>
+    <div className="relative w-[96px]" data-testid={pending ? 'thumb-pending' : 'thumb'} title={pending?.error}>
       {href ? (
         <a href={href} target="_blank" rel="noreferrer" aria-label={`查看 ${name || '附件'}`}>
           {img}
@@ -377,11 +392,11 @@ function Thumb({
           aria-label={`${KIND_LABEL[kind]}，点一下改成${KIND_LABEL[kind === 'invoice' ? 'other' : 'invoice']}`}
           data-kind={kind}
           className={cn(
-            'mt-1.5 block w-full rounded-lg py-1 text-center text-[12.5px] font-bold disabled:opacity-60',
-            kind === 'invoice' ? 'bg-accent text-primary-dark' : 'bg-[#f1f2f4] text-[#4b5563]',
+            'mt-1.5 block min-h-10 w-full rounded-lg border px-1 py-1.5 text-center text-[13px] font-bold disabled:opacity-60',
+            kind === 'other' ? 'border-primary bg-accent text-primary-dark' : 'border-border bg-card text-[#4b5563]',
           )}
         >
-          {KIND_LABEL[kind]} ⇄
+          {kind === 'other' ? '这是发票' : '改回其他凭证'}
         </button>
       )}
       {pending?.error && <p className="mt-1 text-[11px] leading-tight text-destructive">{pending.error}</p>}

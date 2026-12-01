@@ -30,6 +30,7 @@ from app.main import app
 from .conftest import CSRF, ORIGIN, assert_cross_user_404, new_client
 from .ledger_helpers import (
     JPEG,
+    OFD,
     PDF,
     PNG,
     local_entry,
@@ -775,3 +776,67 @@ def test_unrelated_changes_do_not_mark_changed(user_a, fake_clock):
     local_entry(c, date="2026-10-05")
     new_car_trip(c, start_date="2026-12-01", end_date="2026-12-01")
     assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is False
+
+
+# ---------------------------------------------------------------------------
+# 待补（没填金额的记账，黄总 12/1 反馈）
+
+
+def test_pending_entries_excluded_and_need_ack(user_a, user_b):
+    c = user_a.client
+    set_header(c)
+    local_entry(c, client="甲公司", amt_entertain="50")
+    pend = local_entry(c, client="待补公司", date="2026-11-06", amt_entertain="")
+    assert pend["pending"] is True
+    uploaded(c, pend["id"], img("pend"), name="待补发票.jpg")
+
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert p["pending_entries"] == [
+        {"id": pend["id"], "date": "2026-11-06", "client": "待补公司", "region": None, "attachment_count": 1}
+    ]
+    assert len(p["rows"]) == 1 and p["totals"]["invoice_count"] == 0
+    summary = c.get("/api/summary", params={"month": MONTH}).json()
+    assert summary["pending_count"] == 1 and summary["invoice_count"] == 0
+    # 别人看不到甲的待补
+    assert user_b.client.get(f"/api/settle/{MONTH}/preview").json()["pending_entries"] == []
+
+    # 不带确认：409，不出存档
+    r = gen(c)
+    assert r.status_code == 409 and r.json()["error"] == "pending_entries"
+    assert [x["id"] for x in r.json()["pending_entries"]] == [pend["id"]]
+    assert c.get(f"/api/settle/{MONTH}/versions").json()["versions"] == []
+
+    # 带确认：生成，报销单里没有这一笔，发票不计数、不打包
+    r = c.post(
+        f"/api/settle/{MONTH}/generate",
+        json={"id": str(uuid.uuid4()), "remark": "", "include_pending_ack": True},
+    )
+    assert r.status_code == 201, r.text
+    s1 = r.json()
+    assert s1["totals"]["invoice_count"] == 0
+    assert s1["totals"]["files"] == []
+    sheet = unzip(download(c, s1["id"], "xlsx").content)["xl/worksheets/sheet1.xml"].decode()
+    assert "甲公司" in sheet and "待补公司" not in sheet
+
+    # 补上金额：不再待补，下一版包含它，发票计数
+    r = c.put(
+        f"/api/entries/{pend['id']}",
+        json={"mode": "local", "client": "待补公司", "date": "2026-11-06", "amt_office": "8.8"},
+    )
+    assert r.status_code == 200 and r.json()["pending"] is False
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert p["pending_entries"] == [] and p["latest"]["changed"] is True
+    s2 = generated(c)
+    assert s2["totals"]["invoice_count"] == 1 and len(s2["totals"]["files"]) == 1
+
+
+def test_ofd_invoice_counted_and_packed(user_a):
+    c = user_a.client
+    set_header(c)
+    e1 = local_entry(c, client="甲公司", amt_entertain="50")
+    uploaded(c, e1["id"], OFD, name="全电发票.ofd", content_type="application/ofd")
+    s = generated(c)
+    assert s["totals"]["invoice_count"] == 1
+    files = unzip(download(c, s["id"]).content)
+    ofds = [n for n in files if n.endswith(".ofd")]
+    assert len(ofds) == 1 and files[ofds[0]] == OFD

@@ -13,6 +13,8 @@ from app.routes.attachments import MAX_SIZE
 from .conftest import assert_cross_user_404
 from .ledger_helpers import (
     JPEG,
+    NOT_OFD_ZIP,
+    OFD,
     PDF,
     PNG,
     WEBP,
@@ -71,7 +73,7 @@ def test_upload_each_type_lands_on_disk(user_a, entry, files_dir, data, mime, ex
 def test_forged_type_rejected(user_a, entry, files_dir, data):
     """HTML 改名成 .jpg、Content-Type 也写成 image/jpeg：按文件头认不出，拒绝，不落盘不写库。"""
     r = upload(user_a.client, entry["id"], data, name="发票.jpg", content_type="image/jpeg")
-    assert r.status_code == 415 and r.json()["message"] == "只能传 JPEG、PNG、WebP 图片或 PDF"
+    assert r.status_code == 415 and r.json()["message"] == "只能传 JPEG、PNG、WebP 图片或 PDF、OFD"
     assert stored_files(files_dir) == [] and count(db.attachments) == 0
     assert not any((files_dir / "tmp").iterdir())
 
@@ -324,3 +326,20 @@ def test_concurrent_duplicate_upload_takes_latest_kind(user_a, files_dir, monkey
     r = upload(c, e["id"], PNG, kind="other", att_id=aid)
     assert r.status_code == 200 and r.json()["kind"] == "other" and r.json()["mime"] == "image/jpeg"
     assert count(db.attachments) == 1 and len(stored_files(files_dir)) == 1
+
+
+def test_ofd_invoice(user_a, entry, files_dir):
+    """OFD（全电发票）：ZIP 头 + .ofd 名 + 包里有 OFD.xml 才收，存成 application/ofd，查看时直接下载。"""
+    c = user_a.client
+    att = uploaded(c, entry["id"], OFD, name="全电发票.ofd", content_type="application/octet-stream")
+    assert att["mime"] == "application/ofd" and att["kind"] == "invoice"
+    assert stored_files(files_dir)[0].suffix == ".ofd"
+    r = c.get(f"/api/attachments/{att['id']}/file")
+    assert r.status_code == 200 and r.content == OFD
+    assert r.headers["content-disposition"].startswith("attachment;")
+    assert c.get(f"/api/entries/{entry['id']}").json()["invoice_count"] == 1
+    # 没有 OFD.xml 的 ZIP、不是 ZIP 的 .ofd、不叫 .ofd 的 OFD 包：都拒
+    for data, name in ((NOT_OFD_ZIP, "a.ofd"), (b"hello world, not a zip", "b.ofd"), (OFD, "c.zip")):
+        r = upload(c, entry["id"], data, name=name, content_type="application/octet-stream")
+        assert r.status_code == 415, name
+    assert count(db.attachments) == 1

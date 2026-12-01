@@ -1,0 +1,67 @@
+/*
+ * 先记后补（黄总 12/1 反馈，PR-G）：手机视口一条。只传一张图、不填金额 → 账本里有「待补」→ 结算页提示并要确认 →
+ * 点进去补金额 → 提示消失。
+ */
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { createAdmin } from './cli'
+
+const PASSWORD = 'e2e-password-1'
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64')
+const W = { 'X-Requested-With': 'baoxiao' }
+
+function shanghaiToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+}
+
+test('不填金额存为待补，结算页提示、确认后生成，补上金额后提示消失', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('mobile'), '手机视口一条就够')
+  const link = createAdmin('13800001201', '测试员')
+  await page.goto(link.replace(/^https?:\/\/[^/]+/, ''))
+  await page.getByLabel('部门').fill('测试部')
+  await page.getByLabel('新密码').fill(PASSWORD)
+  await page.getByLabel('再输一次').fill(PASSWORD)
+  await page.getByRole('button', { name: '设置密码并登录' }).click()
+  await expect(page.getByRole('heading', { name: '你好，测试员' })).toBeVisible()
+  const today = shanghaiToday()
+  const month = today.slice(0, 7)
+  // 另有一笔正常的，结算有内容可生成
+  await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '正常公司', date: today, amt_entertain: '50' } })
+
+  // 1. 只传一张图、不填金额：按钮「先存为待补」
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('待补公司')
+  await page.getByTestId('pick-album').setInputFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: PNG })
+  await expect(page.getByTestId('save-entry')).toHaveText('先存为待补')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText('已存为待补，记得补金额')).toBeVisible()
+
+  // 2. 账本：这一笔标「待补」，页头「有 1 笔待补」
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  await expect(page.getByTestId('pending-line')).toContainText('待补金额')
+  await expect(page.getByTestId('ledger-pending')).toHaveText('有 1 笔待补 ›')
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pending-ledger.png`, fullPage: true })
+
+  // 3. 结算页：黄色提示逐条列出；点生成先确认
+  await page.goto(`/settle/${month}`)
+  const note = page.getByTestId('pending-note')
+  await expect(note).toContainText('还有 1 笔没填金额（待补），不会算进这次报销单，发票也不打包')
+  await expect(note).toContainText('待补公司')
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pending-settle.png`, fullPage: true })
+  await page.getByTestId('generate').click()
+  await expect(page.getByRole('dialog')).toContainText('还有 1 笔待补，确定先不算它们？')
+  await page.getByTestId('pending-confirm').click()
+  await expect(page).toHaveURL(/\/settlements\//)
+
+  // 4. 回结算页点进去补金额：提示消失
+  await page.goto(`/settle/${month}`)
+  await page.getByTestId('pending-note').getByRole('link', { name: /待补公司/ }).click()
+  await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
+  await page.getByLabel('办公费').fill('20')
+  await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥20.00')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  await page.goto(`/settle/${month}`)
+  await expect(page.getByTestId('settle-total')).toHaveText('¥70.00')
+  await expect(page.getByTestId('pending-note')).toHaveCount(0)
+})
