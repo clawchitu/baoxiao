@@ -41,7 +41,7 @@ def test_migrate_twice_then_no_new(db_url, capsys):
     command.downgrade(alembic_config(), "base")
     assert _tables() == set()
     assert cli.main(["migrate"]) == 0
-    assert "升级到 0003" in capsys.readouterr().out
+    assert "升级到 0004" in capsys.readouterr().out
     assert _tables() == ALL_TABLES
     assert cli.main(["migrate"]) == 0
     assert "没有新的迁移" in capsys.readouterr().out
@@ -268,3 +268,73 @@ def test_settlement_version_unique(clean_db):
         conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **row))
     with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
         conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **{**row, "version": 2, "month": "2026-13"}))
+
+
+def test_0004_downgrade_and_upgrade_keep_amounts(db_url):
+    """迁移 0004（PR-N）：已有记账一律手填模式、金额不变；降回 0003 删掉新列、amt_* 原样留着；再升回来照旧。"""
+    truncate_all()
+    a = make_user("13800000001", "测试甲")
+    with db.tx() as conn:
+        manual = _entry(conn, a, amt_lodging=Decimal("285.15"))
+        _attachment(conn, a, entry_id=manual)
+        summed = _entry(conn, a, amount_mode="attachments", amt_transport=Decimal("1557"))
+        conn.execute(
+            sa.insert(db.attachments).values(
+                id=uuid.uuid4(),
+                user_id=a,
+                entry_id=summed,
+                kind="invoice",
+                mime="application/pdf",
+                size=1,
+                sha256="0" * 64,
+                storage_key="k1",
+                category="amt_transport",
+                amount=Decimal("1557"),
+                amount_source="parsed",
+            )
+        )
+        # 约束：有金额必须有类别和来源；金额 > 0；导航截图不记金额
+        for bad in (
+            dict(category=None, amount=Decimal("1"), amount_source="manual"),
+            dict(category="amt_office", amount=Decimal("1"), amount_source=None),
+            dict(category="amt_office", amount=Decimal("0"), amount_source="manual"),
+            dict(category="amt_food", amount=None, amount_source=None),
+        ):
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.insert(db.attachments).values(
+                        id=uuid.uuid4(),
+                        user_id=a,
+                        entry_id=manual,
+                        kind="invoice",
+                        mime="image/jpeg",
+                        size=1,
+                        sha256="0" * 64,
+                        storage_key=str(uuid.uuid4()),
+                        **bad,
+                    )
+                )
+
+    def amounts() -> dict:
+        with db.engine().connect() as conn:
+            rows = conn.execute(sa.text("SELECT id, amt_transport, amt_lodging FROM entries")).all()
+        return {r.id: (r.amt_transport, r.amt_lodging) for r in rows}
+
+    before = amounts()
+    command.downgrade(alembic_config(), "0003")
+    cols = {c["name"] for c in sa.inspect(db.engine()).get_columns("attachments")}
+    assert not {"category", "amount", "amount_source"} & cols
+    assert "amount_mode" not in {c["name"] for c in sa.inspect(db.engine()).get_columns("entries")}
+    assert (
+        amounts()
+        == before
+        == {manual: (Decimal("0.00"), Decimal("285.15")), summed: (Decimal("1557.00"), Decimal("0.00"))}
+    )
+    command.upgrade(alembic_config(), "head")
+    assert amounts() == before
+    with db.tx() as conn:
+        modes = set(conn.execute(sa.select(db.entries.c.amount_mode)).scalars())
+        assert modes == {"manual"}
+        diff = compare_metadata(MigrationContext.configure(conn), db.metadata)
+    assert diff == []
+    truncate_all()

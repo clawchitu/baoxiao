@@ -5,6 +5,8 @@
 - 金额：字符串进来，Decimal 校验（≥ 0、最多两位小数），numeric(12,2) 存，字符串出去。
   可以全空（先记后补，黄总 12/1 反馈）：四项都是 0 的一笔是「待补」（`pending`），不进结算和统计。
 - 带 car_trip_id 的是车补生成的过路费记账（PR9）：这里只读，改和删返回 409「请回车补页修改」。附件照常能加（L4）。
+- 金额模式（PR-N，黄总 12/1）：新前端建记账带 amount_mode=attachments，四项金额由服务端按附件汇总
+  （ledger.recompute_amounts），请求体里的 amt_* 一律忽略；不带（旧前端、过路费）是 manual，照旧手填。建好后不能改模式。
 """
 
 from __future__ import annotations
@@ -47,9 +49,10 @@ class EntryFields(BaseModel):
 
 class EntryCreate(EntryFields):
     id: uuid.UUID
+    amount_mode: Literal["manual", "attachments"] = "manual"
 
 
-def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
+def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields, amount_mode: str) -> dict:
     values: dict = {"mode": body.mode, "date": ledger.check_date("date", "日期", body.date)}
     if body.mode == "trip":
         if not body.trip_id:
@@ -62,7 +65,9 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
             trip_id=None,
             client=ledger.clean_text("client", "客户", body.client or "", ledger.CLIENT_MAX, required=True),
         )
-    values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
+    # 按附件汇总的记账：金额只由附件来（建的时候还没有附件，就是 0），请求体里的金额不看
+    if amount_mode == "manual":
+        values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )
@@ -151,10 +156,12 @@ def create_entry(body: EntryCreate, user: Me, response: Response) -> dict:
         if mine is None and _cancelled(conn, user.id, body.id):
             raise ApiError(409, "cancelled", "这一笔已取消")
         if mine is None:
-            values = _clean(conn, user.id, body)
+            values = _clean(conn, user.id, body, body.amount_mode)
             row = conn.execute(
                 insert(e)
-                .values(id=body.id, user_id=user.id, created_at=now, updated_at=now, **values)
+                .values(
+                    id=body.id, user_id=user.id, created_at=now, updated_at=now, amount_mode=body.amount_mode, **values
+                )
                 .on_conflict_do_nothing(index_elements=["id"])
                 .returning(e)
             ).first()
@@ -186,9 +193,10 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
     eid = ledger.parse_id(entry_id)
     with db.tx() as conn:
         # 先确认是自己的、不是过路费（不加锁），再按「行程 → 记账」的顺序加锁
-        if _get(conn, user.id, eid).car_trip_id is not None:
+        current = _get(conn, user.id, eid)
+        if current.car_trip_id is not None:
             raise car_toll_locked()
-        values = _clean(conn, user.id, body)
+        values = _clean(conn, user.id, body, current.amount_mode)
         if _get(conn, user.id, eid, lock=True).car_trip_id is not None:
             raise car_toll_locked()
         row = conn.execute(

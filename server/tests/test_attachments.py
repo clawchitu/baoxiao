@@ -321,7 +321,7 @@ def test_concurrent_duplicate_upload_takes_latest_kind(user_a, files_dir, monkey
     c = user_a.client
     e = local_entry(c, date="2026-11-05")
     aid = str(uuid.uuid4())
-    monkeypatch.setattr(mod, "_precheck", lambda *a, **k: None)  # 模拟两次都在对方写库前过了预检
+    monkeypatch.setattr(mod, "_precheck", lambda *a, **k: (None, dict(mod.NO_AMOUNT)))  # 两次都在对方写库前过了预检
     assert upload(c, e["id"], JPEG, kind="invoice", att_id=aid).status_code == 201
     r = upload(c, e["id"], PNG, kind="other", att_id=aid)
     assert r.status_code == 200 and r.json()["kind"] == "other" and r.json()["mime"] == "image/jpeg"

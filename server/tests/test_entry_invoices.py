@@ -1,0 +1,372 @@
+"""一行挂多张发票、金额按发票汇总（PR-N，黄总 12/1 15:06 / 15:18）。
+
+按附件汇总的记账（amount_mode=attachments）：每张附件带类别和金额，服务端在附件每次变动的同一个事务里重算
+entries.amt_*；结算、导出、统计照旧只读 amt_*。发票没金额 = 整笔待补（不进结算、生成前要确认）；凭证没金额不计入。
+"""
+
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from app import db
+
+from .conftest import assert_cross_user_404, new_client
+from .ledger_helpers import JPEG, count, insert_car_trip, local_entry, new_trip, upload_nav
+
+FIXTURES = Path(__file__).parent / "fixtures"
+MONTH = "2026-11"
+
+
+def img(tag: str) -> bytes:
+    return JPEG + tag.encode() + b"\x00" * 32
+
+
+def pdf(name: str) -> bytes:
+    return (FIXTURES / f"invoice_real_{name}.pdf").read_bytes()
+
+
+def new_entry(c, *, mode="attachments", trip_id: str | None = None, **kw) -> dict:
+    body = {"id": str(uuid.uuid4()), "date": "2026-11-05", "amount_mode": mode, **kw}
+    body.update({"mode": "trip", "trip_id": trip_id} if trip_id else {"mode": "local", "client": "甲公司"})
+    r = c.post("/api/entries", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def put(c, entry_id: str, data: bytes, *, kind="invoice", name="发票.jpg", att_id=None, ctype="image/jpeg", **params):
+    q = {"id": att_id or str(uuid.uuid4()), "kind": kind, "name": name, **params}
+    return c.post(f"/api/entries/{entry_id}/attachments", params=q, content=data, headers={"Content-Type": ctype})
+
+
+def put_ok(c, entry_id: str, data: bytes, **kw) -> dict:
+    r = put(c, entry_id, data, **kw)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def put_parsed(c, entry_id: str, name: str) -> dict:
+    """前端的做法：先 /api/invoices/parse 识别，把识别出的类别、金额随上传一起提交。"""
+    data = pdf(name)
+    r = c.post("/api/invoices/parse", params={"name": f"{name}.pdf"}, content=data)
+    assert r.status_code == 200, r.text
+    p = r.json()
+    return put_ok(
+        c,
+        entry_id,
+        data,
+        name=f"{name}.pdf",
+        ctype="application/pdf",
+        category=p["category"],
+        amount=p["amount"],
+        amount_source="parsed",
+    )
+
+
+def amounts(c, entry_id: str) -> tuple:
+    js = c.get(f"/api/entries/{entry_id}").json()
+    return js["amt_transport"], js["amt_lodging"], js["amt_entertain"], js["amt_office"], js["total"]
+
+
+def test_acceptance_two_flights_and_lodging_in_one_entry(user_a):
+    """验收：一行里 2 张机票（780、777）+ 1 张住宿（285.15）→ 交通 1557.00、住宿 285.15、合计 1842.15，
+    改一张的类别两列跟着变，结算预览单据张数 = 3。"""
+    c = user_a.client
+    trip = new_trip(c, start="2026-11-03", end="2026-11-05")
+    ent = new_entry(c, trip_id=trip["id"])
+    assert ent["amount_mode"] == "attachments" and ent["pending"] is True
+    air = put_parsed(c, ent["id"], "airline")
+    assert (air["category"], air["amount"], air["amount_source"]) == ("amt_transport", "780.00", "parsed")
+    put_parsed(c, ent["id"], "ctrip")
+    lodging = put_parsed(c, ent["id"], "lodging")
+    assert amounts(c, ent["id"]) == ("1557.00", "285.15", "0.00", "0.00", "1842.15")
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["pending"] is False and js["invoice_count"] == 3 and js["unpriced_count"] == 0
+
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert p["totals"]["invoice_count"] == 3 and p["pending_entries"] == []
+    assert p["totals"]["expense"] == "1842.15"
+
+    # 改一张的类别：住宿 → 办公，两列跟着变，合计不变
+    r = c.patch(f"/api/attachments/{lodging['id']}", json={"category": "amt_office"})
+    assert r.status_code == 200 and r.json()["amount_source"] == "parsed"
+    assert amounts(c, ent["id"]) == ("1557.00", "0.00", "0.00", "285.15", "1842.15")
+    # 改金额：来源变成 manual
+    r = c.patch(f"/api/attachments/{air['id']}", json={"amount": "700"})
+    assert r.json()["amount"] == "700.00" and r.json()["amount_source"] == "manual"
+    assert amounts(c, ent["id"])[0] == "1477.00"
+    # 删一张：那一列减掉
+    assert c.delete(f"/api/attachments/{air['id']}").status_code == 204
+    assert amounts(c, ent["id"]) == ("777.00", "0.00", "0.00", "285.15", "1062.15")
+
+
+def test_uploading_in_several_rounds_gives_same_result(user_a):
+    """分几次传、和一次传结果一样；同一个附件 id 重传不重复计。"""
+    c = user_a.client
+    ent = new_entry(c)
+    air = put_parsed(c, ent["id"], "airline")
+    assert amounts(c, ent["id"])[0] == "780.00"
+    put_parsed(c, ent["id"], "ctrip")
+    put_parsed(c, ent["id"], "lodging")
+    # 同一个 id 再传一次（上次的响应丢了）：200，返回那条，金额不重复
+    again = {"att_id": air["id"], "ctype": "application/pdf"}
+    r = put(c, ent["id"], pdf("airline"), **again, category="amt_transport", amount="780")
+    assert r.status_code == 200
+    assert amounts(c, ent["id"]) == ("1557.00", "285.15", "0.00", "0.00", "1842.15")
+    # 重传时用户改过金额 / 类别：以这次为准
+    r = put(c, ent["id"], pdf("airline"), **again, category="amt_office", amount="10")
+    assert r.status_code == 200 and r.json()["category"] == "amt_office"
+    assert amounts(c, ent["id"]) == ("777.00", "285.15", "0.00", "10.00", "1072.15")
+    assert count(db.attachments) == 3
+
+
+def test_invoice_without_amount_is_red_and_pending(user_a):
+    """认不出金额的发票：附件没金额，整笔待补（不进结算、生成要确认），补上金额后进结算。"""
+    c = user_a.client
+    ent = new_entry(c)
+    put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="285.15")
+    blank = put_ok(c, ent["id"], img("b"))  # 发票，没带金额
+    assert blank["amount"] is None and blank["kind"] == "invoice"
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["pending"] is True and js["unpriced_count"] == 1 and js["total"] == "285.15"
+
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert [x["id"] for x in p["pending_entries"]] == [ent["id"]]
+    assert p["rows"] == [] and p["totals"]["invoice_count"] == 0
+    assert c.get("/api/summary", params={"month": MONTH}).json()["pending_count"] == 1
+    r = c.post(f"/api/settle/{MONTH}/generate", json={"id": str(uuid.uuid4()), "remark": ""})
+    assert r.status_code == 409 and r.json()["error"] == "pending_entries"
+
+    r = c.patch(f"/api/attachments/{blank['id']}", json={"amount": "12.5", "category": "amt_office"})
+    assert r.status_code == 200
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["pending"] is False and js["unpriced_count"] == 0 and js["total"] == "297.65"
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert p["pending_entries"] == [] and p["totals"]["invoice_count"] == 2
+
+    # 清空金额：又是待补；发票改成凭证：凭证没金额不计入、不算待补
+    c.patch(f"/api/attachments/{blank['id']}", json={"amount": ""})
+    assert c.get(f"/api/entries/{ent['id']}").json()["unpriced_count"] == 1
+    c.patch(f"/api/attachments/{blank['id']}", json={"kind": "other"})
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["pending"] is False and js["unpriced_count"] == 0 and js["total"] == "285.15"
+
+
+def test_voucher_amount_optional(user_a):
+    """凭证（照片、截图）：填了金额和类别就计入对应列；不填不计入、不标红。"""
+    c = user_a.client
+    ent = new_entry(c)
+    put_ok(c, ent["id"], img("pay"), kind="other")
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["unpriced_count"] == 0 and js["pending"] is True  # 四项都是 0：照旧是待补
+    put_ok(c, ent["id"], img("taxi"), kind="other", category="amt_transport", amount="35")
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert js["pending"] is False and js["amt_transport"] == "35.00" and js["invoice_count"] == 0
+
+
+def test_amount_validation(user_a):
+    c = user_a.client
+    ent = new_entry(c)
+    for raw in ("-1", "1.005", "１２", "abc", "123456789"):
+        r = put(c, ent["id"], img(raw), category="amt_office", amount=raw)
+        assert r.status_code == 422, raw
+    r = put(c, ent["id"], img("x"), amount="12")  # 有金额没类别
+    assert r.status_code == 422 and r.json()["fields"] == ["category"]
+    r = put(c, ent["id"], img("y"), category="amt_food", amount="12")
+    assert r.status_code == 422
+    assert count(db.attachments) == 0
+    att = put_ok(c, ent["id"], img("z"), category="amt_office", amount="1")
+    assert c.patch(f"/api/attachments/{att['id']}", json={"amount": "1.001"}).status_code == 422
+    assert c.patch(f"/api/attachments/{att['id']}", json={"category": "nope"}).status_code == 422
+    assert amounts(c, att["entry_id"])[3] == "1.00"
+
+
+def test_sum_too_large_rolls_back(user_a):
+    c = user_a.client
+    ent = new_entry(c)
+    put_ok(c, ent["id"], img("a"), category="amt_office", amount="99999999")
+    r = put(c, ent["id"], img("b"), category="amt_office", amount="1")
+    assert r.status_code == 422
+    assert count(db.attachments) == 1 and amounts(c, ent["id"])[3] == "99999999.00"
+
+
+def test_duplicate_invoice_in_same_entry_blocked(user_a):
+    """同一笔里同号的发票不让传第二张（409）；别的记账里有同号的只提示（parse 的 duplicate），照样能传。"""
+    c = user_a.client
+    ent = new_entry(c)
+    put_parsed(c, ent["id"], "lodging")
+    r = put(c, ent["id"], pdf("lodging"), name="again.pdf", ctype="application/pdf", category="amt_lodging", amount="1")
+    assert r.status_code == 409 and r.json()["error"] == "duplicate_invoice"
+    assert amounts(c, ent["id"])[1] == "285.15" and count(db.attachments) == 1
+    other = new_entry(c)
+    r = c.post("/api/invoices/parse", params={"name": "a.pdf"}, content=pdf("lodging"))
+    assert r.json()["duplicate"]["entry_id"] == ent["id"]
+    put_parsed(c, other["id"], "lodging")
+
+
+def test_create_and_update_ignore_amounts_in_attachments_mode(user_a):
+    """按附件汇总的记账：建和改时请求体里的金额一律不看（只由附件来）；不能改成手填。"""
+    c = user_a.client
+    ent = new_entry(c, amt_office="99")
+    assert ent["amt_office"] == "0.00" and ent["pending"] is True
+    put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="100")
+    body = {"mode": "local", "client": "乙公司", "date": "2026-11-06", "amt_office": "5", "amount_mode": "manual"}
+    r = c.put(f"/api/entries/{ent['id']}", json=body)
+    assert r.status_code == 200
+    js = r.json()
+    assert js["client"] == "乙公司" and js["amount_mode"] == "attachments"
+    assert (js["amt_lodging"], js["amt_office"], js["total"]) == ("100.00", "0.00", "100.00")
+    # 同一个 id 重试建记账：返回那笔，金额还是汇总的
+    again = c.post("/api/entries", json={**body, "id": ent["id"], "amount_mode": "attachments"})
+    assert again.status_code == 200 and again.json()["total"] == "100.00"
+
+
+def test_manual_entries_unchanged(user_a):
+    """手填金额的记账（旧前端、旧数据）：照旧手填，附件不记金额、传附件不改金额。"""
+    c = user_a.client
+    ent = local_entry(c, amt_entertain="50.00")
+    assert ent["amount_mode"] == "manual"
+    att = put_ok(c, ent["id"], img("a"), category="amt_office", amount="10")
+    assert att["amount"] is None and att["category"] is None
+    put_ok(c, ent["id"], img("b"))  # 没金额的发票：手填记账不算待补
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert (js["amt_entertain"], js["total"], js["pending"], js["unpriced_count"]) == ("50.00", "50.00", False, 0)
+    r = c.patch(f"/api/attachments/{att['id']}", json={"amount": "10", "category": "amt_office"})
+    assert r.status_code == 409 and r.json()["error"] == "manual_entry"
+    assert c.patch(f"/api/attachments/{att['id']}", json={"kind": "other"}).status_code == 200
+    body = {"mode": "local", "client": "甲", "date": "2026-11-05", "amt_office": "7"}
+    r = c.put(f"/api/entries/{ent['id']}", json=body)
+    assert r.json()["total"] == "7.00"
+    assert c.delete(f"/api/attachments/{att['id']}").status_code == 204
+    assert amounts(c, ent["id"])[4] == "7.00"
+
+
+def test_toll_entry_and_nav_untouched(user_a):
+    """过路费记账是手填的：传发票带金额也不改它；导航截图不能记金额。"""
+    c = user_a.client
+    cid, toll = insert_car_trip(user_a.id, None)
+    before = amounts(c, str(toll))
+    put_ok(c, str(toll), img("t"), category="amt_transport", amount="999")
+    assert amounts(c, str(toll)) == before
+    nav = upload_nav(c, str(cid)).json()
+    r = c.patch(f"/api/attachments/{nav['id']}", json={"amount": "1", "category": "amt_office"})
+    assert r.status_code == 409
+
+
+def test_cancelled_attachment_id_cannot_be_uploaded(user_a):
+    """去掉一张没传上的：删除先到（404，记下取消标记），那次上传后到 → 409 cancelled，不入库、不计金额。"""
+    c = user_a.client
+    ent = new_entry(c)
+    aid = str(uuid.uuid4())
+    assert c.delete(f"/api/attachments/{aid}").status_code == 404
+    r = put(c, ent["id"], img("late"), att_id=aid, category="amt_office", amount="10")
+    assert r.status_code == 409 and r.json()["error"] == "cancelled"
+    assert count(db.attachments) == 0 and amounts(c, ent["id"])[4] == "0.00"
+    # 传上了再删：同一个 id 不能再传回来
+    att = put_ok(c, ent["id"], img("a"), category="amt_office", amount="10")
+    assert c.delete(f"/api/attachments/{att['id']}").status_code == 204
+    assert put(c, ent["id"], img("a"), att_id=att["id"], category="amt_office", amount="10").status_code == 409
+    assert amounts(c, ent["id"])[4] == "0.00"
+
+
+def test_cancel_check_at_insert(user_a, monkeypatch):
+    """删除在上传收文件期间到达（过了预检）：入库时照样查到取消标记，409，文件也删掉。"""
+    from app.routes import attachments as mod
+
+    c = user_a.client
+    ent = new_entry(c)
+    aid = str(uuid.uuid4())
+    real = mod._precheck
+
+    def precheck_then_delete(*a, **k):
+        out = real(*a, **k)
+        assert new_client_for(user_a).delete(f"/api/attachments/{aid}").status_code == 404
+        return out
+
+    monkeypatch.setattr(mod, "_precheck", precheck_then_delete)
+    r = put(c, ent["id"], img("x"), att_id=aid, category="amt_office", amount="10")
+    assert r.status_code == 409 and r.json()["error"] == "cancelled"
+    assert count(db.attachments) == 0
+
+
+def new_client_for(user):
+    c = new_client()
+    c.cookies.update(user.client.cookies)
+    return c
+
+
+def test_isolation(user_a, user_b):
+    c = user_a.client
+    ent = new_entry(c)
+    att = put_ok(c, ent["id"], img("a"), category="amt_office", amount="10")
+    assert_cross_user_404(user_b.client, "PATCH", f"/api/attachments/{att['id']}", json={"amount": "1"})
+    assert_cross_user_404(user_b.client, "DELETE", f"/api/attachments/{att['id']}")
+    assert put(user_b.client, ent["id"], img("b"), category="amt_office", amount="1").status_code == 404
+    assert amounts(c, ent["id"])[3] == "10.00"
+    # 乙删过甲的附件 id（404、乙自己的取消标记）不挡甲
+    assert c.patch(f"/api/attachments/{att['id']}", json={"amount": "11"}).status_code == 200
+
+
+def test_concurrent_changes_end_consistent(user_a):
+    """同一笔并发传 10 张、同时改和删：最后 amt_* = 库里附件之和，不死锁、不 500。"""
+    c = user_a.client
+    ent = new_entry(c)
+    first = [put_ok(c, ent["id"], img(f"f{i}"), category="amt_office", amount="1") for i in range(3)]
+    barrier = threading.Barrier(13, timeout=10)
+
+    def up(i):
+        cl = new_client_for(user_a)
+        barrier.wait()
+        return put(cl, ent["id"], img(f"c{i}"), category="amt_transport", amount=f"{i + 1}.10").status_code
+
+    def patch(att):
+        cl = new_client_for(user_a)
+        barrier.wait()
+        return cl.patch(f"/api/attachments/{att['id']}", json={"amount": "2", "category": "amt_lodging"}).status_code
+
+    def delete(att):
+        cl = new_client_for(user_a)
+        barrier.wait()
+        return cl.delete(f"/api/attachments/{att['id']}").status_code
+
+    with ThreadPoolExecutor(13) as ex:
+        futs = [ex.submit(up, i) for i in range(10)]
+        futs += [ex.submit(patch, first[0]), ex.submit(patch, first[1]), ex.submit(delete, first[2])]
+        codes = [f.result() for f in futs]
+    assert codes == [201] * 10 + [200, 200, 204]
+    # 10 张交通 1.10 … 10.10 = 56.00；两张住宿 2 + 2
+    assert amounts(c, ent["id"]) == ("56.00", "4.00", "0.00", "0.00", "60.00")
+
+
+def test_upload_and_delete_entry_concurrently(user_a):
+    """传附件和删这笔同时：不死锁、不 500（要么传上后跟着删，要么 404）。"""
+    c = user_a.client
+    for _ in range(3):
+        ent = new_entry(c)
+        barrier = threading.Barrier(2, timeout=10)
+
+        def up(eid=ent["id"], barrier=barrier):
+            cl = new_client_for(user_a)
+            barrier.wait()
+            return put(cl, eid, img("u"), category="amt_office", amount="1").status_code
+
+        def rm(eid=ent["id"], barrier=barrier):
+            cl = new_client_for(user_a)
+            barrier.wait()
+            return cl.delete(f"/api/entries/{eid}").status_code
+
+        with ThreadPoolExecutor(2) as ex:
+            a, b = ex.submit(up), ex.submit(rm)
+            assert a.result() in (201, 404) and b.result() == 204
+    assert count(db.attachments) == 0
+
+
+@pytest.mark.parametrize("data", [b"%PDF-1.4\n%%EOF\n"])
+def test_unparsable_pdf_still_uploads_without_amount(user_a, data):
+    c = user_a.client
+    ent = new_entry(c)
+    att = put_ok(c, ent["id"], data, name="x.pdf", ctype="application/pdf")
+    assert att["invoice_no"] is None and att["amount"] is None
+    assert c.get(f"/api/entries/{ent['id']}").json()["unpriced_count"] == 1
