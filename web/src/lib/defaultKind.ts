@@ -1,6 +1,11 @@
 import type { AttachmentKind } from '@/api/ledger'
 
 /** PDF、OFD（全电发票）这类文件；缩略图显示文件图标 + 文件名 */
+/** OFD（全电发票）：类型 application/ofd 或文件名 .ofd（PR #16 Opus 细节 2：没扩展名的也认） */
+export function isOfd(f: { type?: string; mime?: string; name?: string; orig_name?: string }): boolean {
+  return (f.type ?? f.mime ?? '').toLowerCase() === 'application/ofd' || /\.ofd$/i.test(f.name ?? f.orig_name ?? '')
+}
+
 export function isInvoiceDoc(f: { type?: string; mime?: string; name?: string; orig_name?: string }): boolean {
   const type = (f.type ?? f.mime ?? '').toLowerCase()
   const name = f.name ?? f.orig_name ?? ''

@@ -13,7 +13,7 @@ import { fileUrl, useDeleteAttachment, useSetAttachmentKind, type Attachment, ty
 import { Icon, type IconName } from '@/components/Icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
-import { defaultKind, isInvoiceDoc } from '@/lib/defaultKind'
+import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
 import type { PendingFile, UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
@@ -125,6 +125,7 @@ export function AttachmentPanel({
               key={a.id}
               name={a.orig_name}
               pdf={isInvoiceDoc(a)}
+              ofd={isOfd(a)}
               src={isInvoiceDoc(a) ? undefined : fileUrl(a.id)}
               href={fileUrl(a.id)}
               kind={a.kind}
@@ -139,6 +140,7 @@ export function AttachmentPanel({
               key={p.key}
               name={p.file.name}
               pdf={isInvoiceDoc(p.file)}
+              ofd={isOfd(p.file)}
               src={p.preview}
               kind={p.kind}
               pending={p}
@@ -327,6 +329,7 @@ function PickButton({
 function Thumb({
   name,
   pdf,
+  ofd = false,
   src,
   href,
   kind,
@@ -338,6 +341,7 @@ function Thumb({
 }: {
   name: string
   pdf: boolean
+  ofd?: boolean
   src?: string
   href?: string
   kind: AttachmentKind | 'nav'
@@ -347,9 +351,9 @@ function Thumb({
   onRemove?: () => void
   onOpen?: (s: ViewerSource) => void
 }) {
-  const ext = /\.ofd$/i.test(name) ? 'OFD' : 'PDF'
+  const ext = ofd ? 'OFD' : 'PDF'
   // 点缩略图全屏预览：已存好的用带登录的地址，刚选还没存的用本机文件（黄总 12/1）
-  const source: ViewerSource | null = href ? { url: href, name, doc: pdf } : pending ? { file: pending.file, name, doc: pdf, unsaved: true } : null
+  const source: ViewerSource | null = href ? { url: href, name, doc: pdf, ofd } : pending ? { file: pending.file, name, doc: pdf, ofd, unsaved: true } : null
   const img = (
     <div className="relative size-[96px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
       {src && !pdf ? (

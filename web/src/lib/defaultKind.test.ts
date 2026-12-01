@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultKind, isInvoiceDoc } from './defaultKind'
+import { defaultKind, isInvoiceDoc, isOfd } from './defaultKind'
 
 describe('defaultKind 附件默认类型', () => {
   it('PDF、OFD 算发票', () => {
@@ -21,5 +21,13 @@ describe('defaultKind 附件默认类型', () => {
   it('isInvoiceDoc 认已上传附件的 mime', () => {
     expect(isInvoiceDoc({ mime: 'application/ofd', orig_name: 'x' })).toBe(true)
     expect(isInvoiceDoc({ mime: 'image/png', orig_name: 'a.png' })).toBe(false)
+  })
+})
+
+describe('isOfd 预览时认 OFD', () => {
+  it('类型 application/ofd 或扩展名 .ofd 都认，PDF 不认', () => {
+    expect(isOfd({ orig_name: '附件', mime: 'application/ofd' })).toBe(true)
+    expect(isOfd({ name: '全电.OFD', type: '' })).toBe(true)
+    expect(isOfd({ name: '电子发票.pdf', type: 'application/pdf' })).toBe(false)
   })
 })
