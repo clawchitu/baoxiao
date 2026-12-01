@@ -405,6 +405,8 @@ export interface InvoiceParse {
 }
 
 /** 选了 PDF / OFD 马上识别；exclude 是这张文件自己的附件 id（编辑时选了就传，别把自己当重复） */
+export const PARSE_TIMEOUT_MS = 40_000
+
 export async function parseInvoice(file: Blob & { name: string }, exclude?: string): Promise<InvoiceParse> {
   const q = new URLSearchParams({ name: file.name })
   if (exclude) q.set('exclude', exclude)
@@ -415,6 +417,8 @@ export async function parseInvoice(file: Blob & { name: string }, exclude?: stri
       body: file,
       credentials: 'same-origin',
       headers: { 'X-Requested-With': 'baoxiao', Accept: 'application/json', 'Content-Type': file.type || 'application/octet-stream' },
+      // 识别期间保存按钮是锁着的：网络卡住也最多等 40 秒，超时当作没识别出来、放开保存（PR #11 Opus 第 2 轮建议 1）
+      signal: AbortSignal.timeout(PARSE_TIMEOUT_MS),
     })
   } catch {
     throw new ApiError(0, 'network', NETWORK_MESSAGE)

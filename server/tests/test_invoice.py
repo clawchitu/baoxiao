@@ -186,3 +186,25 @@ def test_many_entry_ofd_rejected_with_bounded_memory(user_a, tmp_path):
     r = upload(c, e["id"], _many_entries_zip(1001), name="x.ofd", content_type="application/ofd")
     assert r.status_code == 415
     assert _parse(c, data, name="x.ofd").status_code == 415
+
+
+def test_zip64_ofd_rejected(tmp_path):
+    """带 ZIP64 定位记录的包一律不收（PR #11 Codex 第 2 轮必须修）：不同 Python 版本的 zipfile 读哪条 ZIP64 记录不一样，
+    我们核对的可能不是它用的那条。正常 OFD 不受影响。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", allowZip64=True) as zf:
+        zf.writestr("OFD.xml", "<ofd/>")
+        zf.comment = b""
+    raw = bytearray(buf.getvalue())
+    eocd = raw.rfind(b"PK\x05\x06")
+    # 在 EOCD 前插一条 ZIP64 定位记录（内容随意），模拟 ZIP64 包
+    raw[eocd:eocd] = b"PK\x06\x07" + b"\x00" * 16
+    path = tmp_path / "z64.ofd"
+    path.write_bytes(bytes(raw))
+    assert not zip_dir_ok(path) and not is_ofd(path)
+    ok = tmp_path / "ok.ofd"
+    ok.write_bytes(make_ofd())
+    assert zip_dir_ok(ok) and is_ofd(ok)

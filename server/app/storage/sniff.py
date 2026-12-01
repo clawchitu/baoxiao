@@ -45,7 +45,7 @@ _EOCD = b"PK\x05\x06"
 
 
 def zip_dir_ok(path: Path) -> bool:
-    """在交给 zipfile 之前，自己读文件尾的目录结尾记录（含 ZIP64）：条目超过 1000 个或中央目录超过 256 KB 的
+    """在交给 zipfile 之前，自己读文件尾的目录结尾记录：带 ZIP64 的一律不收；条目超过 1000 个或中央目录超过 256 KB 的
     不收。zipfile.ZipFile 会把整个中央目录读进内存、每个条目建一个对象，30 万个条目要 160 多 MB（PR #11 Opus 必须修）。
     zipfile 也是在最后 64 KB + 22 字节里找最后一个 EOCD，和这里一致。"""
     try:
@@ -58,16 +58,12 @@ def zip_dir_ok(path: Path) -> bool:
             if pos < 0 or len(tail) - pos < 22:
                 return False
             _, _, _, _, entries, cd_size, _, _ = struct.unpack("<4sHHHHIIH", tail[pos : pos + 22])
+            # 发票用不到 ZIP64：只要有 ZIP64 定位记录就不收。不同 Python 版本的 zipfile 读 ZIP64 记录的位置不一样
+            # （按定位记录里的偏移，或紧挨着定位记录前面），我们自己核对的和它实际用的可能不是同一条
+            # （PR #11 Codex 第 2 轮必须修）。
             loc = pos - 20
-            if loc >= 0 and tail[loc : loc + 4] == b"PK\x06\x07":  # ZIP64 定位记录
-                (z64_off,) = struct.unpack("<Q", tail[loc + 8 : loc + 16])
-                if z64_off + 56 > size:
-                    return False
-                f.seek(z64_off)
-                rec = f.read(56)
-                if rec[:4] != b"PK\x06\x06":
-                    return False
-                entries, cd_size = struct.unpack("<QQ", rec[32:48])
+            if loc >= 0 and tail[loc : loc + 4] == b"PK\x06\x07":
+                return False
             return entries <= ZIP_MAX_ENTRIES and cd_size <= ZIP_MAX_CD
     except (OSError, struct.error):
         return False
