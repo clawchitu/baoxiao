@@ -90,7 +90,50 @@ test('加到主屏的独立窗口：点附件缩略图在窗口内弹窗里看�
   await page.goto(`/entries/${id}`)
   const pages = context.pages().length
   await page.getByRole('link', { name: /查看/ }).first().click()
-  await expect(page.getByTestId('in-app-viewer')).toBeVisible()
-  await expect(page.getByTestId('in-app-viewer').locator('img')).toBeVisible()
+  await expect(page.getByTestId('full-viewer')).toBeVisible()
+  await expect(page.getByTestId('viewer-img')).toBeVisible()
   expect(context.pages().length).toBe(pages)
+})
+
+
+const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64')
+
+test('记一笔：刚选还没保存的图片点缩略图全屏预览，能关，表单内容还在；× 和「这是发票」不会打开预览', async ({ page }, info) => {
+  await signUp(page, phoneFor(info.project.name, 4))
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('预览测试公司')
+  await page.getByLabel('办公费').fill('12.3')
+  const picker = info.project.name.startsWith('mobile') ? 'pick-album' : 'pick-desk'
+  await page.getByTestId(picker).setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG1 })
+  const thumb = page.getByTestId('thumb-pending')
+  await expect(thumb).toBeVisible()
+  // 「这是发票」切类型、不打开预览
+  await thumb.getByRole('button', { name: /这是发票|改成发票/ }).click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  // 点图片：全屏预览
+  await thumb.getByTestId('thumb-open').click()
+  await expect(page.getByTestId('full-viewer')).toBeVisible()
+  await expect(page.getByTestId('viewer-img')).toBeVisible()
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-viewer-pending.png` })
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  await expect(page.getByLabel('客户')).toHaveValue('预览测试公司')
+  await expect(page.getByLabel('办公费')).toHaveValue('12.3')
+  // × 删掉这张、不打开预览
+  await thumb.getByRole('button', { name: /删除/ }).click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+})
+
+test('记车补：刚加的导航截图点缩略图全屏预览，能关，表单内容还在', async ({ page }, info) => {
+  await signUp(page, phoneFor(info.project.name, 5))
+  await page.goto('/car/new')
+  await page.getByLabel('起点').fill('无锡')
+  await page.getByTestId('pick-nav').setInputFiles({ name: 'nav.png', mimeType: 'image/png', buffer: PNG1 })
+  const thumb = page.getByTestId('nav-thumbs').getByTestId('thumb-pending')
+  await expect(thumb).toBeVisible()
+  await thumb.getByTestId('thumb-open').click()
+  await expect(page.getByTestId('viewer-img')).toBeVisible()
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  await expect(page.getByLabel('起点')).toHaveValue('无锡')
 })

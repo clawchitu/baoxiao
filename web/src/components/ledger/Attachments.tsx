@@ -14,8 +14,8 @@ import { Icon, type IconName } from '@/components/Icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { defaultKind, isInvoiceDoc } from '@/lib/defaultKind'
+import { FullViewer, type ViewerSource } from './FullViewer'
 import type { PendingFile, UploadQueue } from '@/lib/uploadQueue'
-import { currentEnv } from '@/lib/env'
 import { cn } from '@/lib/utils'
 
 const KIND_LABEL: Record<AttachmentKind | 'nav', string> = { invoice: '发票', other: '凭证', nav: '导航截图' }
@@ -337,7 +337,9 @@ function Thumb({
   onRemove?: () => void
 }) {
   const ext = /\.ofd$/i.test(name) ? 'OFD' : 'PDF'
-  const [viewing, setViewing] = useState(false)
+  const [viewing, setViewing] = useState<ViewerSource | null>(null)
+  // 点缩略图全屏预览：已存好的用带登录的地址，刚选还没存的用本机文件（黄总 12/1）
+  const source: ViewerSource | null = href ? { url: href, name, doc: pdf } : pending ? { file: pending.file, name, doc: pdf } : null
   const img = (
     <div className="relative size-[96px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
       {src && !pdf ? (
@@ -369,22 +371,11 @@ function Thumb({
   )
   return (
     <div className="relative w-[96px]" data-testid={pending ? 'thumb-pending' : 'thumb'} title={pending?.error}>
-      {viewing && href && <InAppViewer href={href} name={name} doc={pdf} onClose={() => setViewing(false)} />}
-      {href ? (
-        <a
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          aria-label={`查看 ${name || '附件'}`}
-          onClick={(e) => {
-            // iOS 加到主屏的独立窗口：新开的页面在 Safari 里，那边没有登录会 401。改在窗口内的弹窗里看（PR #13 Opus 建议）
-            if (!currentEnv().standalone) return
-            e.preventDefault()
-            setViewing(true)
-          }}
-        >
+      {viewing && <FullViewer source={viewing} onClose={() => setViewing(null)} />}
+      {source ? (
+        <button type="button" className="block" aria-label={`查看 ${name || '附件'}`} onClick={() => setViewing(source)} data-testid="thumb-open">
           {img}
-        </a>
+        </button>
       ) : (
         img
       )}
@@ -443,54 +434,3 @@ function HiddenPicker({
   )
 }
 
-/**
- * 独立窗口里看附件：图片直接用带登录的地址（同一个窗口，Cookie 在）；PDF 先带 Cookie 取回来转成 blob 再嵌进来
- * （服务端禁止被嵌入页面，blob 不受影响）；OFD 手机上没有阅读器，只提示。
- */
-function InAppViewer({ href, name, doc, onClose }: { href: string; name: string; doc: boolean; onClose: () => void }) {
-  const ofd = /\.ofd$/i.test(name)
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    if (!doc || ofd) return
-    let url: string | null = null
-    const ctl = new AbortController()
-    fetch(href, { credentials: 'same-origin', signal: ctl.signal })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-      .then((b) => {
-        url = URL.createObjectURL(b)
-        setBlobUrl(url)
-      })
-      .catch(() => !ctl.signal.aborted && setFailed(true))
-    return () => {
-      ctl.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [href, doc, ofd])
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogTitle className="truncate">{name || '附件'}</DialogTitle>
-        <DialogDescription className="sr-only">查看附件</DialogDescription>
-        <div className="mt-3" data-testid="in-app-viewer">
-          {!doc ? (
-            <img src={href} alt={name || '附件'} className="max-h-[70dvh] w-full rounded-lg object-contain" />
-          ) : ofd ? (
-            <p className="text-[15px] text-muted-foreground">OFD 发票在手机上打不开，已经存好了，结算时会一起打包；要看可以在电脑上打开。</p>
-          ) : failed ? (
-            <p className="text-[15px] text-destructive">没打开，请稍后再试。</p>
-          ) : blobUrl ? (
-            <iframe src={blobUrl} title={name || 'PDF'} className="h-[70dvh] w-full rounded-lg border border-border" />
-          ) : (
-            <p className="text-[15px] text-muted-foreground">正在打开…</p>
-          )}
-        </div>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="ghost">关闭</Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
