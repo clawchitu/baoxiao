@@ -557,6 +557,18 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
                 return Parsed(multi=True)
             if pages != 1 or facts.truncated or len(facts.numbers) != 1:
                 return Parsed(reason="unreadable")
+            # 金额只照文字规则（大写和小写 / 合计两处一致），读到的二维码金额不算来源（有图没看，可能少了别的来源）；
+            # 读到的二维码金额和文字金额对不上：不填，红框（PR-M Codex 第 4 轮必须修）。日期、号码来自文字
+            p = decide(facts, [])
+            if qrs:
+                p.check = "ok"
+                if p.amount is not None and any(q["amount"] != Decimal(p.amount) for q in qrs):
+                    p.amount = None
+                    if "amount" not in p.mismatch:
+                        p.mismatch.append("amount")
+                if p.mismatch:
+                    p.check = "mismatch"
+            return p
         return decide(facts, qrs)
     except Exception:  # noqa: BLE001
         return Parsed()

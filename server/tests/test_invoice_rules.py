@@ -480,3 +480,29 @@ def test_big_image_skipped_keeps_decoded_qr_numbers(tmp_path, monkeypatch):
     # 对照：一页、文字和小二维码都是甲、另有大图跳过：照文字规则填（单页高清底图的平台票）
     p = _pdf(tmp_path, make_pdf(pages=[(page1[0], [page1[1], big])]))
     assert (p.amount, p.invoice_no, p.reason, p.multi) == ("285.15", NO2, None, False)
+
+
+# ---------------------------------------------------------------------------
+# Codex 第 4 轮必须修：有图跳过时金额只照文字规则，读到的二维码金额不算来源，只能否决
+
+
+def test_skipped_image_amount_follows_text_rule_only(tmp_path, monkeypatch):
+    from .invoice_fixtures import _lines
+
+    monkeypatch.setattr(invoice, "IMAGE_MAX", 1_000_000)
+    qr = f"01,32,,{NO2},285.15,20261120,,X"
+    big = (qr, 48)  # 放大的同一张二维码，图文件超过 1 MB：跳过
+
+    def page(daxie="auto", code=qr):
+        lines = _lines(NO2, "2026年11月20日", "*生产生活服务*住宿费", "269.01", "16.14", "285.15", daxie)
+        return make_pdf(pages=[(lines, [code, big])])
+
+    # (1) 文字只有小写一处 + 读到金额相同的二维码 + 有图跳过：二维码不算来源，不填
+    p = _pdf(tmp_path, page(daxie=None))
+    assert (p.amount, p.reason, p.multi, p.invoice_no) == (None, None, False, NO2)
+    # (2) 大写和小写一致 + 读到金额相同的二维码 + 有图跳过：照文字填
+    p = _pdf(tmp_path, page())
+    assert (p.amount, p.date, p.invoice_no, p.check, p.mismatch) == ("285.15", "2026-11-20", NO2, "ok", [])
+    # (3) 大写和小写一致 + 读到同号、金额不同的二维码 + 有图跳过：不填，红框
+    p = _pdf(tmp_path, page(code=f"01,32,,{NO2},300.00,20261120,,X"))
+    assert (p.amount, p.check, p.mismatch, p.multi) == (None, "mismatch", ["amount"], False)
