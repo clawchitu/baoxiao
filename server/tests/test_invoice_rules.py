@@ -280,11 +280,11 @@ def test_second_invoice_on_page_three_is_multi(tmp_path):
 
 
 def test_too_many_pages_or_unreadable_fills_nothing(tmp_path, monkeypatch):
-    """超过 20 页：没法排除多张票，不填，reason=pages；图太多抽不了：reason=unreadable。"""
+    """超过 20 页：没法排除多张票，不填，reason=pages；抽图失败（不是因为图多图大）：reason=unreadable。"""
     one = _page(NO2, "100.00", "20")
     p = _pdf(tmp_path, make_pdf(pages=[one] + [([], None)] * 20))
     assert (p.reason, p.amount, p.invoice_no, p.multi) == ("pages", None, None, False)
-    monkeypatch.setattr(invoice, "IMAGE_COUNT_MAX", 0)
+    monkeypatch.setattr(invoice, "_gray", lambda _path: None)
     p = _pdf(tmp_path, make_pdf(pages=[one]))
     assert (p.reason, p.amount, p.invoice_no) == ("unreadable", None, None)
 
@@ -383,3 +383,67 @@ def test_remark_invoice_numbers_do_not_make_multi():
     )
     p = invoice.parse_text(text)
     assert (p.multi, p.invoice_no, p.amount) == (False, "11111111111111111111", "100.00")
+
+
+# ---------------------------------------------------------------------------
+# Codex 第 2 轮必须修 2：没读全（截断、超限、有图读不了）就什么都不填
+
+
+def test_long_line_truncation_fills_nothing():
+    """第 1 行是一张完整的票，另一行 2000 字之后藏着第二个发票号码：不能截掉后半行照填。"""
+    first = "发票号码：11111111111111111111 开票日期：2026年11月20日 壹佰圆整（小写）¥100.00"
+    text = first + "\n" + "x" * invoice.LINE_MAX + " 发票号码：22222222222222222222"
+    p = invoice.parse_text(text)
+    assert (p.reason, p.amount, p.date, p.invoice_no, p.category) == ("unreadable", None, None, None, None)
+    assert invoice.parse_text(first).amount == "100.00"  # 去掉那行就照常
+
+
+def test_ofd_text_over_limit_fills_nothing(tmp_path):
+    """OFD 文字超过 TEXT_MAX：没读全，不填。"""
+    import io
+    import zipfile
+
+    from .invoice_fixtures import make_ofd
+
+    src = zipfile.ZipFile(io.BytesIO(make_ofd(no=NO2)))
+    filler = "".join(
+        f'<ofd:TextObject ID="{i + 100}"><ofd:TextCode>{"a" * 1000}</ofd:TextCode></ofd:TextObject>'
+        for i in range(1100)
+    )
+    page = f'<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer>{filler}</ofd:Layer></ofd:Content></ofd:Page>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in src.namelist():
+            zf.writestr(name, src.read(name))
+        zf.writestr("Doc_0/Pages/Page_1/Content.xml", page)
+    path = tmp_path / "big.ofd"
+    path.write_bytes(buf.getvalue())
+    p = invoice.parse_file(path, "ofd", tmp_path)
+    assert (p.reason, p.amount, p.date, p.invoice_no) == ("unreadable", None, None, None)
+
+
+def test_unscannable_image_fills_nothing(tmp_path, monkeypatch):
+    """有一张图解不出来（格式认不出、解码出错）：那页可能有另一张票的二维码，不填。"""
+    monkeypatch.setattr(invoice, "_gray", lambda _path: None)
+    p = invoice.parse_file(FIXTURES / "invoice_real_lodging.pdf", "pdf", tmp_path)
+    assert (p.reason, p.amount, p.date, p.invoice_no) == ("unreadable", None, None, None)
+
+
+@pytest.mark.parametrize(("limit", "value"), [("IMAGE_MAX", 10), ("IMAGE_COUNT_MAX", 0), ("IMAGE_PIXELS_MAX", 1)])
+def test_qr_skipped_for_big_images_falls_back_to_text(tmp_path, monkeypatch, limit, value):
+    """只因为图太大、太多没认二维码（高清底图的平台发票）：文字读全了、只有一个号码时照文字规则
+    （PR-M Opus 第 2 轮建议 1）。
+    文字规则仍要大写和小写两处一致才填；文字里没有号码（扫描件）或不止一个号码，不填。"""
+    monkeypatch.setattr(invoice, limit, value)
+    p = invoice.parse_file(FIXTURES / "invoice_real_lodging.pdf", "pdf", tmp_path)
+    assert (p.amount, p.date, p.category, p.check, p.reason) == ("285.15", "2026-11-23", "amt_lodging", "none", None)
+    assert p.invoice_no == "26322000009714071326"
+    # 只有小写一处（没大写）：不填
+    p = _pdf(tmp_path, make_pdf(no=NO2, daxie=None))
+    assert (p.amount, p.reason, p.invoice_no) == (None, None, NO2)
+    # 文字里没有号码（只有二维码的扫描件）：没法排除多张票
+    p = _pdf(tmp_path, make_pdf(lines=[]))
+    assert (p.reason, p.amount, p.invoice_no) == ("unreadable", None, None)
+    # 文字里两个号码：多张票
+    p = _pdf(tmp_path, make_pdf(pages=[_page(NO2, "100.00", "20"), _page("24442000000087654321", "200.00", "21")]))
+    assert p.amount is None and (p.multi or p.reason)

@@ -72,6 +72,31 @@ export function duplicateKeys(rows: Pick<BatchRow, 'key' | 'r'>[], mainNos: (str
   return dup
 }
 
+/**
+ * 每行正在跑的保存（建记账 + 传发票）：「不要」先等它落定（成功或失败）再按客户端 id 删，
+ * 免得删除先到、建记账后到，留下一笔没人要的账（PR-M Opus 第 2 轮细节 3）。
+ */
+export function inflightTracker() {
+  const running = new Map<string, Promise<unknown>>()
+  return {
+    track<T>(key: string, p: Promise<T>): Promise<T> {
+      running.set(key, p)
+      const clear = () => {
+        if (running.get(key) === p) running.delete(key)
+      }
+      p.then(clear, clear)
+      return p
+    },
+    settled(key: string): Promise<void> {
+      const p = running.get(key)
+      return p ? p.then(
+        () => undefined,
+        () => undefined,
+      ) : Promise.resolve()
+    },
+  }
+}
+
 export function cleanParse(r: InvoiceParse | null): boolean {
   return !!r && !!r.amount && !!r.date && !r.multi && r.mismatch.length === 0 && !r.duplicate
 }
@@ -129,7 +154,9 @@ export function useInvoiceBatch(opts: { onDropped?: (row: BatchRow) => void } = 
         .catch((e) => patch(row.key, { status: 'ready', error: `没识别出来（${errorMessage(e)}），请对着发票填写` }))
   }
 
-  const save = async (key: string, common: Common | string): Promise<boolean> => {
+  const [inflight] = useState(inflightTracker)
+  const save = (key: string, common: Common | string): Promise<boolean> => inflight.track(key, saveNow(key, common))
+  const saveNow = async (key: string, common: Common | string): Promise<boolean> => {
     const row = ref.current.find((x) => x.key === key)
     if (!row || row.status === 'saving' || row.status === 'saved' || row.status === 'parsing') return false
     if (typeof common === 'string') {
@@ -172,6 +199,7 @@ export function useInvoiceBatch(opts: { onDropped?: (row: BatchRow) => void } = 
 
   /** 「不要」：发过建记账请求的（不管成没成）先按客户端 id 把那笔删掉，没建上的 404 也算删掉 */
   const drop = async (key: string) => {
+    await inflight.settled(key)
     const row = ref.current.find((x) => x.key === key)
     if (row?.attempted) {
       patch(key, { status: 'saving', error: undefined })

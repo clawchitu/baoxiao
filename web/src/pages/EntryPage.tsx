@@ -330,19 +330,37 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     return { mode: 'local', trip_id: null, client }
   }
 
-  // 上面这一笔「空」：新记的、没金额、没附件、没摘要（只改了客户、行程、日期不算）。用过逐笔确认后它不用存，给「完成」（PR-M Codex 必须修 5）
-  const mainEmpty = !existing && totalCents === 0 && !draft.description.trim() && queue.items.length === 0
-  // 上面这一笔有没存的内容（改过的表单、没传上的附件）
-  const mainDirty = !readOnly && !mainEmpty && (queue.items.length > 0 || JSON.stringify(draft) !== JSON.stringify(initial))
-  // 存好、删掉后自己跳走的不拦
-  const leaving = useRef(false)
+  // 上面这一笔「空」：新记的、四个金额框都没填字（填了不合法的数也不算空）、没摘要、没附件。
+  // 用过逐笔确认后它不用存，给「完成」（PR-M Codex 必须修 5；第 2 轮必须修 3）
+  const mainEmpty = !existing && AMOUNT_FIELDS.every((f) => !draft.amounts[f].trim()) && !draft.description.trim() && queue.items.length === 0
+  // 上次存下来的（没存过就是打开时的）表单：和它不一样 = 有没存的内容（客户、日期也算）
+  const [baseline, setBaseline] = useState(() => JSON.stringify(initial))
+  const mainDirty = !readOnly && (queue.items.length > 0 || JSON.stringify(draft) !== baseline)
+  // 上面这一笔已经存好、删掉，或用户明确不存了（「完成」「先不传了」）：跳走时只放过它；
+  // 逐笔确认里没存的票照样拦（PR-M Codex 第 2 轮必须修 1）。用户在提示框里点「留下」后恢复。
+  const mainSettled = useRef(false)
+  const [settled, setSettled] = useState(false)
   const leave = (to: string) => {
-    leaving.current = true
+    mainSettled.current = true
+    setSettled(true)
     nav(to, { replace: true })
   }
+  // 异步回调（保存完）里要看「现在」还有几张没记，不能用闭包里的旧值
+  const batchPending = useRef(0)
+  useEffect(() => {
+    batchPending.current = batch.pending
+  }, [batch.pending])
   // 逐笔确认里还有没存的、上面这一笔有没存的内容：离开前提醒，「去看看」这类跳转也拦（PR-M Codex 必须修 6）
   const guard = batch.pending > 0 || mainDirty
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => guard && !leaving.current && currentLocation.pathname !== nextLocation.pathname)
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      currentLocation.pathname !== nextLocation.pathname && (batchPending.current > 0 || (mainDirty && !mainSettled.current)),
+  )
+  const stay = () => {
+    mainSettled.current = false
+    setSettled(false)
+    blocker.reset?.()
+  }
   useEffect(() => {
     if (!guard) return
     const warn = (ev: BeforeUnloadEvent) => ev.preventDefault()
@@ -357,6 +375,14 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   // 表单在存的过程中是锁住的，totalCents 就是存进去的金额
   const savedMessage = () => (totalCents === 0 ? '已存为待补，记得补金额' : '已保存')
   const finish = (d: Draft) => {
+    setBaseline(JSON.stringify(d))
+    // 逐笔确认里还有没存的票：存好这一笔后留在这里，不跳走（PR-M Codex 第 2 轮必须修 1）
+    if (batchPending.current > 0) {
+      toast.success(`${savedMessage()}；下面还有 ${batchPending.current} 张发票没记`)
+      setAfterSave(destination(d))
+      setWorking(false)
+      return
+    }
     toast.success(savedMessage())
     leave(destination(d))
   }
@@ -373,6 +399,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       onSuccess: async (entry) => {
         setSaved(true)
         setSavedInput(input)
+        setBaseline(JSON.stringify(snapshot))
         const failed = await queue.run(entry.id)
         if (failed === 0) return finish(snapshot)
         setAfterSave(destination(snapshot))
@@ -400,6 +427,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       return null
     }
     setSavedInput(input)
+    setBaseline(JSON.stringify(draftRef.current))
     return input
   }
 
@@ -411,13 +439,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     if (retry) {
       queue.requeueFailed()
       if ((await queue.run(entryId)) > 0) return setWorking(false)
-      finish(draft)
-      return
+      finish(draftRef.current)
+      return setWorking(false)
     }
     const failed = queue.items.filter((x) => x.status === 'failed').length
     if (failed) toast.warning(`记账已保存，${failed} 张附件没传上，可以进这一笔再补传`)
     else toast.success(savedMessage())
     leave(afterSave ?? destination(draft))
+    // 逐笔确认里还有没存的、被拦下留在这里时：按钮要能再点
+    setWorking(false)
   }
 
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
@@ -489,7 +519,12 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
               这一笔有 {invoiceCount} 张发票，金额请手动核对
             </p>
           )}
-          {AMOUNT_FIELDS.map((f) => (errors[f] ? <FieldError key={f} message={errors[f]} /> : null))}
+          {/* 金额填得不对马上提示（不等点保存），免得以为没填（PR-M Codex 第 2 轮必须修 3） */}
+          {AMOUNT_FIELDS.map((f) => {
+            const p = parsed[f]
+            const msg = errors[f] ?? (p.ok ? undefined : `${AMOUNT_LABELS[f]}${p.error}`)
+            return msg ? <FieldError key={f} message={msg} /> : null
+          })}
           <FieldError message={errors.amounts} />
 
           <Label htmlFor="entry-desc">摘要（可不填）</Label>
@@ -529,15 +564,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
             <CardHint className="mb-2">记账已经存上了。这里改过的内容，点下面的按钮时会一起保存。</CardHint>
             {queue.items.some((x) => x.status === 'failed') ? (
               <div className="grid grid-cols-2 gap-2.5">
-                <Button variant="ghost" onClick={() => void leaveAfterSave(false)} disabled={busy}>
+                <Button variant="ghost" onClick={() => void leaveAfterSave(false)} disabled={busy} data-testid="after-save-skip">
                   先不传了
                 </Button>
-                <Button onClick={() => void leaveAfterSave(true)} disabled={busy}>
+                <Button onClick={() => void leaveAfterSave(true)} disabled={busy} data-testid="after-save-retry">
                   重试上传
                 </Button>
               </div>
             ) : (
-              <Button block onClick={() => void leaveAfterSave(false)} disabled={busy}>
+              <Button block onClick={() => void leaveAfterSave(false)} disabled={busy} data-testid="after-save-done">
                 完成
               </Button>
             )}
@@ -547,7 +582,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
             <CardHint className="mb-2" data-testid="main-empty-hint">
               上面这一笔没有金额、附件，不用保存；逐笔确认里的发票各自保存。
             </CardHint>
-            <Button type="button" block onClick={() => nav(destination(draft), { replace: true })} data-testid="batch-done">
+            <Button type="button" block onClick={() => leave(destination(draft))} data-testid="batch-done">
               完成
             </Button>
           </>
@@ -567,24 +602,28 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           )
         )}
         {existing && !readOnly && (
-          <Button variant="danger" block size="sm" className="mt-3" onClick={() => setDelOpen(true)}>
-            删除这笔
-          </Button>
+          <>
+            {/* 逐笔确认里还有没存的票：先处理完再删（删掉后这一页就没了，没存的票会跟着丢，PR-M Codex 第 2 轮必须修 1） */}
+            <Button variant="danger" block size="sm" className="mt-3" disabled={batch.pending > 0} onClick={() => setDelOpen(true)} data-testid="delete-entry">
+              删除这笔
+            </Button>
+            {batch.pending > 0 && <CardHint className="mt-1.5">下面逐笔确认里还有发票没记，先处理完再删这一笔。</CardHint>}
+          </>
         )}
       </form>
       {existing && <DeleteEntryDialog entry={existing} open={delOpen} onOpenChange={setDelOpen} onDeleted={() => leave(destination(initial))} />}
-      <Dialog open={blocker.state === 'blocked'} onOpenChange={(o) => !o && blocker.reset?.()}>
+      <Dialog open={blocker.state === 'blocked'} onOpenChange={(o) => !o && stay()}>
         <DialogContent>
           <DialogTitle>{batch.pending > 0 ? `还有 ${batch.pending} 张发票没记` : '这一笔还没保存'}</DialogTitle>
           <DialogDescription>
             {batch.pending > 0 ? '「多张发票，逐笔确认」里还有没保存的，离开就不记了。' : ''}
-            {mainDirty ? '上面这一笔填的内容和选的附件还没保存，离开就没了。' : ''}
+            {mainDirty && !settled ? '上面这一笔填的内容和选的附件还没保存，离开就没了。' : ''}
           </DialogDescription>
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => blocker.proceed?.()} data-testid="leave-anyway">
               不保存，离开
             </Button>
-            <Button size="sm" onClick={() => blocker.reset?.()}>
+            <Button size="sm" onClick={stay}>
               留下
             </Button>
           </DialogFooter>

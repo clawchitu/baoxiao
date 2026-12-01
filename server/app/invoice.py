@@ -45,7 +45,8 @@ IMAGE_MAX = 4 * 1024 * 1024  # 抽出来的单张图超过 4 MB 不认（发票�
 IMAGE_PIXELS_MAX = 4_000_000  # pdfimages -list 里有比这大的图就不抽（PR #11 Opus 建议 1）
 IMAGE_COUNT_MAX = 120  # 20 页 × 每页二维码、印章、徽标及其蒙版
 PAGE_MAX = 20  # 多张票要看全每一页：最多读 20 页，再多就不自动填（PR-M Codex 必须修 2）
-LINE_MAX = 2000  # 每行最多看这么多字：正则不会在超长行上耗时（PR-M Codex 必须修 3）
+# 每行最多看这么多字（正则不会在超长行上耗时）；有更长的行 = 没读全，什么都不填（PR-M Codex 第 2 轮必须修 2）
+LINE_MAX = 2000
 CHILD_AS = 256 * 1024 * 1024  # 子进程地址空间上限
 CHILD_FSIZE = 16 * 1024 * 1024  # 子进程单个输出文件上限
 OFD_TOTAL_MAX = 20 * 1024 * 1024  # OFD 解压后总量上限
@@ -177,6 +178,7 @@ class TextFacts:
     abbr: str | None = None  # 项目名称星号里的简称，如「运输服务」
     item: str | None = None
     kind: str = "general"  # itinerary（行程单）/ rail（铁路客票）/ general
+    truncated: bool = False  # 有超过 LINE_MAX 的行或文字超过 TEXT_MAX：没读全
 
 
 def _add(xs: list, v) -> None:
@@ -217,7 +219,11 @@ def _column_total(lines: list[str]) -> list[Decimal]:
 
 def text_facts(text: str) -> TextFacts:
     f = TextFacts()
-    text = "\n".join(ln[:LINE_MAX] for ln in text[:TEXT_MAX].splitlines())
+    lines = text[: TEXT_MAX + 1].splitlines()
+    f.truncated = len(text) > TEXT_MAX or any(len(ln) > LINE_MAX for ln in lines)
+    if f.truncated:
+        return f  # 不再往下读：decide() 什么都不填
+    text = "\n".join(lines)
     compact = re.sub(r"\s+", "", text)
     if "行程单" in compact:
         f.kind = "itinerary"
@@ -285,6 +291,9 @@ def parse_qr(raw: str) -> dict | None:
 
 def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
     """按通用规则把文字和二维码合成结果（见文件开头）。"""
+    # 文字没读全（有截断）：没法排除后面还有一张票，什么都不填
+    if f.truncated:
+        return Parsed(reason="unreadable")
     # 文字和二维码里出现不止一个发票号码（包括文字号码和二维码号码不同）：可能是两张票拼的，什么都不填、不拼字段
     if len({q["invoice_no"] for q in qrs} | set(f.numbers)) > 1:
         return Parsed(multi=True)
@@ -386,21 +395,22 @@ def pdf_text(path: Path, workdir: Path) -> tuple[str, bool]:
         return _read(out), ok and out.stat().st_size < TEXT_MAX
 
 
-def _images_small(path: Path, d: str) -> bool:
-    """`pdfimages -list` 看前 PAGE_MAX 页：图不多、没有特别大的才抽（发票只有二维码、印章几张小图）。"""
+def _images_small(path: Path, d: str) -> str:
+    """`pdfimages -list` 看前 PAGE_MAX 页：ok 图不多、没有特别大的（发票只有二维码、印章几张小图）；
+    big 图太多或太大（不抽）；fail 列不出来。"""
     lst = Path(d) / "list.txt"
     if not _run(["pdfimages", "-list", "-f", "1", "-l", str(PAGE_MAX), str(path)], stdout=lst, fsize=256 * 1024):
-        return False
+        return "fail"
     rows = [x.split() for x in _read(lst).splitlines()[2:] if x.strip()]
     if len(rows) > IMAGE_COUNT_MAX:
-        return False
+        return "big"
     try:
-        return all(int(r[3]) * int(r[4]) <= IMAGE_PIXELS_MAX for r in rows)
+        return "ok" if all(int(r[3]) * int(r[4]) <= IMAGE_PIXELS_MAX for r in rows) else "big"
     except (IndexError, ValueError):
-        return False
+        return "fail"
 
 
-def _gray(path: Path) -> tuple[bytes, int, int] | None:
+def _gray(path: Path) -> tuple[bytes, int, int] | str | None:
     """pdfimages 输出的 PNM（P4/P5/P6）转成 8 位灰度。"""
     data = path.read_bytes()
     m = re.match(rb"(P[456])\s+(?:#[^\n]*\s+)*(\d+)\s+(\d+)\s+(?:(\d+)\s)?", data)
@@ -417,7 +427,9 @@ def _gray(path: Path) -> tuple[bytes, int, int] | None:
     if kind == b"P6":
         return (px[1 : 3 * w * h : 3], w, h) if len(px) >= 3 * w * h else None  # 取绿色通道
     row = (w + 7) // 8
-    if w * h > 1_000_000 or len(px) < row * h:  # 逐像素转换慢，二维码用不着这么大
+    if w * h > 1_000_000:  # 逐像素转换慢，二维码用不着这么大
+        return QR_SKIPPED
+    if len(px) < row * h:
         return None
     out = bytearray(w * h)
     for y in range(h):
@@ -427,25 +439,34 @@ def _gray(path: Path) -> tuple[bytes, int, int] | None:
     return bytes(out), w, h
 
 
-def pdf_qrs(path: Path, workdir: Path) -> list[dict] | None:
+QR_SKIPPED = "skipped"
+
+
+def pdf_qrs(path: Path, workdir: Path) -> list[dict] | str | None:
     """前 PAGE_MAX 页图里格式合格的发票二维码（parse_qr 的结果），按发票号码去重。多于一个号码 = 多张票。
-    图太多、太大或抽图失败返回 None（没法确认是不是只有一张票）。"""
+    只因为图太多、太大没抽 → QR_SKIPPED（调用方看文字层，PR-M Opus 第 2 轮建议 1）；
+    抽图失败、格式认不出、解码出错 → None（没读全，PR-M Codex 第 2 轮必须修 2）。"""
     import zxingcpp
 
     found: list[dict] = []
     with tempfile.TemporaryDirectory(dir=workdir) as d:
-        if not _images_small(path, d) or not _run(["pdfimages", "-f", "1", "-l", str(PAGE_MAX), str(path), f"{d}/i"]):
+        listed = _images_small(path, d)
+        if listed != "ok":
+            return QR_SKIPPED if listed == "big" else None
+        if not _run(["pdfimages", "-f", "1", "-l", str(PAGE_MAX), str(path), f"{d}/i"]):
             return None
         for f in sorted(Path(d).glob("i-*")):
             if f.stat().st_size > IMAGE_MAX:
-                continue
+                return QR_SKIPPED
             g = _gray(f)
-            if g is None or g[1] < 21 or g[2] < 21:
+            if g is None or isinstance(g, str):
+                return g
+            if g[1] < 21 or g[2] < 21:  # 太小，放不下二维码
                 continue
             try:
                 codes = zxingcpp.read_barcodes(memoryview(g[0]).cast("B", (g[2], g[1])))
-            except Exception:  # noqa: BLE001 —— 认不出就算了
-                continue
+            except Exception:  # noqa: BLE001
+                return None
             for c in codes:
                 q = parse_qr(c.text)
                 if q and all(x["invoice_no"] != q["invoice_no"] for x in found):
@@ -486,7 +507,9 @@ def ofd_read(path: Path) -> tuple[str, str | None]:
                     return "", "unreadable"
                 root = ElementTree.fromstring(raw)
                 lines += [el.text or "" for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "TextCode"]
-            return "\n".join(lines), None
+            text = "\n".join(lines)
+            # 文字超过上限：没读全（PR-M Codex 第 2 轮必须修 2）
+            return (text, None) if len(text) <= TEXT_MAX else ("", "unreadable")
     except (zipfile.BadZipFile, OSError, ElementTree.ParseError, ValueError, RuntimeError):
         return "", "unreadable"
 
@@ -517,10 +540,17 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
         text, ok = pdf_text(path, workdir)
         if not ok:
             return Parsed(reason="unreadable")
+        facts = text_facts(text)
         qrs = pdf_qrs(path, workdir) if with_qr else []
         if qrs is None:
             return Parsed(reason="unreadable")
-        return decide(text_facts(text), qrs)
+        if qrs == QR_SKIPPED:
+            # 图太多、太大没认二维码（高清底图的平台发票）：文字读全了、只有一个发票号码时照文字规则
+            # （仍要大写和小写 / 合计两处一致才填金额）；否则没法排除多张票，不填
+            if facts.truncated or len(facts.numbers) != 1:
+                return Parsed(reason="unreadable")
+            qrs = []
+        return decide(facts, qrs)
     except Exception:  # noqa: BLE001
         return Parsed()
     finally:

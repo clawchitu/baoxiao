@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PARSE_QUEUE_TIMEOUT_MS, parseInvoiceQueued, type InvoiceParse } from '@/api/ledger'
-import { cleanParse, duplicateKeys, rowInput } from './invoiceBatch'
+import { cleanParse, duplicateKeys, inflightTracker, rowInput } from './invoiceBatch'
 
 const ok: InvoiceParse = {
   invoice_no: '22222222222222222222',
@@ -99,5 +99,27 @@ describe('parseInvoiceQueued：卡住的请求也有个头', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     void b.catch(() => undefined)
     await vi.advanceTimersByTimeAsync(PARSE_QUEUE_TIMEOUT_MS + 1)
+  })
+})
+
+describe('inflightTracker：「不要」等正在跑的保存落定再删', () => {
+  it('保存还没回来时，删除要等它（成功、失败都等）', async () => {
+    const t = inflightTracker()
+    const order: string[] = []
+    let finish!: (ok: boolean) => void
+    void t.track('a', new Promise<boolean>((res) => (finish = res)).then((ok) => (order.push('create'), ok)))
+    const drop = t.settled('a').then(() => order.push('delete'))
+    await Promise.resolve()
+    expect(order).toEqual([])
+    finish(true)
+    await drop
+    expect(order).toEqual(['create', 'delete'])
+    // 失败的也等；没有在跑的不用等
+    let fail!: (e: Error) => void
+    void t.track('b', new Promise<boolean>((_, rej) => (fail = rej))).catch(() => undefined)
+    const drop2 = t.settled('b').then(() => 'deleted')
+    fail(new Error('network'))
+    expect(await drop2).toBe('deleted')
+    expect(await t.settled('none').then(() => 'ok')).toBe('ok')
   })
 })
