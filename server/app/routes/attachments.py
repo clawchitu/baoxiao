@@ -287,7 +287,7 @@ async def _upload(
         mime, ext = await _detect(request, head, tmp, name, ofd_ok=owner == "entry")
         invoice_no = None
         if ext in ("pdf", "ofd"):
-            parsed = await run_in_threadpool(invoice.parse_file, tmp, ext, tmp.parent, with_qr=False)
+            parsed = await run_in_threadpool(invoice.parse_file, tmp, ext, tmp.parent, with_qr=False, wait=False)
             invoice_no = parsed.invoice_no
         key = storage.new_key(user.id, clock.now(), ext)
         await run_in_threadpool(st.put, key, tmp)

@@ -172,7 +172,7 @@ def _gray(path: Path) -> tuple[bytes, int, int] | None:
     if kind == b"P6":
         return (px[1 : 3 * w * h : 3], w, h) if len(px) >= 3 * w * h else None  # 取绿色通道
     row = (w + 7) // 8
-    if len(px) < row * h:
+    if w * h > 1_000_000 or len(px) < row * h:  # 逐像素转换慢，二维码用不着这么大
         return None
     out = bytearray(w * h)
     for y in range(h):
@@ -237,20 +237,24 @@ def ofd_text(path: Path) -> str:
 # 入口
 
 
-def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True) -> Parsed:
-    """ext：pdf / ofd。任何意外都返回空结果（照常手填），不抛出。"""
-    with _slots:
-        try:
-            if ext == "ofd":
-                return parse_text(ofd_text(path))
-            text = pdf_text(path)
-            p = parse_text(text)
-            if with_qr:
-                raw = pdf_qr(path, workdir)
-                p = cross_check(p, parse_qr(raw) if raw else None, text)
-            return p
-        except Exception:  # noqa: BLE001
-            return Parsed()
+def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wait: bool = True) -> Parsed:
+    """ext：pdf / ofd。任何意外都返回空结果（照常手填），不抛出。wait=False（上传时顺手读号码）：
+    两个识别都在跑就不等，直接返回空结果，不拖慢上传。"""
+    if not _slots.acquire(blocking=wait):
+        return Parsed()
+    try:
+        if ext == "ofd":
+            return parse_text(ofd_text(path))
+        text = pdf_text(path)
+        p = parse_text(text)
+        if with_qr:
+            raw = pdf_qr(path, workdir)
+            p = cross_check(p, parse_qr(raw) if raw else None, text)
+        return p
+    except Exception:  # noqa: BLE001
+        return Parsed()
+    finally:
+        _slots.release()
 
 
 if __name__ == "__main__":  # 镜像自检：python -m app.invoice 发票.pdf
