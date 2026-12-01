@@ -89,7 +89,7 @@ test('加到主屏的独立窗口：点附件缩略图在窗口内弹窗里看�
   expect(up.status()).toBe(201)
   await page.goto(`/entries/${id}`)
   const pages = context.pages().length
-  await page.getByRole('link', { name: /查看/ }).first().click()
+  await page.getByTestId('thumb-open').first().click()
   await expect(page.getByTestId('full-viewer')).toBeVisible()
   await expect(page.getByTestId('viewer-img')).toBeVisible()
   expect(context.pages().length).toBe(pages)

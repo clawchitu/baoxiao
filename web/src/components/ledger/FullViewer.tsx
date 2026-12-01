@@ -9,8 +9,9 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from '@/components/Icons'
+import { currentEnv } from '@/lib/env'
 
-export type ViewerSource = { name: string; doc: boolean } & ({ url: string } | { file: File })
+export type ViewerSource = { name: string; doc: boolean } & ({ url: string } | { file: File; unsaved: true })
 
 const MAX_SCALE = 5
 
@@ -20,8 +21,15 @@ export function FullViewer({ source, onClose }: { source: ViewerSource; onClose:
   const [failed, setFailed] = useState(false)
   const imgUrl = !source.doc ? ('url' in source ? source.url : null) : null
   // 本机还没传的文件（图片或 PDF）：开预览时生成一个临时地址，关掉就释放
-  const [localUrl] = useState(() => ('file' in source && !ofd ? URL.createObjectURL(source.file) : null))
-  useEffect(() => () => void (localUrl && URL.revokeObjectURL(localUrl)), [localUrl])
+  const [localUrl, setLocalUrl] = useState<string | null>(null)
+  useEffect(() => {
+    // 在同一个 effect 里建、在它的 cleanup 里释放：开发模式 StrictMode 重放 effect 也不会用到已释放的地址
+    if (!('file' in source) || ofd) return
+    const u = URL.createObjectURL(source.file)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 地址要和释放配对，只能在 effect 里建
+    setLocalUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [source, ofd])
 
   // Esc 关闭；预览期间页面不跟着滚
   useEffect(() => {
@@ -63,6 +71,11 @@ export function FullViewer({ source, onClose }: { source: ViewerSource; onClose:
     <div role="dialog" aria-modal="true" aria-label={`预览 ${source.name || '附件'}`} className="fixed inset-0 z-[100] flex flex-col bg-black" data-testid="full-viewer">
       <div className="flex items-center gap-3 px-3 pb-2 pt-[max(env(safe-area-inset-top),10px)] text-white">
         <span className="min-w-0 flex-1 truncate text-[15px]">{source.name || '附件'}</span>
+        {'url' in source && !currentEnv().standalone && (
+          <a href={source.url} target="_blank" rel="noreferrer" className="flex h-11 items-center rounded-full bg-white/15 px-4 text-[15px] font-bold text-white" data-testid="viewer-download">
+            新窗口打开
+          </a>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -77,7 +90,9 @@ export function FullViewer({ source, onClose }: { source: ViewerSource; onClose:
         {!source.doc ? (
           shownImg ? <ZoomImage src={shownImg} alt={source.name || '附件'} /> : null
         ) : ofd ? (
-          <p className="p-6 text-[16px] leading-relaxed text-white/90">OFD 发票在手机上打不开，已经存好了，结算时会一起打包；要看可以在电脑上打开。</p>
+          <p className="p-6 text-[16px] leading-relaxed text-white/90">
+            {'file' in source ? 'OFD 发票在这里看不了；保存后会一起存好，结算时打包。' : 'OFD 发票在这里看不了，已经存好了，结算时会一起打包；电脑上可以点「新窗口打开」下载。'}
+          </p>
         ) : failed ? (
           <p className="p-6 text-[16px] text-white/90">没打开，请稍后再试。</p>
         ) : shownDoc ? (
@@ -97,6 +112,7 @@ function ZoomImage({ src, alt }: { src: string; alt: string }) {
   const pts = useRef(new Map<number, { x: number; y: number }>())
   const start = useRef<{ d: number; s: number; x: number; y: number; px: number; py: number } | null>(null)
   const lastTap = useRef(0)
+  const moved = useRef(false)
   const [dragging, setDragging] = useState(false)
 
   const dist = () => {
@@ -107,6 +123,8 @@ function ZoomImage({ src, alt }: { src: string; alt: string }) {
     ;(e.currentTarget as Element).setPointerCapture?.(e.pointerId)
     pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     setDragging(true)
+    if (pts.current.size === 1) moved.current = false
+    else moved.current = true
     if (pts.current.size === 2) start.current = { d: dist(), s: t.s, x: t.x, y: t.y, px: 0, py: 0 }
     else if (pts.current.size === 1) start.current = { d: 0, s: t.s, x: t.x, y: t.y, px: e.clientX, py: e.clientY }
   }
@@ -114,6 +132,7 @@ function ZoomImage({ src, alt }: { src: string; alt: string }) {
     if (!pts.current.has(e.pointerId) || !start.current) return
     pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const st = start.current
+    if (Math.hypot(e.clientX - st.px, e.clientY - st.py) > 8) moved.current = true
     if (pts.current.size === 2 && st.d > 0) {
       const s = Math.min(MAX_SCALE, Math.max(1, (st.s * dist()) / st.d))
       setT((p) => (s === 1 ? { s: 1, x: 0, y: 0 } : { ...p, s }))
@@ -127,7 +146,8 @@ function ZoomImage({ src, alt }: { src: string; alt: string }) {
     if (pts.current.size === 0) {
       setDragging(false)
       const now = Date.now()
-      if (now - lastTap.current < 300) {
+      if (moved.current) lastTap.current = 0
+      else if (now - lastTap.current < 300) {
         setT((p) => (p.s > 1 ? { s: 1, x: 0, y: 0 } : { s: 2.5, x: 0, y: 0 }))
         lastTap.current = 0
       } else lastTap.current = now

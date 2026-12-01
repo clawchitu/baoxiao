@@ -74,8 +74,11 @@ export function AttachmentPanel({
     addFiles(ev.dataTransfer.files)
   }
 
+  // 预览放在面板这一层：刚选的那张传完后缩略图会换掉，预览不跟着消失（PR #15 Opus 建议 2）
+  const [viewing, setViewing] = useState<ViewerSource | null>(null)
   return (
     <div>
+      {viewing && <FullViewer source={viewing} onClose={() => setViewing(null)} />}
       <HiddenPicker disabled={disabled} ref={inputs.camera} accept="image/*" capture="environment" testid="pick-camera" onFiles={addFiles} />
       <HiddenPicker disabled={disabled} ref={inputs.album} accept="image/*" multiple testid="pick-album" onFiles={addFiles} />
       <HiddenPicker disabled={disabled} ref={inputs.pdf} accept={DOC_ACCEPT} multiple testid="pick-pdf" onFiles={addFiles} />
@@ -118,6 +121,7 @@ export function AttachmentPanel({
         <div className="mt-3 flex flex-wrap gap-2.5" data-testid="thumbs">
           {attachments.map((a) => (
             <Thumb
+              onOpen={setViewing}
               key={a.id}
               name={a.orig_name}
               pdf={isInvoiceDoc(a)}
@@ -131,6 +135,7 @@ export function AttachmentPanel({
           ))}
           {queue.items.map((p) => (
             <Thumb
+              onOpen={setViewing}
               key={p.key}
               name={p.file.name}
               pdf={isInvoiceDoc(p.file)}
@@ -218,8 +223,11 @@ export function NavPanel({
   }, [carTripId, queue])
   const failed = queue.items.filter((x) => x.status === 'failed')
   const retryable = failed.filter((x) => !x.fatal)
+  // 预览放在面板这一层：刚选的那张传完后缩略图会换掉，预览不跟着消失（PR #15 Opus 建议 2）
+  const [viewing, setViewing] = useState<ViewerSource | null>(null)
   return (
     <div>
+      {viewing && <FullViewer source={viewing} onClose={() => setViewing(null)} />}
       <HiddenPicker ref={input} disabled={disabled} accept="image/*" multiple testid="pick-nav" onFiles={(f) => !disabled && f && f.length && queue.add(f, 'invoice')} />
       <div className="flex flex-wrap items-start gap-2.5" data-testid="nav-thumbs">
         <Button variant="ghost" className="h-[78px] w-[150px] flex-col gap-0.5 text-[15px]" disabled={disabled} onClick={() => input.current?.click()} data-testid="add-nav">
@@ -227,10 +235,11 @@ export function NavPanel({
           加截图
         </Button>
         {attachments.map((a) => (
-          <Thumb key={a.id} name={a.orig_name} pdf={false} src={fileUrl(a.id)} href={fileUrl(a.id)} kind="nav" onRemove={() => setToDelete(a)} />
+          <Thumb onOpen={setViewing} key={a.id} name={a.orig_name} pdf={false} src={fileUrl(a.id)} href={fileUrl(a.id)} kind="nav" onRemove={() => setToDelete(a)} />
         ))}
         {queue.items.map((p) => (
           <Thumb
+              onOpen={setViewing}
             key={p.key}
             name={p.file.name}
             pdf={false}
@@ -325,6 +334,7 @@ function Thumb({
   busy,
   onToggle,
   onRemove,
+  onOpen,
 }: {
   name: string
   pdf: boolean
@@ -335,11 +345,11 @@ function Thumb({
   busy?: boolean
   onToggle?: () => void
   onRemove?: () => void
+  onOpen?: (s: ViewerSource) => void
 }) {
   const ext = /\.ofd$/i.test(name) ? 'OFD' : 'PDF'
-  const [viewing, setViewing] = useState<ViewerSource | null>(null)
   // 点缩略图全屏预览：已存好的用带登录的地址，刚选还没存的用本机文件（黄总 12/1）
-  const source: ViewerSource | null = href ? { url: href, name, doc: pdf } : pending ? { file: pending.file, name, doc: pdf } : null
+  const source: ViewerSource | null = href ? { url: href, name, doc: pdf } : pending ? { file: pending.file, name, doc: pdf, unsaved: true } : null
   const img = (
     <div className="relative size-[96px] overflow-hidden rounded-xl border border-border bg-gradient-to-br from-[#f5f5f4] to-[#e7e5e4]">
       {src && !pdf ? (
@@ -371,9 +381,8 @@ function Thumb({
   )
   return (
     <div className="relative w-[96px]" data-testid={pending ? 'thumb-pending' : 'thumb'} title={pending?.error}>
-      {viewing && <FullViewer source={viewing} onClose={() => setViewing(null)} />}
-      {source ? (
-        <button type="button" className="block" aria-label={`查看 ${name || '附件'}`} onClick={() => setViewing(source)} data-testid="thumb-open">
+      {source && onOpen ? (
+        <button type="button" className="block" aria-label={`查看 ${name || '附件'}`} onClick={() => onOpen(source)} data-testid="thumb-open">
           {img}
         </button>
       ) : (
