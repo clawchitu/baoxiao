@@ -19,7 +19,8 @@ export type PdfOpened = { doc: PDFDocumentProxy; sizes: { w: number; h: number }
 
 /** 打开 PDF，先把要显示的每页尺寸（缩放 1 时，单位 pt）都取到：版面一次排好，放大缩小时不跳 */
 export async function openPdf(data: Uint8Array): Promise<PdfOpened> {
-  const doc = await getDocument({ data, useWasm: false, enableXfa: false, stopAtErrors: false }).promise
+  // cMapUrl：没嵌字体的中文 PDF 要用内置 CMap，构建时拷到这里（vite.config.ts 的 pdfjsCmaps）
+  const doc = await getDocument({ data, cMapUrl: '/assets/pdfjs-cmaps/', cMapPacked: true, useWasm: false, enableXfa: false, stopAtErrors: false }).promise
   try {
     const n = Math.min(doc.numPages, MAX_PAGES)
     const sizes = []
@@ -35,11 +36,13 @@ export async function openPdf(data: Uint8Array): Promise<PdfOpened> {
   }
 }
 
-/** 单张画布最多这么多像素：放大时清晰度封顶，手机上画布内存不爆 */
+/** 画布像素上限：单张 250 万，所有页加起来 1600 万（约 64 MB）。放大时清晰度封顶，iOS 画布内存不爆 */
 const CANVAS_PIXELS_MAX = 2_500_000
+const CANVAS_PIXELS_TOTAL = 16_000_000
 
-/** 把第 pageNo 页画到 canvas 上，CSS 宽 cssWidth；返回取消函数 */
-export function renderPage(doc: PDFDocumentProxy, pageNo: number, canvas: HTMLCanvasElement, cssWidth: number, onDone: (ok: boolean) => void) {
+/** 把第 pageNo 页画到 canvas 上，CSS 宽 cssWidth；pages 是一共画几页（分摊像素上限）；返回取消函数 */
+export function renderPage(doc: PDFDocumentProxy, pageNo: number, pages: number, canvas: HTMLCanvasElement, cssWidth: number, onDone: (ok: boolean) => void) {
+  const maxPixels = Math.min(CANVAS_PIXELS_MAX, CANVAS_PIXELS_TOTAL / Math.max(1, pages))
   let cancelled = false
   let task: { cancel: () => void } | null = null
   void (async () => {
@@ -49,7 +52,7 @@ export function renderPage(doc: PDFDocumentProxy, pageNo: number, canvas: HTMLCa
       const base = page.getViewport({ scale: 1 })
       let scale = (cssWidth / base.width) * Math.min(window.devicePixelRatio || 1, 2)
       const area = base.width * base.height * scale * scale
-      if (area > CANVAS_PIXELS_MAX) scale *= Math.sqrt(CANVAS_PIXELS_MAX / area)
+      if (area > maxPixels) scale *= Math.sqrt(maxPixels / area)
       const vp = page.getViewport({ scale })
       canvas.width = Math.floor(vp.width)
       canvas.height = Math.floor(vp.height)

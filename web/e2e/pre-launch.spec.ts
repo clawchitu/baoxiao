@@ -139,14 +139,19 @@ test('记车补：刚加的导航截图点缩略图全屏预览，能关，表�
 })
 
 /** 合成的 n 页 PDF（标准字体 Helvetica，每页写「Page i」和一个金额），xref 偏移照实算 */
-function multiPagePdf(n: number): Buffer {
+function multiPagePdf(n: number, cjk = false): Buffer {
   const objs: string[] = []
   const kids = Array.from({ length: n }, (_, i) => `${4 + 2 * i} 0 R`).join(' ')
   objs[1] = '<< /Type /Catalog /Pages 2 0 R >>'
   objs[2] = `<< /Type /Pages /Kids [${kids}] /Count ${n} >>`
-  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  // cjk：不嵌字体的中文（STSong-Light + UniGB-UCS2-H，老式电子发票常见），要 pdf.js 的内置 CMap 才画得出来
+  objs[3] = cjk
+    ? '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [ << /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >> ] >>'
+    : '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
   for (let i = 0; i < n; i++) {
-    const stream = `BT /F1 36 Tf 72 700 Td (Page ${i + 1}) Tj ET BT /F1 24 Tf 72 640 Td (Total 128.00) Tj ET`
+    const stream = cjk
+      ? 'BT /F1 48 Tf 72 700 Td <4EF77A0E54088BA1> Tj ET' // 价税合计
+      : `BT /F1 36 Tf 72 700 Td (Page ${i + 1}) Tj ET BT /F1 24 Tf 72 640 Td (Total 128.00) Tj ET`
     objs[4 + 2 * i] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`
     objs[5 + 2 * i] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`
   }
@@ -237,5 +242,25 @@ test('PDF 预览（PR-L）：已存好的两页 PDF 带登录取回，两页都�
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-saved.png` })
   await page.getByTestId('viewer-close').click()
   await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  expect(await csp()).toEqual([])
+})
+
+test('PDF 预览（PR-L）：没嵌字体的中文 PDF（要内置 CMap）也画得出字', async ({ page }, info) => {
+  const csp = await watchCsp(page)
+  await signUp(page, phoneFor(info.project.name, 8))
+  await page.goto('/new?mode=local')
+  const picker = info.project.name.startsWith('mobile') ? 'pick-pdf' : 'pick-desk'
+  await page.getByTestId(picker).setInputFiles({ name: '中文.pdf', mimeType: 'application/pdf', buffer: multiPagePdf(1, true) })
+  await page.getByTestId('thumb-pending').getByTestId('thumb-open').click()
+  await expectPdfPages(page, 1)
+  // 画布上有深色像素（字），不是一张白纸
+  const dark = await page.getByTestId('pdf-page').evaluate((c: HTMLCanvasElement) => {
+    const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data
+    let n = 0
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 128 && d[i + 3] > 0) n++
+    return n
+  })
+  expect(dark).toBeGreaterThan(100)
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-cjk.png` })
   expect(await csp()).toEqual([])
 })

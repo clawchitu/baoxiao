@@ -230,7 +230,7 @@ function PdfPages({ mod, opened }: { mod: PdfModule; opened: PdfOpened }) {
       <div ref={box} className="absolute inset-0 overflow-auto overscroll-contain" data-testid="pdf-scroll" data-zoom={zoom}>
         <div ref={inner} className="flex w-max min-w-full flex-col items-center gap-3 p-3">
           {pageW > 0 &&
-            opened.sizes.map((s, i) => <PdfPage key={i} mod={mod} doc={opened.doc} pageNo={i + 1} width={pageW} height={Math.round((pageW * s.h) / s.w)} />)}
+            opened.sizes.map((s, i) => <PdfPage key={i} mod={mod} doc={opened.doc} pageNo={i + 1} pages={opened.sizes.length} width={pageW} height={Math.round((pageW * s.h) / s.w)} />)}
           {opened.total > opened.sizes.length && (
             <p className="py-2 text-[14px] text-white/80">
               只显示前 {opened.sizes.length} 页（共 {opened.total} 页），其余请在电脑上看。
@@ -267,15 +267,15 @@ function PdfPages({ mod, opened }: { mod: PdfModule; opened: PdfOpened }) {
   )
 }
 
-function PdfPage({ mod, doc, pageNo, width, height }: { mod: PdfModule; doc: PdfOpened['doc']; pageNo: number; width: number; height: number }) {
+function PdfPage({ mod, doc, pageNo, pages, width, height }: { mod: PdfModule; doc: PdfOpened['doc']; pageNo: number; pages: number; width: number; height: number }) {
   const ref = useRef<HTMLCanvasElement>(null)
   // 记的是哪个宽度画完了：放大后重画期间不算「画好了」
   const [done, setDone] = useState<{ width: number; ok: boolean } | null>(null)
   useEffect(() => {
     const c = ref.current
     if (!c) return
-    return mod.renderPage(doc, pageNo, c, width, (ok) => setDone({ width, ok }))
-  }, [mod, doc, pageNo, width])
+    return mod.renderPage(doc, pageNo, pages, c, width, (ok) => setDone({ width, ok }))
+  }, [mod, doc, pageNo, pages, width])
   const state = done?.width !== width ? '' : done.ok ? 'ok' : 'failed'
   // 关掉时把画布清空：iOS Safari 不及时回收画布内存
   useEffect(() => {
