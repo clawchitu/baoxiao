@@ -75,3 +75,22 @@ test('加到主屏的独立窗口：下载按钮链到免登录链接，不登�
   await anon.dispose()
 })
 
+
+test('加到主屏的独立窗口：点附件缩略图在窗口内弹窗里看，不新开 Safari 页（Safari 那边没登录）', async ({ page, context }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  test.skip(!isMobile, '独立窗口只在 iOS 上有')
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true }))
+  await signUp(page, phoneFor(info.project.name, 3))
+  const id = randomUUID()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id, mode: 'local', client: '示例公司', date: shanghaiToday(), amt_office: '10' } })
+  expect(r.status()).toBe(201)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64')
+  const up = await page.request.post(`/api/entries/${id}/attachments?id=${randomUUID()}&kind=other&name=a.png`, { headers: { ...W, 'Content-Type': 'image/png' }, data: png })
+  expect(up.status()).toBe(201)
+  await page.goto(`/entries/${id}`)
+  const pages = context.pages().length
+  await page.getByRole('link', { name: /查看/ }).first().click()
+  await expect(page.getByTestId('in-app-viewer')).toBeVisible()
+  await expect(page.getByTestId('in-app-viewer').locator('img')).toBeVisible()
+  expect(context.pages().length).toBe(pages)
+})
