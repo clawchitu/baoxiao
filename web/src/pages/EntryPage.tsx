@@ -7,7 +7,7 @@
  * - 新记一笔用客户端 id：保存失败可以重试，不会记两笔。先存记账，再逐个传附件，没传上的「点重试」。
  * - 车补生成的过路费记账（带 car_trip_id）只能看、加附件，改和删回车补页。
  * - 选了 PDF / OFD 电子发票马上识别（/api/invoices/parse，照片不识别）：只填还空着的（日期没动过、金额全空时），
- *   都能再改；二维码和票面对不上的字段标黄「请核对」，同号发票传过的提示「这张发票已经传过」，都不拦保存。
+ *   都能再改；类别认不出先记在办公费；二维码和票面金额对不上用红框醒目提示（其他字段标黄「请核对」），同号发票传过的提示「这张发票已经传过」，都不拦保存。
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -177,9 +177,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           next.date = r.date
           filled.push(`日期 ${monthDay(r.date)}`)
         }
-        if (r.amount && r.category && AMOUNT_FIELDS.every((f) => !d.amounts[f].trim())) {
-          next.amounts = { ...d.amounts, [r.category]: r.amount }
-          filled.push(`${AMOUNT_LABELS[r.category]} ¥${r.amount}`)
+        // 金额是核心，类别只是猜：认不出就先记在办公费（报销单上各类别列都会进合计和大写金额，财务自己会核对分类）
+        const cat = r.category ?? FALLBACK_CATEGORY
+        if (r.amount && AMOUNT_FIELDS.every((f) => !d.amounts[f].trim())) {
+          next.amounts = { ...d.amounts, [cat]: r.amount }
+          filled.push(`${AMOUNT_LABELS[cat]} ¥${r.amount}`)
         }
         if (filled.length) {
           draftRef.current = next
@@ -191,7 +193,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           review: [
             ...s.review,
             ...(r.mismatch.includes('date') ? ['date' as const] : []),
-            ...(r.mismatch.includes('amount') && r.category ? [r.category] : []),
+            ...(r.mismatch.includes('amount') ? [r.category ?? FALLBACK_CATEGORY] : []),
           ],
         }))
       })
@@ -306,13 +308,13 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
                   className={cn(
                     'block h-[76px] rounded-[10px] border border-border bg-card px-3 py-2.5 focus-within:border-primary focus-within:ring-[3px] focus-within:ring-primary/20',
                     filled && 'border-primary bg-[#f2faf7]',
-                    review && 'border-[#f59e0b] bg-[#fffbeb]',
+                    review && 'border-2 border-[#dc2626] bg-[#fef2f2]',
                     errors[f] && 'border-destructive',
                   )}
                 >
                   <span className="block text-sm font-semibold text-muted-foreground">
                     {AMOUNT_LABELS[f]}
-                    {review && <b className="ml-1.5 text-[#b45309]">请核对</b>}
+                    {review && <b className="ml-1.5 text-[#b91c1c]">金额请核对</b>}
                   </span>
                   <input
                     inputMode="decimal"
@@ -505,6 +507,8 @@ function ClientPicker({ draft, errors, set, review }: PickerProps) {
 type InvoiceState = { parsing: number; results: { r: InvoiceParse; filled: string[] }[]; review: ('date' | AmountField)[] }
 const NO_INVOICE: InvoiceState = { parsing: 0, results: [], review: [] }
 const MISMATCH_LABEL = { invoice_no: '发票号码', amount: '金额', date: '日期' } as const
+/** 发票类别认不出时先放的那一栏（黄总 12/1：分类由财务核对，别让用户操心） */
+const FALLBACK_CATEGORY: AmountField = 'amt_office'
 
 function monthDay(d: string): string {
   return `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`
@@ -523,15 +527,14 @@ function InvoiceNotes({ inv }: { inv: InvoiceState }) {
               已按电子发票填好：{filled.join('、')}，请看一眼再保存
             </p>
           )}
-          {r.amount && !r.category && (
-            <p className="rounded-lg bg-muted px-3 py-2">
-              发票价税合计 ¥{r.amount}
-              {r.item ? `（${r.item}）` : ''}，请填到对应的类别
+          {r.mismatch.includes('amount') && (
+            <p role="alert" className="rounded-lg border-2 border-[#dc2626] bg-[#fef2f2] px-3 py-2.5 text-[16px] font-bold text-[#991b1b]" data-testid="invoice-amount-mismatch">
+              ⚠ 金额和发票二维码对不上，请对着发票仔细核对金额再保存
             </p>
           )}
-          {r.check === 'mismatch' && (
+          {r.mismatch.some((m) => m !== 'amount') && (
             <p role="alert" className="rounded-lg bg-[#fef3c7] px-3 py-2 font-semibold text-[#78350f]" data-testid="invoice-mismatch">
-              发票二维码和票面的{r.mismatch.map((m) => MISMATCH_LABEL[m]).join('、')}对不上，请核对
+              发票二维码和票面的{r.mismatch.filter((m) => m !== 'amount').map((m) => MISMATCH_LABEL[m]).join('、')}对不上，请核对
             </p>
           )}
           {r.duplicate && (
