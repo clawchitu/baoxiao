@@ -12,14 +12,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { createPortal } from 'react-dom'
 import { Icon } from '@/components/Icons'
 import { currentEnv } from '@/lib/env'
+import { MAX_UPLOAD_BYTES } from '@/lib/uploadQueue'
 import type { PdfOpened } from '@/lib/pdf'
 
-export type ViewerSource = { name: string; doc: boolean } & ({ url: string } | { file: File; unsaved: true })
+/** ofd：按类型 application/ofd 或扩展名认出来的 OFD（没扩展名的已存附件也认） */
+export type ViewerSource = { name: string; doc: boolean; ofd?: boolean } & ({ url: string } | { file: File; unsaved: true })
 
 const MAX_SCALE = 5
 
 export function FullViewer({ source, onClose }: { source: ViewerSource; onClose: () => void }) {
-  const ofd = /\.ofd$/i.test(source.name)
+  const ofd = !!source.ofd || /\.ofd$/i.test(source.name)
   const imgUrl = !source.doc ? ('url' in source ? source.url : null) : null
   // 本机还没传的图片：开预览时生成一个临时地址，关掉就释放（PDF 直接读文件内容，不用地址）
   const [localUrl, setLocalUrl] = useState<string | null>(null)
@@ -88,27 +90,34 @@ function PdfView({ source }: { source: ViewerSource }) {
   const [st, setSt] = useState<PdfState>({ s: 'loading' })
   useEffect(() => {
     let cancelled = false
-    let doc: PdfOpened['doc'] | null = null
+    // 关预览时中止：取文件的 fetch、pdf.js 的加载任务（从创建起就能停）和已打开的文档都跟着它释放
     const ctl = new AbortController()
     const fail = (msg: string) => !cancelled && setSt({ s: 'failed', msg })
+    const tooBig = '文件太大，不能预览。'
     void (async () => {
       let buf: ArrayBuffer
       let mod: PdfModule
       try {
-        buf =
+        // 读进内存前先看大小：本机文件还没过上传的 15 MB 检查（PR #16 Codex 必须修）；已存的服务端已封顶，取回后再核一次
+        if ('file' in source && source.file.size > MAX_UPLOAD_BYTES) return fail(tooBig)
+        const blob =
           'file' in source
-            ? await source.file.arrayBuffer()
-            : await fetch(source.url, { credentials: 'same-origin', signal: ctl.signal }).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+            ? source.file
+            : await fetch(source.url, { credentials: 'same-origin', signal: ctl.signal }).then((r) => {
+                if (!r.ok) throw new Error(String(r.status))
+                if (Number(r.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) throw Object.assign(new Error('too big'), { tooBig: true })
+                return r.blob()
+              })
+        if (blob.size > MAX_UPLOAD_BYTES) return fail(tooBig)
+        buf = await blob.arrayBuffer()
         mod = await import('@/lib/pdf')
-      } catch {
-        return fail('没打开，请稍后再试。')
+      } catch (e) {
+        return fail((e as { tooBig?: boolean }).tooBig ? tooBig : '没打开，请稍后再试。')
       }
       if (cancelled) return
       try {
-        const opened = await mod.openPdf(new Uint8Array(buf))
-        if (cancelled) return void opened.doc.loadingTask.destroy()
-        doc = opened.doc
-        setSt({ s: 'ok', mod, opened })
+        const opened = await mod.openPdf(new Uint8Array(buf), ctl.signal)
+        if (!cancelled) setSt({ s: 'ok', mod, opened })
       } catch {
         fail('这份 PDF 打不开。')
       }
@@ -116,7 +125,6 @@ function PdfView({ source }: { source: ViewerSource }) {
     return () => {
       cancelled = true
       ctl.abort()
-      void doc?.loadingTask.destroy()
     }
   }, [source])
   if (st.s === 'loading') return <p className="p-6 text-[16px] text-white/80">正在打开…</p>

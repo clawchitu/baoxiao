@@ -4,6 +4,7 @@
  *   普通浏览器仍是带登录的下载地址。
  */
 import { randomUUID } from 'node:crypto'
+import { deflateSync } from 'node:zlib'
 import { expect, request as pwRequest, test, type Page } from '@playwright/test'
 import { createAdmin } from './cli'
 
@@ -170,19 +171,27 @@ function multiPagePdf(n: number, cjk = false): Buffer {
 
 /**
  * 记下页面上的 CSP 拦截（pdf.js 的 worker、字体等都不能被拦），以及 pdf.js 退回「假 worker」（在主线程里跑）的警告。
- * 主 bundle 里 zod 启动时用 new Function 探测能不能 JIT（自己 catch 住，早就有），这一条不算。
+ * 唯一放过的：主 bundle（/assets/index-*.js）里 zod 启动时用 new Function 探测能不能 JIT（自己 catch 住，早就有）。
+ * 控制台也只放过来自主 bundle 的那条 eval 拦截；worker 里的拦截不会传到页面的 document，靠控制台这条兜着。
  */
+const ZOD_PROBE = /\/assets\/index-[^/]*\.js$/
 async function watchCsp(page: Page) {
   const warnings: string[] = []
-  page.on('console', (m) => /fake worker|Content Security Policy/i.test(m.text()) && warnings.push(m.text()))
-  await page.addInitScript(() => {
+  page.on('console', (m) => {
+    const t = m.text()
+    if (!/fake worker|Content Security Policy|unsafe-eval|wasm-unsafe-eval|Refused to/i.test(t)) return
+    const zod = /'unsafe-eval'/.test(t) && !/wasm/i.test(t) && ZOD_PROBE.test(m.location().url)
+    if (!zod) warnings.push(`${t} @ ${m.location().url}`)
+  })
+  await page.addInitScript((src) => {
+    const re = new RegExp(src)
     const w = window as unknown as { __csp: string[] }
     w.__csp = []
     document.addEventListener('securitypolicyviolation', (e) => {
-      if (!(e.blockedURI === 'eval' && /\/assets\/index-[^/]*\.js$/.test(e.sourceFile))) w.__csp.push(`${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`)
+      if (!(e.blockedURI === 'eval' && re.test(e.sourceFile))) w.__csp.push(`${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}`)
     })
-  })
-  return async () => [...(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)), ...warnings.filter((t) => !/eval/.test(t) || /fake worker/i.test(t))]
+  }, ZOD_PROBE.source)
+  return async () => [...(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)), ...warnings]
 }
 
 async function expectPdfPages(page: Page, n: number) {
@@ -262,5 +271,68 @@ test('PDF 预览（PR-L）：没嵌字体的中文 PDF（要内置 CMap）也画
   })
   expect(dark).toBeGreaterThan(100)
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-cjk.png` })
+  expect(await csp()).toEqual([])
+})
+
+/** 一页 PDF：一行字 + 一张 Flate 压缩的 12000×12000 灰度纯色图（文件约 150 KB，解码要 144 MB 以上） */
+function hugeImagePdf(): Buffer {
+  const side = 12000
+  const img = deflateSync(Buffer.alloc(side * side, 0x80), { level: 9 })
+  const text = 'BT /F1 24 Tf 72 760 Td (Huge image) Tj ET q 500 0 0 500 50 200 cm /Im1 Do Q'
+  const parts: Buffer[] = []
+  const offsets: number[] = []
+  let len = 0
+  const push = (b: Buffer | string) => {
+    const buf = typeof b === 'string' ? Buffer.from(b, 'latin1') : b
+    parts.push(buf)
+    len += buf.length
+  }
+  const obj = (k: number, body: (Buffer | string)[]) => {
+    offsets[k] = len
+    push(`${k} 0 obj\n`)
+    body.forEach(push)
+    push('\nendobj\n')
+  }
+  push('%PDF-1.4\n')
+  obj(1, ['<< /Type /Catalog /Pages 2 0 R >>'])
+  obj(2, ['<< /Type /Pages /Kids [4 0 R] /Count 1 >>'])
+  obj(3, ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'])
+  obj(4, ['<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 5 0 R >>'])
+  obj(5, [`<< /Length ${text.length} >>\nstream\n${text}\nendstream`])
+  obj(6, [`<< /Type /XObject /Subtype /Image /Width ${side} /Height ${side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.length} >>\nstream\n`, img, '\nendstream'])
+  const xref = len
+  push(`xref\n0 7\n0000000000 65535 f \n`)
+  for (let k = 1; k <= 6; k++) push(`${String(offsets[k]).padStart(10, '0')} 00000 n \n`)
+  push(`trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
+  return Buffer.concat(parts)
+}
+
+test('PDF 预览（PR-L）：本机超过 15 MB 的文件不读进内存，提示太大；内嵌超大图片的 PDF 跳过那张图、页面照画', async ({ page }, info) => {
+  const csp = await watchCsp(page)
+  await signUp(page, phoneFor(info.project.name, 9))
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('大文件公司')
+  const picker = info.project.name.startsWith('mobile') ? 'pick-pdf' : 'pick-desk'
+  const big = Buffer.alloc(15 * 1024 * 1024 + 1, 0x20)
+  big.write('%PDF-1.4\n')
+  await page.getByTestId(picker).setInputFiles({ name: '大.pdf', mimeType: 'application/pdf', buffer: big })
+  await page.getByTestId('thumb-pending').filter({ hasText: '大.pdf' }).getByTestId('thumb-open').click()
+  await expect(page.getByTestId('viewer-pdf-failed')).toContainText('文件太大，不能预览')
+  await page.getByTestId('viewer-close').click()
+
+  const huge = hugeImagePdf()
+  expect(huge.length).toBeLessThan(1024 * 1024)
+  await page.getByTestId(picker).setInputFiles({ name: '大图.pdf', mimeType: 'application/pdf', buffer: huge })
+  await page.getByTestId('thumb-pending').filter({ hasText: '大图.pdf' }).getByTestId('thumb-open').click()
+  await expectPdfPages(page, 1)
+  // 那张图被 maxImageSize 跳过：图所在位置（PDF 坐标 300,450）是白的，不是 0x80 的灰
+  const px = await page.getByTestId('pdf-page').evaluate((c: HTMLCanvasElement) => {
+    const d = c.getContext('2d')!.getImageData(Math.round((c.width * 300) / 595), Math.round((c.height * (842 - 450)) / 842), 1, 1).data
+    return d[0]
+  })
+  expect(px).toBe(255)
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-pdf-huge-image.png` })
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByLabel('客户')).toHaveValue('大文件公司')
   expect(await csp()).toEqual([])
 })
