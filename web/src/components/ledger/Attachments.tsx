@@ -29,7 +29,10 @@ export function AttachmentPanel({
   inlineRetry = true,
   disabled = false,
   onInvoiceDocs,
+  onRemoved,
 }: {
+  /** 删掉了一张附件（待传的或已传的）：页面把它的识别结果去掉（PR-M Opus 建议 2） */
+  onRemoved?: (attId: string) => void
   queue: UploadQueue
   /** 选了 PDF / OFD 电子发票：页面拿去识别、填表（照片不识别） */
   onInvoiceDocs?: (docs: PendingFile[]) => void
@@ -145,7 +148,14 @@ export function AttachmentPanel({
               kind={p.kind}
               pending={p}
               onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-              onRemove={p.status === 'uploading' ? undefined : () => void queue.discard(p.key)}
+              onRemove={
+                p.status === 'uploading'
+                  ? undefined
+                  : () =>
+                      void queue.discard(p.key).then((ok) => {
+                        if (ok) onRemoved?.(p.attId)
+                      })
+              }
             />
           ))}
         </div>
@@ -187,7 +197,15 @@ export function AttachmentPanel({
               variant="destructive"
               size="sm"
               disabled={del.isPending}
-              onClick={() => toDelete && del.mutate(toDelete.id, { onSuccess: () => setToDelete(null) })}
+              onClick={() =>
+                toDelete &&
+                del.mutate(toDelete.id, {
+                  onSuccess: () => {
+                    onRemoved?.(toDelete.id)
+                    setToDelete(null)
+                  },
+                })
+              }
             >
               删除
             </Button>

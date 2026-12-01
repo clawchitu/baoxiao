@@ -19,8 +19,50 @@ NO = "12345678901234567890"
 QR_OK = f"01,32,,{NO},285.15,20261123,,ABCD"
 
 
-def _lines(no: str, date: str, item: str, subtotal: str, tax: str, total: str) -> list[tuple[int, int, str]]:
-    return [
+_CN = "零壹贰叁肆伍陆柒捌玖"
+
+
+def to_daxie(total: str) -> str:
+    """测试用：小写金额 → 大写（壹仟零壹拾圆叁角、柒佰柒拾柒圆整），一亿以下。"""
+    yuan, cents = total.split(".")
+    n = int(yuan)
+    out = ""
+    for unit_big, chunk in (("万", n // 10000), ("", n % 10000)):
+        if not chunk and unit_big:
+            continue
+        part, zero = "", False
+        for unit, digit in (
+            ("仟", chunk // 1000),
+            ("佰", chunk // 100 % 10),
+            ("拾", chunk // 10 % 10),
+            ("", chunk % 10),
+        ):
+            if digit:
+                part += ("零" if zero and part else "") + _CN[digit] + unit
+                zero = False
+            else:
+                zero = True
+        if out and chunk < 1000 and part:
+            part = "零" + part
+        out += part + unit_big
+    out = (out or "零") + "圆"
+    j, f = int(cents[0]), int(cents[1])
+    if not j and not f:
+        return out + "整"
+    if j:
+        out += _CN[j] + "角"
+    elif n:
+        out += "零"
+    return out + (_CN[f] + "分" if f else "")
+
+
+AUTO = "auto"
+
+
+def _lines(
+    no: str, date: str, item: str, subtotal: str, tax: str, total: str, daxie: str | None = AUTO
+) -> list[tuple[int, int, str]]:
+    rows = [
         (180, 800, "电子发票（普通发票）"),
         (320, 800, f"发票号码：{no}"),
         (320, 785, f"开票日期：{date}"),
@@ -38,26 +80,91 @@ def _lines(no: str, date: str, item: str, subtotal: str, tax: str, total: str) -
         (300, 640, f"¥{subtotal}"),
         (480, 640, f"¥{tax}"),
         (60, 625, "价税合计（大写）"),
-        (180, 625, "贰佰捌拾伍圆壹角伍分"),
         (400, 625, f"（小写）¥{total}"),
         (60, 580, "开票人：测试"),
     ]
+    if daxie is not None:
+        rows.insert(-2, (180, 625, to_daxie(total) if daxie == AUTO else daxie))
+    return rows
 
 
-def _qr_image(text: str) -> tuple[bytes, int]:
+def itinerary_lines(
+    *, no: str, fare: str, fuel: str, tax: str, fund: str, total: str, flight_date: str, issue_date: str, legs: int = 1
+) -> list[tuple[int, int, str]]:
+    """仿航空运输电子客票行程单（虚构）：没有大写、没有价税合计，金额只在「合计」那一列。"""
+    rows = [
+        (150, 800, "电子发票（航空运输电子客票行程单）"),
+        (380, 785, f"发票号码: {no}"),
+        (30, 765, "旅客姓名"),
+        (200, 765, "有效身份证件号码"),
+        (30, 752, "测试旅客"),
+        (200, 752, "000000********0000"),
+        (120, 735, "承运人"),
+        (170, 735, "航班号"),
+        (260, 735, "日期"),
+        (320, 735, "时间"),
+    ]
+    y = 720
+    for i in range(legs):
+        rows += [(30, y, "自: 甲地" if i == 0 else "至: 乙地"), (120, y, "测试航空"), (170, y, f"TS{100 + i}")]
+        rows += [(260, y, flight_date if i == 0 else "2026年12月30日"), (320, y, "17:20")]
+        y -= 15
+    rows += [
+        (30, 650, "票价"),
+        (110, 650, "燃油附加费"),
+        (190, 650, "增值税税率"),
+        (250, 650, "增值税税额"),
+        (330, 650, "民航发展基金"),
+        (410, 650, "其他税费"),
+        (490, 650, "合计"),
+        (30, 635, "至:"),
+        (80, 635, f"CNY {fare}"),
+        (140, 635, f"CNY {fuel}"),
+        (200, 635, "9%"),
+        (250, 635, f"CNY {tax}"),
+        (330, 635, f"CNY {fund}"),
+        (410, 635, "CNY 0.00"),
+        (490, 635, f"CNY {total}"),
+        (30, 615, "电子客票号码: 0000000000000"),
+        (200, 615, "保险费: 0.00"),
+        (300, 600, "填开单位:测试航空股份有限公司"),
+        (450, 600, f"填开日期: {issue_date}"),
+        (30, 585, "购买方名称: 测试购买方有限公司"),
+    ]
+    return rows
+
+
+def rail_lines(*, no: str, fare: str, ride_date: str, issue_date: str) -> list[tuple[int, int, str]]:
+    """仿铁路电子客票（虚构）：金额是票价，日期取乘车日期。"""
+    return [
+        (180, 800, "电子发票（铁路电子客票）"),
+        (380, 800, f"发票号码:{no}"),
+        (380, 785, f"开票日期:{issue_date}"),
+        (60, 740, "甲站"),
+        (200, 740, "G0001"),
+        (340, 740, "乙站"),
+        (60, 720, f"{ride_date} 08:00开"),
+        (300, 720, "05车01A号"),
+        (60, 700, f"票价: ￥{fare}"),
+        (300, 700, "二等座"),
+        (60, 680, "0000000000****0000 测试旅客"),
+        (60, 650, "购买方名称:测试购买方有限公司"),
+    ]
+
+
+def _qr_image(text: str, scale: int = 4) -> tuple[bytes, int]:
+    """二维码灰度图：每个模块 scale×scale 像素，四周留 4 个模块的白边。scale 大 = 模拟扫描页、照片里的大图。"""
     m = segno.make(text, error="m", micro=False).matrix
-    scale, quiet = 4, 4
+    quiet = 4
     n = (len(m) + 2 * quiet) * scale
+    span = range(-quiet, len(m) + quiet)
     rows = []
-    for y in range(n):
-        my = y // scale - quiet
-        row = bytearray(b"\xff" * n)
+    for my in span:
         if 0 <= my < len(m):
-            for x in range(n):
-                mx = x // scale - quiet
-                if 0 <= mx < len(m) and m[my][mx]:
-                    row[x] = 0
-        rows.append(bytes(row))
+            row = b"".join((b"\x00" if 0 <= mx < len(m) and m[my][mx] else b"\xff") * scale for mx in span)
+        else:
+            row = b"\xff" * n
+        rows.append(row * scale)
     return b"".join(rows), n
 
 
@@ -69,27 +176,50 @@ def make_pdf(
     subtotal: str = "269.01",
     tax: str = "16.14",
     total: str = "285.15",
+    daxie: str | None = AUTO,
     qr: str | None = QR_OK,
+    lines: list[tuple[int, int, str]] | None = None,
+    pages: list[tuple[list[tuple[int, int, str]], object]] | None = None,
 ) -> bytes:
-    lines = _lines(no, date, item, subtotal, tax, total)
-    chars = sorted({c for _, _, t in lines for c in t})
+    """一页普通发票（默认）；lines 换成别的版式（行程单、客票）；pages 每页一张票（多张票合在一个 PDF 里）。"""
+    if pages is None:
+        pages = [(lines if lines is not None else _lines(no, date, item, subtotal, tax, total, daxie), qr)]
+    chars = sorted({c for rows, _ in pages for _, _, t in rows for c in t})
     cid = {c: i + 1 for i, c in enumerate(chars)}
-    content = []
-    for x, y, t in lines:
-        hexs = "".join(f"{cid[c]:04X}" for c in t)
-        content.append(f"BT /F1 10 Tf {x} {y} Td <{hexs}> Tj ET")
     objs: dict[int, bytes] = {}
-    if qr is not None:
-        img, n = _qr_image(qr)
-        content.append("q 80 0 0 80 40 520 cm /Q1 Do Q")
-        data = zlib.compress(img)
-        objs[8] = (
-            f"<< /Type /XObject /Subtype /Image /Width {n} /Height {n} /ColorSpace /DeviceGray "
-            f"/BitsPerComponent 8 /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode()
-            + data
-            + b"\nendstream"
-        )
-    stream = "\n".join(content).encode()
+    kids = []
+    nxt = 10
+    for rows, code in pages:
+        page_id, content_id = nxt, nxt + 1
+        nxt += 2
+        content = []
+        for x, y, t in rows:
+            hexs = "".join(f"{cid[c]:04X}" for c in t)
+            content.append(f"BT /F1 10 Tf {x} {y} Td <{hexs}> Tj ET")
+        # 一页的二维码：None、一段文字，或几张（文字, 每模块像素）——第 2 张起放在别的位置
+        codes = [] if code is None else code if isinstance(code, list) else [code]
+        refs = []
+        for k, one in enumerate(codes, 1):
+            text, scale = one if isinstance(one, tuple) else (one, 4)
+            img, n = _qr_image(text, scale)
+            content.append(f"q 80 0 0 80 {40 + 100 * (k - 1)} 520 cm /Q{k} Do Q")
+            data = zlib.compress(img)
+            objs[nxt] = (
+                f"<< /Type /XObject /Subtype /Image /Width {n} /Height {n} /ColorSpace /DeviceGray "
+                f"/BitsPerComponent 8 /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode()
+                + data
+                + b"\nendstream"
+            )
+            refs.append(f"/Q{k} {nxt} 0 R")
+            nxt += 1
+        xobj = f"/XObject << {' '.join(refs)} >>" if refs else ""
+        stream = "\n".join(content).encode()
+        objs[page_id] = (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            f"/Resources << /Font << /F1 5 0 R >> {xobj} >> /Contents {content_id} 0 R >>"
+        ).encode()
+        objs[content_id] = f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        kids.append(f"{page_id} 0 R")
     bf = "\n".join(f"<{cid[c]:04X}> <{ord(c):04X}>" for c in chars)
     cmap = (
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
@@ -99,16 +229,10 @@ def make_pdf(
         f"{len(chars)} beginbfchar\n{bf}\nendbfchar\n"
         "endcmap CMapName currentdict /CMap defineresource pop end end"
     ).encode()
-    xobj = "/XObject << /Q1 8 0 R >>" if qr is not None else ""
     objs.update(
         {
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            3: (
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-                f"/Resources << /Font << /F1 5 0 R >> {xobj} >> /Contents 4 0 R >>"
-            ).encode(),
-            4: f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream",
+            2: f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode(),
             5: b"<< /Type /Font /Subtype /Type0 /BaseFont /TestSong /Encoding /Identity-H "
             b"/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
             6: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestSong "
@@ -135,9 +259,15 @@ def make_pdf(
 
 
 def make_ofd(
-    *, no: str = NO, date: str = "2026年11月23日", item: str = "*餐饮服务*餐饮服务", total: str = "128.00"
+    *,
+    no: str = NO,
+    date: str = "2026年11月23日",
+    item: str = "*餐饮服务*餐饮服务",
+    total: str = "128.00",
+    daxie: str | None = AUTO,
 ) -> bytes:
-    texts = ["电子发票（普通发票）", "发票号码：", no, "开票日期：", date, item, "价税合计（小写）", f"¥{total}"]
+    texts = ["电子发票（普通发票）", "发票号码：", no, "开票日期：", date, item, "价税合计（大写）"]
+    texts += [to_daxie(total) if daxie == AUTO else daxie or "", "（小写）", f"¥{total}"]
     body = "".join(
         f'<ofd:TextObject ID="{i + 10}" Boundary="0 0 50 5"><ofd:TextCode X="0" Y="4">{t}</ofd:TextCode>'
         "</ofd:TextObject>"
@@ -157,6 +287,33 @@ def make_ofd(
     return buf.getvalue()
 
 
-if __name__ == "__main__":
-    with open(sys.argv[1], "wb") as f:
-        f.write(make_pdf())
+def e2e_fixtures() -> dict[str, bytes]:
+    """tests/fixtures 里给镜像自检和 e2e 用的合成发票（文件名 → 内容）；test_invoice 核对文件和这里一致。"""
+    transport = dict(no="22222222222222222222", date="2026年11月24日", item="*运输服务*客运服务费")
+    transport |= dict(
+        subtotal="117.43", tax="10.57", total="128.00", qr="01,32,,22222222222222222222,128.00,20261124,,EF01"
+    )
+    return {
+        "invoice_synthetic.pdf": make_pdf(),
+        "invoice_synth_transport.pdf": make_pdf(**transport),
+        # 只有小写、没有大写、没有二维码：只有一个金额来源，不填
+        "invoice_synth_noamount.pdf": make_pdf(no="33333333333333333333", daxie=None, qr=None),
+        "invoice_synth_multi.pdf": make_pdf(
+            pages=[
+                (_lines(NO, "2026年11月23日", "*生产生活服务*住宿费", "269.01", "16.14", "285.15"), QR_OK),
+                (
+                    _lines(
+                        "22222222222222222222", "2026年11月24日", "*运输服务*客运服务费", "117.43", "10.57", "128.00"
+                    ),
+                    "01,32,,22222222222222222222,128.00,20261124,,EF01",
+                ),
+            ]
+        ),
+    }
+
+
+if __name__ == "__main__":  # python -m tests.invoice_fixtures tests/fixtures
+    from pathlib import Path
+
+    for name, data in e2e_fixtures().items():
+        (Path(sys.argv[1]) / name).write_bytes(data)
