@@ -3,13 +3,17 @@
 发票都是合成的（tests/invoice_fixtures.py，虚构数据）。PDF 用到 poppler（pdftotext、pdfimages），CI 和镜像里都装了。
 """
 
+import io
 import os
 import shutil
+import tracemalloc
 import uuid
+import zipfile
 
 import pytest
 
 from app import invoice
+from app.storage.sniff import is_ofd, zip_dir_ok
 
 from .invoice_fixtures import NO, QR_OK, make_ofd, make_pdf
 from .ledger_helpers import JPEG, local_entry, upload, uploaded
@@ -63,6 +67,9 @@ def test_qr_cross_check():
         qr = invoice.parse_qr(f"01,32,,{NO},{amt},20261123,,X")
         p = invoice.cross_check(invoice.Parsed(**base.json()), qr, text)
         assert (p.check, p.mismatch) == ("ok", []), amt
+    # 税额、或别的 ¥ 数不算对上（PR #11 Codex 建议 1）
+    p = invoice.cross_check(invoice.Parsed(**base.json()), invoice.parse_qr(f"01,32,,{NO},16.14,20261123,,X"), text)
+    assert (p.check, p.mismatch) == ("mismatch", ["amount"])
     qr = invoice.parse_qr("01,32,,99999999999999999999,300.00,20261124,,X")
     p = invoice.cross_check(invoice.Parsed(**base.json()), qr, text)
     assert p.check == "mismatch" and p.mismatch == ["invoice_no", "date", "amount"]
@@ -147,3 +154,35 @@ def test_synthetic_fixture_file_matches_builder():
 
     assert (Path(__file__).parent / "fixtures" / "invoice_synthetic.pdf").read_bytes() == make_pdf()
     assert QR_OK.split(",")[3] == NO
+
+
+def _many_entries_zip(n: int) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("OFD.xml", b"<ofd:OFD/>")
+        for i in range(n):
+            zf.writestr(f"{i}", b"")
+    return buf.getvalue()
+
+
+def test_many_entry_ofd_rejected_with_bounded_memory(user_a, tmp_path):
+    """条目很多的 ZIP 冒充 OFD（PR #11 Opus 必须修）：不交给 zipfile，上传 415、识别给空结果，内存不涨。"""
+    data = _many_entries_zip(20_000)
+    path = tmp_path / "bomb.ofd"
+    path.write_bytes(data)
+    tracemalloc.start()
+    try:
+        assert not is_ofd(path) and invoice.ofd_text(path) == ""
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024, peak
+    small = tmp_path / "ok.ofd"
+    small.write_bytes(make_ofd())
+    assert zip_dir_ok(small) and is_ofd(small)
+
+    c = user_a.client
+    e = local_entry(c)
+    r = upload(c, e["id"], _many_entries_zip(1001), name="x.ofd", content_type="application/ofd")
+    assert r.status_code == 415
+    assert _parse(c, data, name="x.ofd").status_code == 415

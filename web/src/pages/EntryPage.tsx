@@ -123,7 +123,12 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const save = useSaveEntry(entryId, saved)
   const queue = useUploadQueue()
   const readOnly = !!existing?.car_trip_id
-  const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
+  // 用户自己动过日期（点日子、改日期框）：识别结果不再覆盖（PR #11 Opus 建议 4）
+  const dateTouched = useRef(false)
+  const set = (p: Partial<Draft>) => {
+    if ('date' in p) dateTouched.current = true
+    setDraft((d) => ({ ...d, ...p }))
+  }
   const trip = trips.find((t) => t.id === draft.tripId)
 
   const parsed = useMemo(() => Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parseAmount(draft.amounts[f])])) as Record<AmountField, ReturnType<typeof parseAmount>>, [draft.amounts])
@@ -159,6 +164,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   // 电子发票识别：结果逐张累积；只填还空着的字段（新记一笔、日期没动过；四项金额都空）
   const [inv, setInv] = useState<InvoiceState>(NO_INVOICE)
+  // 识别还没回来时不让保存：回来的结果会改表单，存进去的就不是用户看到的（PR #11 Codex 建议 3）
+  const parsing = inv.parsing > 0
   const onInvoiceDoc = (file: File, attId: string) => {
     setInv((s) => ({ ...s, parsing: s.parsing + 1 }))
     parseInvoice(file, attId)
@@ -166,7 +173,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         const filled: string[] = []
         const d = draftRef.current
         const next = { ...d }
-        if (r.date && !existing && d.date === initial.date && r.date !== d.date) {
+        if (r.date && !existing && !dateTouched.current && r.date !== d.date) {
           next.date = r.date
           filled.push(`日期 ${monthDay(r.date)}`)
         }
@@ -200,7 +207,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
-    if (readOnly || busy) return
+    if (readOnly || busy || parsing) return
     const input = validate()
     if (!input) return
     const snapshot = draft
@@ -374,8 +381,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           </>
         ) : (
           !readOnly && (
-            <Button type="submit" block disabled={busy} data-testid="save-entry">
-              {save.isPending ? '保存中…' : busy ? '上传中…' : totalCents === 0 ? '先存为待补' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
+            <Button type="submit" block disabled={busy || parsing} data-testid="save-entry">
+              {save.isPending ? '保存中…' : busy ? '上传中…' : parsing ? '正在识别发票…' : totalCents === 0 ? '先存为待补' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
             </Button>
           )
         )}

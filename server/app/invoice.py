@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
+import resource
 import subprocess
 import sys
 import tempfile
@@ -26,9 +28,15 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .storage.sniff import is_ofd, zip_dir_ok
+
 TIMEOUT = 10
 TEXT_MAX = 1024 * 1024  # 文字层最多读 1 MB
 IMAGE_MAX = 4 * 1024 * 1024  # 抽出来的单张图超过 4 MB 不认（发票二维码只有几十 KB）
+IMAGE_PIXELS_MAX = 4_000_000  # pdfimages -list 里有比这大的图就不抽（PR #11 Opus 建议 1）
+IMAGE_COUNT_MAX = 50
+CHILD_AS = 256 * 1024 * 1024  # 子进程地址空间上限
+CHILD_FSIZE = 16 * 1024 * 1024  # 子进程单个输出文件上限
 OFD_TOTAL_MAX = 20 * 1024 * 1024  # OFD 解压后总量上限
 OFD_PAGE_MAX = 2 * 1024 * 1024  # 单页 Content.xml 上限
 _slots = threading.BoundedSemaphore(2)
@@ -83,7 +91,7 @@ _NO = re.compile(r"发票号码\s*[:：]?\s*(\d{8,20})")
 _DATE = re.compile(r"开票日期\s*[:：]?\s*(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})")
 _TOTAL = re.compile(r"[（(]\s*小\s*写\s*[)）]\s*[¥￥]?\s*(\d[\d,]*\.\d{1,2})")
 _ITEM = re.compile(r"\*[^*\s]+\*([^\s*]+)")
-_YUAN = re.compile(r"[¥￥]\s*(\d[\d,]*\.\d{1,2})")
+_SUBTOTAL = re.compile(r"(?<!税)合\s*计\s*[¥￥]\s*(\d[\d,]*\.\d{1,2})")  # 「合 计 ¥269.01 ¥16.14」的第一个
 
 
 def parse_text(text: str) -> Parsed:
@@ -114,8 +122,8 @@ def parse_qr(raw: str) -> dict | None:
 
 
 def cross_check(p: Parsed, qr: dict | None, text: str) -> Parsed:
-    """二维码和文字层核对；文字层缺的号码、日期用二维码补。二维码金额等于价税合计或文字里任何一个 ¥ 金额
-    （不含税的「合计」）都算对上。"""
+    """二维码和文字层核对；文字层缺的号码、日期用二维码补。二维码金额等于价税合计或不含税金额（「合 计」那行的
+    第一个 ¥ 金额）都算对上；税额等别的数不算（PR #11 Codex 建议 1）。"""
     if qr is None:
         return p
     p.check = "ok"
@@ -130,8 +138,10 @@ def cross_check(p: Parsed, qr: dict | None, text: str) -> Parsed:
         elif p.date != qr["date"]:
             p.mismatch.append("date")
     if qr["amount"] is not None and p.amount is not None:
-        seen = {_money(x) for x in _YUAN.findall(text)} | {Decimal(p.amount)}
-        if qr["amount"] not in seen:
+        ok = {Decimal(p.amount)}
+        if m := _SUBTOTAL.search(text):
+            ok.add(_money(m.group(1)))
+        if qr["amount"] not in ok:
             p.mismatch.append("amount")
     if p.mismatch:
         p.check = "mismatch"
@@ -142,17 +152,63 @@ def cross_check(p: Parsed, qr: dict | None, text: str) -> Parsed:
 # PDF
 
 
-def _run(args: list[str]) -> bytes | None:
+def _limits(fsize: int):
+    def apply() -> None:  # 子进程里、exec 之前：地址空间、写文件大小都封顶（macOS 不支持的就算了）
+        for what, v in ((resource.RLIMIT_AS, CHILD_AS), (resource.RLIMIT_FSIZE, fsize)):
+            try:
+                resource.setrlimit(what, (v, v))
+            except (ValueError, OSError):
+                pass
+
+    return apply
+
+
+def _run(args: list[str], stdout: Path | None = None, fsize: int = CHILD_FSIZE) -> bool:
+    """跑 poppler 的命令：超时 10 秒、限内存和输出文件大小；输出写文件（不在本进程里攒），返回是否正常结束。"""
     try:
-        r = subprocess.run(args, capture_output=True, timeout=TIMEOUT, check=False)
+        with open(stdout or os.devnull, "wb") as out:
+            r = subprocess.run(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.DEVNULL,
+                timeout=TIMEOUT,
+                check=False,
+                preexec_fn=_limits(fsize),  # 子进程里只调 setrlimit，不碰别的锁
+            )
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    return r.stdout[:TEXT_MAX] if r.returncode == 0 else None
+        return False
+    return r.returncode == 0
 
 
-def pdf_text(path: Path) -> str:
-    out = _run(["pdftotext", "-layout", "-enc", "UTF-8", "-l", "2", str(path), "-"])
-    return out.decode("utf-8", "replace") if out else ""
+def _read(path: Path) -> str:
+    try:
+        with open(path, "rb") as f:
+            return f.read(TEXT_MAX).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def pdf_text(path: Path, workdir: Path) -> str:
+    with tempfile.TemporaryDirectory(dir=workdir) as d:
+        out = Path(d) / "t.txt"
+        # 文字超过上限时 pdftotext 会被 SIGXFSZ 停掉；前面那部分照样能用
+        _run(["pdftotext", "-layout", "-enc", "UTF-8", "-l", "2", str(path), "-"], stdout=out, fsize=TEXT_MAX)
+        return _read(out)
+
+
+def _images_small(path: Path, d: str) -> bool:
+    """`pdfimages -list` 看第 1 页：图不多、没有特别大的才抽（发票只有二维码、印章几张小图）。"""
+    lst = Path(d) / "list.txt"
+    if not _run(["pdfimages", "-list", "-f", "1", "-l", "1", str(path)], stdout=lst, fsize=256 * 1024):
+        return False
+    rows = [x.split() for x in _read(lst).splitlines()[2:] if x.strip()]
+    if len(rows) > IMAGE_COUNT_MAX:
+        return False
+    try:
+        return all(int(r[3]) * int(r[4]) <= IMAGE_PIXELS_MAX for r in rows)
+    except (IndexError, ValueError):
+        return False
 
 
 def _gray(path: Path) -> tuple[bytes, int, int] | None:
@@ -186,9 +242,9 @@ def pdf_qr(path: Path, workdir: Path) -> str | None:
     import zxingcpp
 
     with tempfile.TemporaryDirectory(dir=workdir) as d:
-        if _run(["pdfimages", "-f", "1", "-l", "1", str(path), f"{d}/i"]) is None:
+        if not _images_small(path, d) or not _run(["pdfimages", "-f", "1", "-l", "1", str(path), f"{d}/i"]):
             return None
-        for f in sorted(Path(d).iterdir()):
+        for f in sorted(Path(d).glob("i-*")):
             if f.stat().st_size > IMAGE_MAX:
                 continue
             g = _gray(f)
@@ -212,6 +268,8 @@ _PAGE = re.compile(r"^Doc_\d+/Pages/Page_\d+/Content\.xml$", re.IGNORECASE)
 
 
 def ofd_text(path: Path) -> str:
+    if not zip_dir_ok(path):
+        return ""
     try:
         with zipfile.ZipFile(path) as zf:
             infos = zf.infolist()
@@ -245,7 +303,7 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
     try:
         if ext == "ofd":
             return parse_text(ofd_text(path))
-        text = pdf_text(path)
+        text = pdf_text(path, workdir)
         p = parse_text(text)
         if with_qr:
             raw = pdf_qr(path, workdir)
@@ -255,6 +313,12 @@ def parse_file(path: Path, ext: str, workdir: Path, *, with_qr: bool = True, wai
         return Parsed()
     finally:
         _slots.release()
+
+
+def is_ofd_limited(path: Path) -> bool:
+    """上传 / 识别时认 OFD：和识别共用同时 2 个的名额（PR #11 Opus 建议 3）。"""
+    with _slots:
+        return is_ofd(path)
 
 
 if __name__ == "__main__":  # 镜像自检：python -m app.invoice 发票.pdf

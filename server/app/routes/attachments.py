@@ -37,7 +37,7 @@ from starlette.requests import ClientDisconnect
 from .. import clock, db, invoice, ledger, storage
 from ..auth.sessions import Me
 from ..errors import ApiError, not_found
-from ..storage.sniff import HEAD_BYTES, OFD, ZIP_MAGIC, is_ofd, sniff
+from ..storage.sniff import HEAD_BYTES, OFD, ZIP_MAGIC, sniff
 
 router = APIRouter()
 a, e, ct = db.attachments, db.entries, db.car_trips
@@ -202,7 +202,7 @@ async def _detect(request: Request, head: bytes, tmp: Path, name: str, *, ofd_ok
         and ofd_ok
         and head.startswith(ZIP_MAGIC)
         and (name.lower().endswith(".ofd") or request.headers.get("content-type", "").startswith("application/ofd"))
-        and await run_in_threadpool(is_ofd, tmp)
+        and await run_in_threadpool(invoice.is_ofd_limited, tmp)
     ):
         detected = OFD
     if detected is None:

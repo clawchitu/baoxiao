@@ -13,6 +13,7 @@ import datetime as dt
 import logging
 import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -69,7 +70,8 @@ class DiskStorage:
     def temp_path(self) -> Path:
         """上传过程中的临时文件位置（和正式位置同一个文件系统，`put` 用 rename 原子挪过去）。
 
-        顺手删掉一天前的 `.part`：进程在上传中途被杀（比如超内存）时留下的半截文件。"""
+        顺手删掉一天前的 `.part`：进程在上传中途被杀（比如超内存）时留下的半截文件；还有电子发票识别
+        （app/invoice.py）中途被杀留下的 `tmp*` 临时目录。"""
         d = self.root / "tmp"
         d.mkdir(parents=True, exist_ok=True)
         cutoff = time.time() - STALE_PART_SECONDS
@@ -77,6 +79,12 @@ class DiskStorage:
             try:
                 if p.stat().st_mtime < cutoff:
                     p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for p in d.glob("tmp*"):
+            try:
+                if p.is_dir() and p.stat().st_mtime < cutoff:
+                    shutil.rmtree(p, ignore_errors=True)
             except OSError:
                 pass
         return d / f"{uuid.uuid4()}.part"
