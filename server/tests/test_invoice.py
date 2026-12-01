@@ -9,6 +9,7 @@ import shutil
 import tracemalloc
 import uuid
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -226,3 +227,15 @@ def test_zip64_locator_outside_tail_rejected(tmp_path):
         path = tmp_path / f"z64-{comment_len}.ofd"
         path.write_bytes(bytes(raw))
         assert not zip_dir_ok(path), comment_len
+
+
+def test_real_lodging_invoice(tmp_path):
+    """真实的数电普票（住宿，价税合计 285.15，不含税 269.01，2026-11-23）：负责人同意原件入库当夹具。
+    文字层和二维码都要读对，二维码金额是价税合计，核对通过。"""
+    path = Path(__file__).parent / "fixtures" / "invoice_real_lodging.pdf"
+    p = invoice.parse_file(path, "pdf", tmp_path)
+    assert p.amount == "285.15"
+    assert p.date == "2026-11-23"
+    assert p.category == "amt_lodging"
+    assert p.invoice_no == "26322000009714071326"
+    assert p.check == "ok" and p.mismatch == []
