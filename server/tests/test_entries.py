@@ -27,18 +27,19 @@ def test_create_trip_entry_returns_strings(user_a):
     assert js["invoice_count"] == js["other_count"] == 0
 
 
-def test_design_8_7_four_amounts_blank_or_zero_skipped_all_empty_rejected(user_a):
-    """第 8 节第 7 条：一次填 4 个金额，空框或 0 不记；全空 / 全 0 拒绝「请至少填一项大于 0 的金额」。"""
+def test_design_8_7_four_amounts_blank_or_zero_skipped_all_empty_pending(user_a):
+    """第 8 节第 7 条：一次填 4 个金额，空框或 0 不记；全空 / 全 0 也能存，标「待补」（黄总 12/1 反馈）。"""
     c = user_a.client
     trip = new_trip(c)
     base = {"mode": "trip", "trip_id": trip["id"], "date": "2026-11-11"}
     for amounts in ({}, {"amt_transport": "", "amt_lodging": " "}, {"amt_transport": "0", "amt_office": "0.00"}):
         r = _post(c, **base, **amounts)
-        assert r.status_code == 422, amounts
-        assert r.json()["message"] == "请至少填一项大于 0 的金额"
+        assert r.status_code == 201, amounts
+        assert r.json()["pending"] is True and r.json()["total"] == "0.00"
     r = _post(c, **base, amt_transport="12", amt_lodging="", amt_entertain="0", amt_office="3.4")
     assert r.status_code == 201
     js = r.json()
+    assert js["pending"] is False
     assert (js["amt_transport"], js["amt_lodging"], js["amt_entertain"], js["amt_office"]) == (
         "12.00",
         "0.00",
@@ -46,7 +47,7 @@ def test_design_8_7_four_amounts_blank_or_zero_skipped_all_empty_rejected(user_a
         "3.40",
     )
     assert js["total"] == "15.40"
-    assert count(db.entries) == 1
+    assert count(db.entries) == 4  # 3 笔待补 + 这一笔
 
 
 @pytest.mark.parametrize(
@@ -196,7 +197,7 @@ def test_update_entry_changes_mode_and_amounts(user_a):
         "8.80",
     )
     r = c.put(f"/api/entries/{e['id']}", json={"mode": "local", "client": "客户甲", "date": "2026-11-20"})
-    assert r.status_code == 422 and r.json()["message"] == "请至少填一项大于 0 的金额"
+    assert r.status_code == 200 and r.json()["pending"] is True
 
 
 def test_delete_entry_removes_attachments_and_files(user_a, files_dir):

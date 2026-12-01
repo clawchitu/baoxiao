@@ -40,7 +40,7 @@ def test_migrate_twice_then_no_new(db_url, capsys):
     command.downgrade(alembic_config(), "base")
     assert _tables() == set()
     assert cli.main(["migrate"]) == 0
-    assert "升级到 0001" in capsys.readouterr().out
+    assert "升级到 0002" in capsys.readouterr().out
     assert _tables() == ALL_TABLES
     assert cli.main(["migrate"]) == 0
     assert "没有新的迁移" in capsys.readouterr().out
@@ -162,15 +162,12 @@ def _count(conn, table) -> int:
 
 def test_entry_amount_constraints(clean_db):
     a = make_user("13800000001", "测试甲")
-    for bad in (
-        dict(amt_transport=Decimal("-1"), amt_lodging=Decimal("5")),
-        dict(),  # 4 项全 0
-    ):
-        with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
-            _entry(conn, a, **bad)
+    with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
+        _entry(conn, a, amt_transport=Decimal("-1"), amt_lodging=Decimal("5"))
     with db.tx() as conn:
         _entry(conn, a, amt_office=Decimal("0.01"))
-        assert conn.execute(sa.select(db.entries.c.amt_office)).scalar_one() == Decimal("0.01")
+        _entry(conn, a)  # 4 项全 0 = 待补，能存（迁移 0002）
+        assert sorted(conn.execute(sa.select(db.entries.c.amt_office)).scalars()) == [Decimal("0"), Decimal("0.01")]
 
 
 def test_entry_mode_fields(clean_db):

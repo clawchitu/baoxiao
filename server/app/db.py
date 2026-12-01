@@ -176,7 +176,7 @@ entries = sa.Table(
         "amt_transport >= 0 AND amt_lodging >= 0 AND amt_entertain >= 0 AND amt_office >= 0",
         name="entries_amounts_nonneg",
     ),
-    sa.CheckConstraint("amt_transport + amt_lodging + amt_entertain + amt_office > 0", name="entries_amounts_sum"),
+    # 四项全 0 = 「待补」（先记后补，迁移 0002 去掉了 entries_amounts_sum）
     sa.ForeignKeyConstraint(
         ["user_id", "trip_id"], ["trips.user_id", "trips.id"], ondelete="CASCADE", name="entries_trip_fk"
     ),
@@ -206,6 +206,8 @@ attachments = sa.Table(
     sa.Column("sha256", sa.Text, nullable=False),
     sa.Column("storage_key", sa.Text, nullable=False, unique=True),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
+    # PDF / OFD 电子发票的发票号码（上传时从文字层读，读不出是 NULL）：查重复报销用（迁移 0002）
+    sa.Column("invoice_no", sa.Text),
     # 恰好挂在一笔记账或一条车补上（plan.md L6-10）；发票、其他凭证挂记账，导航截图挂车补
     sa.CheckConstraint("num_nonnulls(entry_id, car_trip_id) = 1", name="attachments_one_owner"),
     sa.CheckConstraint(
@@ -223,6 +225,7 @@ attachments = sa.Table(
         name="attachments_car_trip_fk",
     ),
     sa.Index("attachments_user_id", "user_id"),
+    sa.Index("attachments_user_id_invoice_no", "user_id", "invoice_no"),
     sa.Index("attachments_entry_id", "entry_id"),
     sa.Index("attachments_car_trip_id", "car_trip_id"),
 )

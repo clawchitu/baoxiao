@@ -3,10 +3,13 @@
  * - 出差 / 本地切换；出差选行程（默认进行中的那个）、日期（默认今天，能选行程以外的日子，超出只提示）；
  *   本地填客户（带用过的客户名联想）。4 个金额框（inputmode=decimal，最多两位小数）、摘要。
  * - 保存按钮「保存 · 共 ¥X」：X 用整数分加总（lib/money.ts），不用浮点。
+ * - 金额可以全空（先记后补，黄总 12/1 反馈）：按钮变「先存为待补」，存成「待补」，不进结算和统计，记得回来补。
  * - 新记一笔用客户端 id：保存失败可以重试，不会记两笔。先存记账，再逐个传附件，没传上的「点重试」。
  * - 车补生成的过路费记账（带 car_trip_id）只能看、加附件，改和删回车补页。
+ * - 选了 PDF / OFD 电子发票马上识别（/api/invoices/parse，照片不识别）：只填还空着的（日期没动过、金额全空时），
+ *   都能再改；二维码和票面对不上的字段标黄「请核对」，同号发票传过的提示「这张发票已经传过」，都不拦保存。
  */
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { errorMessage, isApiError } from '@/api/client'
@@ -14,6 +17,7 @@ import {
   AMOUNT_FIELDS,
   AMOUNT_LABELS,
   newId,
+  parseInvoice,
   sameInputs,
   useDeleteEntry,
   useEntry,
@@ -23,6 +27,7 @@ import {
   type AmountField,
   type EntryDetail,
   type EntryInput,
+  type InvoiceParse,
   type TripListItem,
 } from '@/api/ledger'
 import { Icon } from '@/components/Icons'
@@ -103,6 +108,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [entryId] = useState(() => existing?.id ?? newId())
   const [saved, setSaved] = useState(!!existing)
   const [draft, setDraft] = useState<Draft>(initial)
+  // 识别结果异步回来时要看「当时」的表单（用户可能刚填过），不能用闭包里的旧值
+  const draftRef = useRef(draft)
+  useEffect(() => {
+    draftRef.current = draft
+  }, [draft])
   const [errors, setErrors] = useState<Errors>({})
   const [afterSave, setAfterSave] = useState<string | null>(null)
   // 上一次存进服务端的内容：附件没传完时表单还能改，离开或重试前和它比，改过就先存
@@ -113,7 +123,12 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const save = useSaveEntry(entryId, saved)
   const queue = useUploadQueue()
   const readOnly = !!existing?.car_trip_id
-  const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }))
+  // 用户自己动过日期（点日子、改日期框）：识别结果不再覆盖（PR #11 Opus 建议 4）
+  const dateTouched = useRef(false)
+  const set = (p: Partial<Draft>) => {
+    if ('date' in p) dateTouched.current = true
+    setDraft((d) => ({ ...d, ...p }))
+  }
   const trip = trips.find((t) => t.id === draft.tripId)
 
   const parsed = useMemo(() => Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parseAmount(draft.amounts[f])])) as Record<AmountField, ReturnType<typeof parseAmount>>, [draft.amounts])
@@ -132,7 +147,6 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       const p = parsed[f]
       if (!p.ok) errs[f] = `${AMOUNT_LABELS[f]}${p.error}`
     }
-    if (!AMOUNT_FIELDS.some((f) => errs[f]) && totalCents <= 0) errs.amounts = '请至少填一项大于 0 的金额'
     if (draft.description.trim().length > 100) errs.description = '摘要最多 100 个字'
     setErrors(errs)
     if (Object.keys(errs).length) return null
@@ -148,14 +162,52 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
 
+  // 电子发票识别：结果逐张累积；只填还空着的字段（新记一笔、日期没动过；四项金额都空）
+  const [inv, setInv] = useState<InvoiceState>(NO_INVOICE)
+  // 识别还没回来时不让保存：回来的结果会改表单，存进去的就不是用户看到的（PR #11 Codex 建议 3）
+  const parsing = inv.parsing > 0
+  const onInvoiceDoc = (file: File, attId: string) => {
+    setInv((s) => ({ ...s, parsing: s.parsing + 1 }))
+    parseInvoice(file, attId)
+      .then((r) => {
+        const filled: string[] = []
+        const d = draftRef.current
+        const next = { ...d }
+        if (r.date && !existing && !dateTouched.current && r.date !== d.date) {
+          next.date = r.date
+          filled.push(`日期 ${monthDay(r.date)}`)
+        }
+        if (r.amount && r.category && AMOUNT_FIELDS.every((f) => !d.amounts[f].trim())) {
+          next.amounts = { ...d.amounts, [r.category]: r.amount }
+          filled.push(`${AMOUNT_LABELS[r.category]} ¥${r.amount}`)
+        }
+        if (filled.length) {
+          draftRef.current = next
+          setDraft(next)
+        }
+        setInv((s) => ({
+          parsing: s.parsing - 1,
+          results: [...s.results, { r, filled }],
+          review: [
+            ...s.review,
+            ...(r.mismatch.includes('date') ? ['date' as const] : []),
+            ...(r.mismatch.includes('amount') && r.category ? [r.category] : []),
+          ],
+        }))
+      })
+      .catch(() => setInv((s) => ({ ...s, parsing: s.parsing - 1 })))
+  }
+
+  // 表单在存的过程中是锁住的，totalCents 就是存进去的金额
+  const savedMessage = () => (totalCents === 0 ? '已存为待补，记得补金额' : '已保存')
   const finish = (d: Draft) => {
-    toast.success('已保存')
+    toast.success(savedMessage())
     nav(destination(d), { replace: true })
   }
 
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
-    if (readOnly || busy) return
+    if (readOnly || busy || parsing) return
     const input = validate()
     if (!input) return
     const snapshot = draft
@@ -208,7 +260,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     }
     const failed = queue.items.filter((x) => x.status === 'failed').length
     if (failed) toast.warning(`记账已保存，${failed} 张附件没传上，可以进这一笔再补传`)
-    else toast.success('已保存')
+    else toast.success(savedMessage())
     nav(afterSave ?? destination(draft), { replace: true })
   }
 
@@ -238,25 +290,30 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
             ]}
           />
           {draft.mode === 'trip' ? (
-            <TripPicker draft={draft} trips={trips} trip={trip} errors={errors} set={set} />
+            <TripPicker draft={draft} trips={trips} trip={trip} errors={errors} set={set} review={inv.review.includes('date')} />
           ) : (
-            <ClientPicker draft={draft} errors={errors} set={set} />
+            <ClientPicker draft={draft} errors={errors} set={set} review={inv.review.includes('date')} />
           )}
 
           <Label>金额（花了哪项填哪项，其余留空）</Label>
           <div className="grid grid-cols-2 gap-2.5">
             {AMOUNT_FIELDS.map((f) => {
               const filled = parsed[f].ok && (parsed[f] as { cents: number }).cents > 0
+              const review = inv.review.includes(f)
               return (
                 <label
                   key={f}
                   className={cn(
                     'block h-[76px] rounded-[10px] border border-border bg-card px-3 py-2.5 focus-within:border-primary focus-within:ring-[3px] focus-within:ring-primary/20',
                     filled && 'border-primary bg-[#f2faf7]',
+                    review && 'border-[#f59e0b] bg-[#fffbeb]',
                     errors[f] && 'border-destructive',
                   )}
                 >
-                  <span className="block text-sm font-semibold text-muted-foreground">{AMOUNT_LABELS[f]}</span>
+                  <span className="block text-sm font-semibold text-muted-foreground">
+                    {AMOUNT_LABELS[f]}
+                    {review && <b className="ml-1.5 text-[#b45309]">请核对</b>}
+                  </span>
                   <input
                     inputMode="decimal"
                     autoComplete="off"
@@ -287,7 +344,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         </fieldset>
 
         <Label>附件</Label>
-        <AttachmentPanel queue={queue} attachments={existing?.attachments ?? []} entryId={saved ? entryId : undefined} inlineRetry={!afterSave} disabled={busy} />
+        <AttachmentPanel
+          queue={queue}
+          attachments={existing?.attachments ?? []}
+          entryId={saved ? entryId : undefined}
+          inlineRetry={!afterSave}
+          disabled={busy}
+          onInvoiceDocs={(docs) => docs.forEach((x) => onInvoiceDoc(x.file, x.attId))}
+        />
+        <InvoiceNotes inv={inv} />
         {!existing && <CardHint className="mt-2">保存时先存这笔账，再逐张上传附件。</CardHint>}
 
         <div className="h-4" />
@@ -316,8 +381,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           </>
         ) : (
           !readOnly && (
-            <Button type="submit" block disabled={busy} data-testid="save-entry">
-              {save.isPending ? '保存中…' : busy ? '上传中…' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
+            <Button type="submit" block disabled={busy || parsing} data-testid="save-entry">
+              {save.isPending ? '保存中…' : busy ? '上传中…' : parsing ? '正在识别发票…' : totalCents === 0 ? '先存为待补' : `保存 · 共 ${formatMoney(centsToString(totalCents))}`}
             </Button>
           )
         )}
@@ -332,7 +397,27 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   )
 }
 
-function TripPicker({ draft, trips, trip, errors, set }: { draft: Draft; trips: TripListItem[]; trip?: TripListItem; errors: Errors; set: (p: Partial<Draft>) => void }) {
+type PickerProps = { draft: Draft; errors: Errors; set: (p: Partial<Draft>) => void; review: boolean }
+
+/** 日期框；review：电子发票的二维码和票面日期对不上，标黄「请核对」 */
+function DateInput({ draft, errors, set, review }: PickerProps) {
+  return (
+    <>
+      <Input
+        id="entry-date"
+        type="date"
+        className={cn('text-base', review && 'border-[#f59e0b] bg-[#fffbeb]')}
+        value={draft.date}
+        aria-invalid={!!errors.date}
+        onChange={(ev) => set({ date: ev.target.value })}
+      />
+      {review && <p className="mt-1 text-sm font-semibold text-[#b45309]">请核对</p>}
+      <FieldError message={errors.date} />
+    </>
+  )
+}
+
+function TripPicker({ draft, trips, trip, errors, set, review }: PickerProps & { trips: TripListItem[]; trip?: TripListItem }) {
   const today = todayShanghai()
   const days = trip ? daysBetween(trip.start_date, trip.end_date) : null
   const outside = trip && isDate(draft.date) && !inRange(draft.date, trip.start_date, trip.end_date)
@@ -376,8 +461,7 @@ function TripPicker({ draft, trips, trip, errors, set }: { draft: Draft; trips: 
           ))}
         </div>
       )}
-      <Input id="entry-date" type="date" className="text-base" value={draft.date} aria-invalid={!!errors.date} onChange={(ev) => set({ date: ev.target.value })} />
-      <FieldError message={errors.date} />
+      <DateInput draft={draft} errors={errors} set={set} review={review} />
       {outside && (
         <p className="mt-1.5 text-sm text-[#b45309]" data-testid="outside-trip">
           不在行程日期内（{dateRange(trip.start_date, trip.end_date)}）。提前买票这类可以照记。
@@ -387,7 +471,7 @@ function TripPicker({ draft, trips, trip, errors, set }: { draft: Draft; trips: 
   )
 }
 
-function ClientPicker({ draft, errors, set }: { draft: Draft; errors: Errors; set: (p: Partial<Draft>) => void }) {
+function ClientPicker({ draft, errors, set, review }: PickerProps) {
   const suggest = useSuggest('clients', draft.client.trim())
   const chips = (suggest.data?.items ?? []).filter((x) => x !== draft.client.trim()).slice(0, 6)
   return (
@@ -413,9 +497,54 @@ function ClientPicker({ draft, errors, set }: { draft: Draft; errors: Errors; se
         </div>
       )}
       <Label htmlFor="entry-date">日期</Label>
-      <Input id="entry-date" type="date" className="text-base" value={draft.date} aria-invalid={!!errors.date} onChange={(ev) => set({ date: ev.target.value })} />
-      <FieldError message={errors.date} />
+      <DateInput draft={draft} errors={errors} set={set} review={review} />
     </>
+  )
+}
+
+type InvoiceState = { parsing: number; results: { r: InvoiceParse; filled: string[] }[]; review: ('date' | AmountField)[] }
+const NO_INVOICE: InvoiceState = { parsing: 0, results: [], review: [] }
+const MISMATCH_LABEL = { invoice_no: '发票号码', amount: '金额', date: '日期' } as const
+
+function monthDay(d: string): string {
+  return `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`
+}
+
+/** 识别电子发票的结果：填了什么、对不上的、重复的（都不拦保存） */
+function InvoiceNotes({ inv }: { inv: InvoiceState }) {
+  if (!inv.parsing && !inv.results.length) return null
+  return (
+    <div className="mt-3 space-y-2 text-[14.5px] leading-relaxed" data-testid="invoice-notes">
+      {inv.parsing > 0 && <p className="text-muted-foreground">正在识别电子发票…</p>}
+      {inv.results.map(({ r, filled }, i) => (
+        <div key={i} className="space-y-1">
+          {filled.length > 0 && (
+            <p className="rounded-lg bg-[#f2faf7] px-3 py-2 text-primary-dark" data-testid="invoice-filled">
+              已按电子发票填好：{filled.join('、')}，请看一眼再保存
+            </p>
+          )}
+          {r.amount && !r.category && (
+            <p className="rounded-lg bg-muted px-3 py-2">
+              发票价税合计 ¥{r.amount}
+              {r.item ? `（${r.item}）` : ''}，请填到对应的类别
+            </p>
+          )}
+          {r.check === 'mismatch' && (
+            <p role="alert" className="rounded-lg bg-[#fef3c7] px-3 py-2 font-semibold text-[#78350f]" data-testid="invoice-mismatch">
+              发票二维码和票面的{r.mismatch.map((m) => MISMATCH_LABEL[m]).join('、')}对不上，请核对
+            </p>
+          )}
+          {r.duplicate && (
+            <p role="alert" className="rounded-lg bg-[#fef3c7] px-3 py-2 font-semibold text-[#78350f]" data-testid="invoice-duplicate">
+              这张发票已经传过（{monthDay(r.duplicate.date)}那笔）
+              <Link to={`/entries/${r.duplicate.entry_id}`} className="ml-1.5 text-primary underline">
+                去看看 ›
+              </Link>
+            </p>
+          )}
+        </div>
+      ))}
+    </div>
   )
 }
 

@@ -37,6 +37,8 @@ async function saveWithLostUpload(page: Page, isMobile: boolean): Promise<string
   const file = { name: 'fp.png', mimeType: 'image/png', buffer: PNG }
   if (isMobile) await page.getByTestId('pick-album').setInputFiles(file)
   else await page.getByTestId('pick-desk').setInputFiles(file)
+  // 图片默认算其他凭证；拍的是纸质发票，点「这是发票」
+  await page.getByTestId('thumb-pending').getByRole('button', { name: /凭证，点一下改成发票/ }).click()
   let failOnce = true
   let entryId = ''
   await page.route('**/api/entries/*/attachments?*', async (route) => {

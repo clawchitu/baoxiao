@@ -90,21 +90,18 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
   )
 
   const add = useCallback(
-    (files: FileList | File[], kind: AttachmentKind) => {
-      const list = Array.from(files)
-      if (!list.length) return
-      update((xs) => [
-        ...xs,
-        ...list.map<PendingFile>((file) => ({
-          key: newId(),
-          attId: newId(),
-          file,
-          kind,
-          status: 'waiting',
-          progress: 0,
-          preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined,
-        })),
-      ])
+    (files: FileList | File[], kind: AttachmentKind | ((f: File) => AttachmentKind)): PendingFile[] => {
+      const added = Array.from(files).map<PendingFile>((file) => ({
+        key: newId(),
+        attId: newId(),
+        file,
+        kind: typeof kind === 'function' ? kind(file) : kind,
+        status: 'waiting',
+        progress: 0,
+        preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined,
+      }))
+      if (added.length) update((xs) => [...xs, ...added])
+      return added
     },
     [update],
   )
@@ -168,7 +165,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
         } catch (e) {
           const fatal = (e as { fatal?: boolean }).fatal === true || isApiError(e, 415) || isApiError(e, 413)
           const message = isApiError(e, 415)
-            ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF；HEIC 请先转成 JPEG）'
+            ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF、OFD；HEIC 请先转成 JPEG）'
             : e instanceof Error && !isApiError(e)
               ? e.message
               : errorMessage(e)

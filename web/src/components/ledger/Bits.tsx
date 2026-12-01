@@ -89,7 +89,16 @@ export function Stat({ label, value, className }: { label: string; value: ReactN
 export function EntryLines({ entry, className }: { entry: Entry; className?: string }) {
   const cats = AMOUNT_FIELDS.filter((f) => !/^0+(\.0+)?$/.test(entry[f]))
   return (
-    <Link to={`/entries/${entry.id}`} className={cn('block hover:bg-muted/60', className)} aria-label={`改这笔：${entry.description || entry.total}`}>
+    <Link to={`/entries/${entry.id}`} className={cn('block hover:bg-muted/60', className)} aria-label={`改这笔：${entry.description || (entry.pending ? '待补' : entry.total)}`}>
+      {entry.pending && (
+        <div className="flex items-center justify-between gap-2 border-t border-[#f3f4f6] px-4 py-2.5 text-[15.5px]" data-testid="pending-line">
+          <span className="flex min-w-0 items-center gap-2">
+            <PendingTag />
+            <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
+          </span>
+          <b className="flex-none text-[#b45309]">待补金额</b>
+        </div>
+      )}
       {cats.map((f) => (
         <div key={f} className="flex items-center justify-between gap-2 border-t border-[#f3f4f6] px-4 py-2.5 text-[15.5px]">
           <span className="flex min-w-0 items-center gap-2">
@@ -102,6 +111,11 @@ export function EntryLines({ entry, className }: { entry: Entry; className?: str
       ))}
     </Link>
   )
+}
+
+/** 待补（先记后补，还没填金额）的醒目标签 */
+export function PendingTag({ className }: { className?: string }) {
+  return <span className={cn('flex-none rounded-md bg-[#fbbf24] px-2 py-0.5 text-[12.5px] font-bold text-[#78350f]', className)}>待补</span>
 }
 
 export function AttachCounts({ invoices, others, className }: { invoices: number; others: number; className?: string }) {

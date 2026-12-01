@@ -72,7 +72,7 @@ class MonthData:
 
     month: str
     trips: list  # 交给 build_rows 的行程：本月记账挂的 + 返回日在本月的
-    entries: list  # 日期在本月的记账，按（日期、建立时间、id）排
+    entries: list  # 日期在本月、不是待补的记账，按（日期、建立时间、id）排
     attachments: list  # 本月记账的发票 / 其他凭证 + 本月车补的导航截图，按（建立时间、id）排
     car_trips: list  # 结束日在本月的车补，按（开始日、建立时间、id）排
     rate: Decimal  # 当前车补标准（L6-13）
@@ -98,7 +98,7 @@ def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData
     e, t, a = db.entries, db.trips, db.attachments
     ents = conn.execute(
         sa.select(e)
-        .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end)
+        .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end, ledger.not_pending())
         .order_by(e.c.date, e.c.created_at, e.c.id)
     ).all()
     trip_ids = {x.trip_id for x in ents if x.trip_id is not None}
@@ -483,6 +483,8 @@ def preview_json(conn: sa.Connection, user_id: uuid.UUID, month: str) -> dict:
         "outputs": {"xlsx": data.has_main, "docx": data.has_car},
         "can_generate": not probs,
         "problems": probs,
+        # 待补（没填金额）的记账不算进这次报销单，生成前要用户确认（generate 的 include_pending_ack）
+        "pending_entries": ledger.month_pending(conn, user_id, month),
         # 本月备注默认带出这个月上一版存档的备注（D8）
         "remark_default": latest.remark if latest is not None else "",
         "latest": brief_json(latest, changed=latest.data_hash != data_hash(data, header)) if latest else None,
@@ -634,10 +636,13 @@ def _put_bytes(st: storage.DiskStorage, key: str, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: str) -> tuple[sa.Row, bool]:
+def generate(
+    user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: str, *, pending_ack: bool = False
+) -> tuple[sa.Row, bool]:
     """生成一版存档。返回 (存档行, 是否新建)。同一个 id 重复提交（响应丢了再点）返回已有那条，不出第二版。
 
-    不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy。"""
+    不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy；
+    这个月有待补的记账而没带 pending_ack 时抛 409 pending_entries（不能悄悄漏掉）。"""
     st = storage.storage()
     stored: list[str] = []
     try:
@@ -650,6 +655,15 @@ def generate(user_id: uuid.UUID, month: str, settlement_id: uuid.UUID, remark: s
                 if existing.month != month:
                     raise ApiError(409, "id_conflict", "存档编号冲突，请刷新页面后再生成")
                 return existing, False
+            if not pending_ack:
+                pend = ledger.month_pending(conn, user_id, month)
+                if pend:
+                    raise ApiError(
+                        409,
+                        "pending_entries",
+                        f"还有 {len(pend)} 笔没填金额（待补），不会算进这次报销单",
+                        pending_entries=pend,
+                    )
             header = load_header(conn, user_id)
             data = load_month(conn, user_id, month)
             probs = problems(data, header)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import uuid
+import zipfile
 
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -14,6 +16,19 @@ from app import clock, db
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 64
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 64
+
+
+def _zip(**files: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for n, data in files.items():
+            zf.writestr(n.replace("__", "/"), data)
+    return buf.getvalue()
+
+
+# OFD（全电发票）是 ZIP 包，根目录有 OFD.xml
+OFD = _zip(**{"OFD.xml": b"<ofd:OFD/>", "Doc_0__Document.xml": b"<ofd:Document/>"})
+NOT_OFD_ZIP = _zip(**{"readme.txt": b"hi"})
 PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
 
 

@@ -4,7 +4,7 @@
  */
 import { Link, useSearchParams } from 'react-router-dom'
 import { useCarTrips } from '@/api/car'
-import { useEntries, useTrips } from '@/api/ledger'
+import { useEntries, useSummary, useTrips } from '@/api/ledger'
 import { Icon } from '@/components/Icons'
 import { AttachCounts, EntryLines, MonthPicker, Seg } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
@@ -26,7 +26,7 @@ export function LedgerPage() {
   const set = (patch: Record<string, string>) => setParams({ ...Object.fromEntries(params), ...patch }, { replace: true })
   return (
     <>
-      <PageHeader title="账本" />
+      <PageHeader title="账本" right={<PendingLink month={month} />} />
       <Seg
         label="账本分类"
         className="mb-3 lg:max-w-[480px]"
@@ -42,6 +42,17 @@ export function LedgerPage() {
       {tab === 'local' && <LocalList month={month} onMonth={(m) => set({ month: m })} />}
       {tab === 'car' && <CarList month={month} onMonth={(m) => set({ month: m })} />}
     </>
+  )
+}
+
+/** 页头「有 N 笔待补」（这个月没填金额的），点进结算页逐条列出、点进去补 */
+function PendingLink({ month }: { month: string }) {
+  const n = useSummary(month).data?.pending_count ?? 0
+  if (!n) return null
+  return (
+    <Link to={`/settle/${month}`} className="rounded-lg bg-[#fbbf24] px-2.5 py-1 text-[13.5px] font-bold text-[#78350f]" data-testid="ledger-pending">
+      有 {n} 笔待补 ›
+    </Link>
   )
 }
 

@@ -13,6 +13,7 @@ const entry: Entry = {
   amt_entertain: '0.00',
   amt_office: '0.00',
   total: '128.50',
+  pending: false,
   description: '售后',
   car_trip_id: null,
   invoice_count: 0,

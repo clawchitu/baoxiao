@@ -83,6 +83,11 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
     ])
   }
   await expect(page.getByTestId('thumb-pending')).toHaveCount(2)
+  // PDF 默认算发票；图片默认算其他凭证，拍的是纸质发票就点「这是发票」
+  await expect(page.getByTestId('thumb-pending').filter({ hasText: 'PDF' }).getByRole('button', { name: /发票，点一下改成凭证/ })).toHaveText('改回其他凭证')
+  const photo = page.getByTestId('thumb-pending').filter({ hasNotText: 'PDF' }).getByRole('button', { name: /凭证，点一下改成发票/ })
+  await expect(photo).toHaveText('这是发票')
+  await photo.click()
   await page.screenshot({ path: `${shots}-entry-new.png`, fullPage: true })
   await page.getByTestId('save-entry').click()
 
@@ -124,11 +129,8 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await page.getByLabel('客户').fill('无锡测试公司')
   await page.getByLabel('办公费').fill('12.3')
   const receipt = { name: '付款截图.png', mimeType: 'image/png', buffer: PNG }
-  if (isMobile) await page.getByTestId('pick-cam-other').setInputFiles(receipt)
-  else {
-    await page.getByRole('tab', { name: '其他凭证' }).click()
-    await page.getByTestId('pick-desk').setInputFiles(receipt)
-  }
+  if (isMobile) await page.getByTestId('pick-camera').setInputFiles(receipt)
+  else await page.getByTestId('pick-desk').setInputFiles(receipt)
   let failOnce = true
   // 第一次：请求到了服务端、文件其实存上了，但手机没收到响应（最难缠的断网时机）；重试用同一个附件 id，不会多一张
   await page.route('**/api/entries/*/attachments?*', async (route) => {
@@ -172,8 +174,7 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await expect(img).toHaveJSProperty('complete', true)
   expect(await img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1)
   if (!isMobile) {
-    // 电脑：在这一笔的编辑框里拖进来一张「其他凭证」，马上传上去（不做全局拖拽区）
-    await page.getByRole('tab', { name: '其他凭证' }).click()
+    // 电脑：在这一笔的编辑框里拖进来一张图（默认算其他凭证），马上传上去（不做全局拖拽区）
     const b64 = PNG.toString('base64')
     await page.getByTestId('drop-zone').evaluate((el, data) => {
       const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
