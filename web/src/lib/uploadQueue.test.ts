@@ -1,16 +1,32 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ensureKind, serialRunner } from './uploadQueue'
+import { ensureFields, fieldsPatch, serialRunner, uploadAmount } from './uploadQueue'
 
-describe('ensureKind：上传后核对附件类型', () => {
+const want = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780', amountSource: 'parsed' as const }
+
+describe('fieldsPatch / ensureFields：上传后核对类型、类别、金额（PR-N）', () => {
+  it('一样就不发请求（金额按两位小数比）', async () => {
+    const patch = vi.fn(async () => undefined)
+    await ensureFields({ id: 'a1', kind: 'invoice', category: 'amt_transport', amount: '780.00' }, want, true, patch)
+    expect(patch).not.toHaveBeenCalled()
+  })
   it('服务端存的是发票、用户最后选的是凭证：补一次 PATCH', async () => {
     const patch = vi.fn(async () => undefined)
-    await ensureKind({ id: 'a1', kind: 'invoice' }, 'other', patch)
-    expect(patch).toHaveBeenCalledWith('a1', 'other')
+    await ensureFields({ id: 'a1', kind: 'invoice', category: null, amount: null }, { ...want, kind: 'other', amount: '' }, true, patch)
+    expect(patch).toHaveBeenCalledWith('a1', { kind: 'other' })
   })
-  it('一样就不发请求', async () => {
-    const patch = vi.fn(async () => undefined)
-    await ensureKind({ id: 'a1', kind: 'other' }, 'other', patch)
-    expect(patch).not.toHaveBeenCalled()
+  it('上传后又改了金额 / 类别：带上类别一起改', () => {
+    const att = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780.00' }
+    expect(fieldsPatch(att, { ...want, amount: '700', amountSource: 'manual' }, true)).toEqual({ amount: '700.00', amount_source: 'manual', category: 'amt_transport' })
+    expect(fieldsPatch(att, { ...want, category: 'amt_office' }, true)).toEqual({ category: 'amt_office' })
+    expect(fieldsPatch(att, { ...want, amount: '' }, true)).toEqual({ amount: '' })
+  })
+  it('手填金额的记账（priced=false）只核对类型', () => {
+    expect(fieldsPatch({ kind: 'invoice', category: null, amount: null }, want, false)).toBeNull()
+  })
+  it('上传参数：金额空、0、填错都不带金额', () => {
+    expect(uploadAmount(want)).toEqual({ category: 'amt_transport', amount: '780.00', amountSource: 'parsed' })
+    for (const amount of ['', '0', 'abc', '-1']) expect(uploadAmount({ ...want, amount }).amount).toBe('')
+    expect(uploadAmount({ ...want, amountSource: null }).amountSource).toBe('manual')
   })
 })
 

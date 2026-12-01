@@ -7,15 +7,27 @@
  * - 先在浏览器里压缩（lib/shrink.ts），再逐个上传、带进度；附件 id 客户端生成，重试不会多一张。
  *   新记一笔时先存记账再传附件；传失败的显示「N 张没传上，点重试」。
  * - 已传的显示缩略图（点进一笔才加载，服务端不做缩略图），PDF 点开在新页里看，OFD 点开是下载。
+ * - 按附件汇总金额的记账（PR-N，黄总 12/1）：每张附件一行——缩略图、发票 / 凭证切换、类别下拉、金额框。
+ *   发票没金额整行标红「请填金额」（这一笔算待补）；凭证金额可不填（不填不计入）。已传的改了马上 PATCH，服务端重算这笔的金额。
  */
-import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type Ref } from 'react'
-import { fileUrl, useDeleteAttachment, useSetAttachmentKind, type Attachment, type AttachmentKind } from '@/api/ledger'
+import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type ReactNode, type Ref } from 'react'
+import {
+  AMOUNT_FIELDS,
+  AMOUNT_LABELS,
+  fileUrl,
+  useDeleteAttachment,
+  usePatchAttachment,
+  type AmountField,
+  type Attachment,
+  type AttachmentKind,
+} from '@/api/ledger'
 import { Icon, type IconName } from '@/components/Icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
-import type { PendingFile, UploadQueue } from '@/lib/uploadQueue'
+import { parseAmount } from '@/lib/money'
+import { FALLBACK_CATEGORY, amountValue, type PendingFile, type UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 const KIND_LABEL: Record<AttachmentKind | 'nav', string> = { invoice: '发票', other: '凭证', nav: '导航截图' }
@@ -30,7 +42,13 @@ export function AttachmentPanel({
   disabled = false,
   onInvoiceDocs,
   onRemoved,
+  priced = false,
+  notes,
 }: {
+  /** 按附件汇总金额的记账：每张附件一行，带类别和金额 */
+  priced?: boolean
+  /** 这张附件（按附件 id）的识别提示 */
+  notes?: (attId: string) => ReactNode
   /** 删掉了一张附件（待传的或已传的）：页面把它的识别结果去掉（PR-M Opus 建议 2） */
   onRemoved?: (attId: string) => void
   queue: UploadQueue
@@ -54,7 +72,7 @@ export function AttachmentPanel({
   }
   const [dragging, setDragging] = useState(false)
   const [toDelete, setToDelete] = useState<Attachment | null>(null)
-  const setKind = useSetAttachmentKind()
+  const setKind = usePatchAttachment()
   const del = useDeleteAttachment()
 
   const addFiles = (files: FileList | null) => {
@@ -120,7 +138,58 @@ export function AttachmentPanel({
         </button>
       </div>
 
-      {(attachments.length > 0 || queue.items.length > 0) && (
+      {priced && (attachments.length > 0 || queue.items.length > 0) && (
+        <div className="mt-3 space-y-2.5" data-testid="att-rows">
+          {attachments.map((a) => (
+            <SavedRow key={a.id} att={a} notes={notes?.(a.id)} disabled={disabled}>
+              <Thumb
+                onOpen={setViewing}
+                name={a.orig_name}
+                pdf={isInvoiceDoc(a)}
+                ofd={isOfd(a)}
+                src={isInvoiceDoc(a) ? undefined : fileUrl(a.id)}
+                href={fileUrl(a.id)}
+                kind={a.kind}
+                busy={setKind.isPending && setKind.variables?.id === a.id}
+                onToggle={() => setKind.mutate({ id: a.id, kind: a.kind === 'invoice' ? 'other' : 'invoice' })}
+                onRemove={() => setToDelete(a)}
+              />
+            </SavedRow>
+          ))}
+          {queue.items.map((p) => (
+            <AmountRow
+              key={p.key}
+              kind={p.kind}
+              category={p.category}
+              amount={p.amount}
+              parsing={p.status === 'parsing'}
+              notes={notes?.(p.attId)}
+              onCategory={(category) => queue.setFields(p.key, { category })}
+              onAmount={(amount) => queue.setFields(p.key, { amount, amountSource: 'manual' })}
+            >
+              <Thumb
+                onOpen={setViewing}
+                name={p.file.name}
+                pdf={isInvoiceDoc(p.file)}
+                ofd={isOfd(p.file)}
+                src={p.preview}
+                kind={p.kind}
+                pending={p}
+                onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
+                onRemove={
+                  p.status === 'uploading'
+                    ? undefined
+                    : () =>
+                        void queue.discard(p.key).then((ok) => {
+                          if (ok) onRemoved?.(p.attId)
+                        })
+                }
+              />
+            </AmountRow>
+          ))}
+        </div>
+      )}
+      {!priced && (attachments.length > 0 || queue.items.length > 0) && (
         <div className="mt-3 flex flex-wrap gap-2.5" data-testid="thumbs">
           {attachments.map((a) => (
             <Thumb
@@ -312,6 +381,125 @@ export function NavPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+/** 已传的那张：类别改了马上存；金额框离开（或回车）时存。服务端存下的值变了（别处改的、重算后），框里跟着换 */
+function SavedRow({ att, notes, disabled, children }: { att: Attachment; notes?: ReactNode; disabled: boolean; children: ReactNode }) {
+  const patch = usePatchAttachment()
+  const [amount, setAmount] = useState(att.amount ?? '')
+  const [shown, setShown] = useState(att.amount)
+  if (shown !== att.amount) {
+    setShown(att.amount)
+    setAmount(att.amount ?? '')
+  }
+  const kind = att.kind === 'nav' ? 'other' : att.kind
+  const commit = () => {
+    const v = amountValue(amount)
+    if (!parseAmount(amount).ok || v === (att.amount ?? '')) return
+    patch.mutate({ id: att.id, amount: v, ...(v ? { category: att.category ?? FALLBACK_CATEGORY, amount_source: 'manual' as const } : {}) })
+  }
+  return (
+    <AmountRow
+      kind={kind}
+      category={att.category ?? FALLBACK_CATEGORY}
+      amount={amount}
+      saved={att.amount ?? ''}
+      disabled={disabled || patch.isPending}
+      error={patch.isError ? '没存上，请重试' : undefined}
+      notes={notes}
+      onCategory={(category) => patch.mutate({ id: att.id, category })}
+      onAmount={setAmount}
+      onCommit={commit}
+    >
+      {children}
+    </AmountRow>
+  )
+}
+
+/**
+ * 一张附件一行：缩略图（含发票 / 凭证切换）、类别下拉、金额框。发票没金额整行红框「请填金额」。
+ * saved：已传的那张服务端存下的金额（框里改了还没存时，标红按服务端的算，免得以为已经补上了）。
+ */
+function AmountRow({
+  kind,
+  category,
+  amount,
+  saved,
+  parsing,
+  disabled,
+  error,
+  notes,
+  onCategory,
+  onAmount,
+  onCommit,
+  children,
+}: {
+  kind: AttachmentKind
+  category: AmountField
+  amount: string
+  saved?: string
+  parsing?: boolean
+  disabled?: boolean
+  error?: string
+  notes?: ReactNode
+  onCategory: (c: AmountField) => void
+  onAmount: (v: string) => void
+  onCommit?: () => void
+  children: ReactNode
+}) {
+  const parsed = parseAmount(amount)
+  const missing = kind === 'invoice' && !parsing && !amountValue(saved ?? amount)
+  return (
+    <div
+      data-testid="att-row"
+      data-missing={missing || undefined}
+      className={cn('flex gap-3 rounded-xl border border-border bg-card p-2.5', missing && 'border-2 border-[#dc2626] bg-[#fef2f2]')}
+    >
+      {children}
+      <div className="min-w-0 flex-1 space-y-2">
+        <select
+          aria-label="类别"
+          value={category}
+          disabled={disabled || parsing}
+          onChange={(ev) => onCategory(ev.target.value as AmountField)}
+          className="h-11 w-full rounded-lg border border-input bg-card px-2.5 text-[15px] outline-none focus-visible:border-primary"
+        >
+          {AMOUNT_FIELDS.map((f) => (
+            <option key={f} value={f}>
+              {AMOUNT_LABELS[f]}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="金额"
+          inputMode="decimal"
+          autoComplete="off"
+          value={amount}
+          disabled={disabled || parsing}
+          placeholder={parsing ? '正在识别…' : kind === 'invoice' ? '请填金额' : '不填不计入'}
+          aria-invalid={!parsed.ok}
+          onChange={(ev) => onAmount(ev.target.value)}
+          onBlur={onCommit}
+          onKeyDown={(ev) => {
+            // 在表单里：回车别提交整笔，只存这一张
+            if (ev.key === 'Enter') {
+              ev.preventDefault()
+              ;(ev.target as HTMLInputElement).blur()
+            }
+          }}
+          className="h-11 w-full rounded-lg border border-input bg-card px-2.5 text-lg font-bold tabular-nums outline-none placeholder:text-[15px] placeholder:font-medium focus-visible:border-primary"
+        />
+        {!parsed.ok && <p className="text-[13px] font-semibold text-destructive">金额{parsed.error}</p>}
+        {error && <p className="text-[13px] font-semibold text-destructive">{error}</p>}
+        {missing && (
+          <p className="text-[13.5px] font-bold text-[#b91c1c]" data-testid="att-no-amount">
+            这张发票没有金额，请填上（不填这一笔算待补）
+          </p>
+        )}
+        {notes}
+      </div>
     </div>
   )
 }

@@ -1,5 +1,7 @@
 /*
  * 附件上传队列：待传的文件、逐个压缩上传、失败重试（plan.md L6-11）。附件 id 客户端生成，重试复用，不会多一张。
+ * 按附件汇总金额的记账（PR-N）：每个待传的文件带自己的类别和金额，上传时一起提交；传完核对服务端存下的，
+ * 不一样（上次其实存上了、之后又改过）就补一次 PATCH。电子发票识别期间是 parsing，不上传（识别出的金额随上传一起交）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -8,13 +10,20 @@ import {
   deleteAttachment,
   invalidateLedger,
   newId,
-  setAttachmentKind,
+  patchAttachment,
   uploadAttachment,
+  type AmountField,
+  type AmountSource,
   type Attachment,
   type AttachmentKind,
   type AttachmentOwner,
+  type AttachmentPatch,
 } from '@/api/ledger'
+import { parseAmount } from '@/lib/money'
 import { shrinkImage } from '@/lib/shrink'
+
+/** 发票类别认不出、凭证还没选类别时先放的那一栏（黄总 12/1：分类由财务核对，别让用户操心；点一下能改） */
+export const FALLBACK_CATEGORY: AmountField = 'amt_office'
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
@@ -26,7 +35,12 @@ export interface PendingFile {
   /** 压缩后的文件（压一次就留着，重试不再压） */
   prepared?: File
   kind: AttachmentKind
-  status: 'waiting' | 'uploading' | 'failed'
+  /** parsing：电子发票还在识别，识别完（或失败）才排进 waiting */
+  status: 'parsing' | 'waiting' | 'uploading' | 'failed'
+  /** 计入哪一列、金额（用户填的原文，提交前按 parseAmount 规范化）、来源：按附件汇总的记账才用 */
+  category: AmountField
+  amount: string
+  amountSource: AmountSource | null
   progress: number
   error?: string
   /** 换成别的格式也传不了（类型不对、太大），重试没用 */
@@ -34,13 +48,49 @@ export interface PendingFile {
   preview?: string
 }
 
-/** 服务端返回的附件类型和用户最后选的不一样（上次其实存上了、之后又切过类型）时，改成用户选的 */
-export async function ensureKind(
-  att: Pick<Attachment, 'id' | 'kind'>,
-  wanted: AttachmentKind,
-  patchKind: (id: string, kind: AttachmentKind) => Promise<unknown> = setAttachmentKind,
+/** 用户填的金额规范化成提交用的字符串；空、0、填得不对都算没金额（''） */
+export function amountValue(raw: string): string {
+  const a = parseAmount(raw)
+  return a.ok && a.cents > 0 ? a.value : ''
+}
+
+/** 上传时一起提交的类别和金额 */
+export function uploadAmount(p: Pick<PendingFile, 'category' | 'amount' | 'amountSource'>) {
+  const amount = amountValue(p.amount)
+  return { category: p.category, amount, amountSource: amount ? (p.amountSource ?? 'manual') : undefined }
+}
+
+/**
+ * 服务端存下的和用户最后选的 / 填的不一样（上次其实存上了、之后又改过类型、类别、金额）时要补的 PATCH；一样返回 null。
+ * priced：按附件汇总的记账才核对类别和金额。
+ */
+export function fieldsPatch(
+  att: Pick<Attachment, 'kind' | 'category' | 'amount'>,
+  want: Pick<PendingFile, 'kind' | 'category' | 'amount' | 'amountSource'>,
+  priced: boolean,
+): AttachmentPatch | null {
+  const p: AttachmentPatch = {}
+  if (att.kind !== want.kind) p.kind = want.kind
+  if (priced) {
+    const amount = amountValue(want.amount)
+    if ((att.amount ?? '') !== amount) {
+      p.amount = amount
+      if (amount) p.amount_source = want.amountSource ?? 'manual'
+    }
+    if (amount && (p.amount !== undefined || att.category !== want.category)) p.category = want.category
+  }
+  return Object.keys(p).length ? p : null
+}
+
+/** 传完核对一次，不一样就 PATCH */
+export async function ensureFields(
+  att: Pick<Attachment, 'id' | 'kind' | 'category' | 'amount'>,
+  want: Pick<PendingFile, 'kind' | 'category' | 'amount' | 'amountSource'>,
+  priced: boolean,
+  patch: (id: string, body: AttachmentPatch) => Promise<unknown> = patchAttachment,
 ): Promise<void> {
-  if (att.kind !== wanted) await patchKind(att.id, wanted)
+  const p = fieldsPatch(att, want, priced)
+  if (p) await patch(att.id, p)
 }
 
 /**
@@ -66,8 +116,9 @@ export function serialRunner<A>(drain: (arg: A) => Promise<void>, hasWaiting: ()
 }
 
 /** 待传的文件和上传动作。run(ownerId) 逐个传，返回还没传上的张数。owner：传到记账（默认）还是车补（导航截图，没有类型可切）。
+ *  priced：按附件汇总金额的记账（每张带类别和金额）。
  *  列表以 ref 为准（异步上传过程中随时读到最新的），每次改动同步一份到 state 触发重绘。 */
-export function useUploadQueue(owner: AttachmentOwner = 'entry') {
+export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false) {
   const qc = useQueryClient()
   const ref = useRef<PendingFile[]>([])
   const [items, setItems] = useState<PendingFile[]>([])
@@ -97,6 +148,9 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
         file,
         kind: typeof kind === 'function' ? kind(file) : kind,
         status: 'waiting',
+        category: FALLBACK_CATEGORY,
+        amount: '',
+        amountSource: null,
         progress: 0,
         preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined,
       }))
@@ -117,6 +171,11 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
   )
 
   const setKind = useCallback((key: string, kind: AttachmentKind) => patch(key, { kind }), [patch])
+  /** 改类别 / 金额（用户手改的来源一律 manual） */
+  const setFields = useCallback(
+    (key: string, p: Partial<Pick<PendingFile, 'category' | 'amount' | 'amountSource'>>) => patch(key, p),
+    [patch],
+  )
 
   /**
    * 去掉一张待传的。没传上的那张可能其实已经存到服务端了（响应丢了）：先按它的附件 id 删一次（404 也算删掉），
@@ -152,15 +211,17 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
           const prepared = next.prepared ?? (await shrinkImage(next.file))
           patch(key, { prepared })
           if (prepared.size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件太大了，单个不能超过 15 MB'), { fatal: true })
+          const cur = ref.current.find((x) => x.key === key) ?? next
           const att = await uploadAttachment(ownerId, prepared, {
             id: next.attId,
-            kind: ref.current.find((x) => x.key === key)?.kind ?? next.kind,
+            kind: cur.kind,
             name: prepared.name || next.file.name,
             owner,
             onProgress: (r) => patch(key, { progress: r }),
+            ...(priced ? uploadAmount(cur) : {}),
           })
-          // 核对服务端实际存下的类型：上次其实存上了、之后用户又切过类型时，以用户最后选的为准
-          if (owner === 'entry') await ensureKind(att, ref.current.find((x) => x.key === key)?.kind ?? next.kind)
+          // 核对服务端实际存下的：上次其实存上了、或上传途中用户又改过类型 / 类别 / 金额时，以用户最后选的为准
+          if (owner === 'entry') await ensureFields(att, ref.current.find((x) => x.key === key) ?? cur, priced)
           remove(key)
           invalidateLedger(qc)
         } catch (e) {
@@ -174,7 +235,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
         }
       }
     },
-    [patch, remove, qc, owner],
+    [patch, remove, qc, owner, priced],
   )
 
   /** 传完所有在等的，返回还没传上的张数。已经有一轮在跑时等它跑完再接着传（serialRunner）。drain 不会变，只建一次 */
@@ -195,7 +256,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry') {
     [update],
   )
 
-  return { items, add, remove, discard, setKind, run, requeueFailed }
+  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>
