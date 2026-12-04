@@ -15,6 +15,7 @@ from app.rules import (
     build_sheets,
     date_range,
     nights,
+    row_sort_key,
     split_sheets,
     subsidy,
     subsidy_month,
@@ -105,10 +106,11 @@ def test_local_rows_by_trimmed_client_and_date():
         le("e4", "乙公司", "2026-11-12", transport="40"),
     ]
     rows = build_rows("2026-11", [], es, [])
+    # 行按录入先后（同时录入按 id）：e1 甲 11.12、e3 甲 11.13、e4 乙 11.12（黄总 12/4，推翻 D1）
     assert [(r.region, r.date_text, r.subtotal, r.subsidy) for r in rows] == [
         ("甲公司", "11.12", D("30"), 0),
-        ("乙公司", "11.12", D("40"), 0),
         ("甲公司", "11.13", D("30"), 0),
+        ("乙公司", "11.12", D("40"), 0),
     ]
 
 
@@ -176,21 +178,25 @@ def test_entries_outside_month_ignored():
     assert rows == []
 
 
-def test_sort_by_earliest_date_then_created_at():
-    """L6-4：有记账的行按本月最早一笔的日期；只含补贴的行按返回日；相同再按创建时间。"""
+def test_sort_by_entry_order():
+    """行按录入先后（黄总 12/4，推翻 D1 / L6-4 的按日期）：有记账的行看这一行最早录入的那笔；只含补贴的行看行程的
+    创建时间；行内记账也按录入先后（附件编号跟着走）。"""
     t_a = trip("ta", "2026-11-05", "2026-11-08", region="甲地", at=0)
-    t_b = trip("tb", "2026-10-20", "2026-11-03", region="乙地", at=1)  # 跨月，本月无记账 → 按返回日 11.3
-    t_c = trip("tc", "2026-11-01", "2026-11-05", region="丙地", at=2)  # 同月无记账（boss）→ 按返回日 11.5
+    t_b = trip("tb", "2026-10-20", "2026-11-03", region="乙地", at=1)  # 跨月，本月无记账 → 看行程创建 at=1
+    t_c = trip("tc", "2026-11-01", "2026-11-05", region="丙地", at=2)  # 同月无记账（boss）→ 看行程创建 at=2
     es = [
         le("e1", "客户甲", "2026-11-02", at=50, transport="1"),
-        te("e2", "ta", "2026-11-09", at=10, transport="1"),  # 行程 ta 本月最早一笔 11.5
+        te("e2", "ta", "2026-11-09", at=10, transport="1"),  # 行程 ta 最早录入的一笔（日期反而靠后）
         te("e3", "ta", "2026-11-05", at=60, transport="1"),
         le("e4", "客户乙", "2026-11-05", at=40, transport="1"),
         le("e5", "客户丙", "2026-11-05", at=70, transport="1"),
     ]
     rows = build_rows("2026-11", [t_a, t_b, t_c], es, [])
-    # 11.5 有四行：丙地（只含补贴，看行程创建 at=2）、客户乙 40、甲地（看本月最早那笔 e3 的创建 at=60）、客户丙 70
-    assert [r.region for r in rows] == ["客户甲", "乙地", "丙地", "客户乙", "甲地", "客户丙"]
+    assert [r.region for r in rows] == ["乙地", "丙地", "甲地", "客户乙", "客户甲", "客户丙"]
+    assert rows[2].entry_ids == ("e2", "e3")
+    # 排序键只在 row_sort_key 一处
+    assert row_sort_key(t_a, (es[1], es[2])) == (es[1].created_at, "e2")
+    assert row_sort_key(t_b, ()) == (t_b.created_at, "tb")
 
 
 def test_invoice_count_only_invoices_on_rows():

@@ -41,7 +41,7 @@ def test_migrate_twice_then_no_new(db_url, capsys):
     command.downgrade(alembic_config(), "base")
     assert _tables() == set()
     assert cli.main(["migrate"]) == 0
-    assert "升级到 0003" in capsys.readouterr().out
+    assert "升级到 0004" in capsys.readouterr().out
     assert _tables() == ALL_TABLES
     assert cli.main(["migrate"]) == 0
     assert "没有新的迁移" in capsys.readouterr().out
@@ -268,3 +268,94 @@ def test_settlement_version_unique(clean_db):
         conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **row))
     with pytest.raises(sa.exc.IntegrityError), db.tx() as conn:
         conn.execute(sa.insert(db.settlements).values(id=uuid.uuid4(), **{**row, "version": 2, "month": "2026-13"}))
+
+
+def test_0004_downgrade_and_upgrade_keep_amounts(db_url):
+    """迁移 0004（PR-N）：已有记账一律手填模式、金额不变；降回 0003 先删掉没传完的附件、按已存好的重算金额，
+    再删掉新列；再升回来照旧。"""
+    truncate_all()
+    a = make_user("13800000001", "测试甲")
+    with db.tx() as conn:
+        manual = _entry(conn, a, amt_lodging=Decimal("285.15"))
+        _attachment(conn, a, entry_id=manual)
+        summed = _entry(conn, a, amount_mode="attachments", amt_transport=Decimal("1557"))
+        conn.execute(
+            sa.insert(db.attachments).values(
+                id=uuid.uuid4(),
+                user_id=a,
+                entry_id=summed,
+                kind="invoice",
+                mime="application/pdf",
+                size=1,
+                sha256="0" * 64,
+                storage_key="k1",
+                category="amt_transport",
+                amount=Decimal("1557"),
+                amount_source="parsed",
+            )
+        )
+        # 约束：有金额必须有类别和来源；金额 > 0；导航截图不记金额
+        for bad in (
+            dict(category=None, amount=Decimal("1"), amount_source="manual"),
+            dict(category="amt_office", amount=Decimal("1"), amount_source=None),
+            dict(category="amt_office", amount=Decimal("0"), amount_source="manual"),
+            dict(category="amt_food", amount=None, amount_source=None),
+        ):
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(
+                    sa.insert(db.attachments).values(
+                        id=uuid.uuid4(),
+                        user_id=a,
+                        entry_id=manual,
+                        kind="invoice",
+                        mime="image/jpeg",
+                        size=1,
+                        sha256="0" * 64,
+                        storage_key=str(uuid.uuid4()),
+                        **bad,
+                    )
+                )
+        # 还没传完的附件（uploading，没有文件）：登记时的 100 已经算进 amt_transport；没有文件的 stored 行不许有
+        conn.execute(
+            sa.insert(db.attachments).values(
+                id=uuid.uuid4(),
+                user_id=a,
+                entry_id=summed,
+                kind="invoice",
+                status="uploading",
+                category="amt_transport",
+                amount=Decimal("100"),
+                amount_source="manual",
+            )
+        )
+        conn.execute(
+            sa.update(db.entries)
+            .where(db.entries.c.id == summed)
+            .values(amt_transport=Decimal("1657"), uploading_count=1)
+        )
+        with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+            conn.execute(sa.insert(db.attachments).values(id=uuid.uuid4(), user_id=a, entry_id=manual, kind="other"))
+
+    def amounts() -> dict:
+        with db.engine().connect() as conn:
+            rows = conn.execute(sa.text("SELECT id, amt_transport, amt_lodging FROM entries")).all()
+        return {r.id: (r.amt_transport, r.amt_lodging) for r in rows}
+
+    assert amounts()[summed] == (Decimal("1657.00"), Decimal("0.00"))
+    command.downgrade(alembic_config(), "0003")
+    cols = {c["name"] for c in sa.inspect(db.engine()).get_columns("attachments")}
+    assert not {"category", "amount", "amount_source"} & cols
+    assert "amount_mode" not in {c["name"] for c in sa.inspect(db.engine()).get_columns("entries")}
+    # 降级：没传完的那张删掉，这笔按已存好的附件重算（1557），手填的不动
+    before = amounts()
+    assert before == {manual: (Decimal("0.00"), Decimal("285.15")), summed: (Decimal("1557.00"), Decimal("0.00"))}
+    with db.engine().connect() as conn:
+        assert conn.execute(sa.text("SELECT count(*) FROM attachments")).scalar_one() == 2
+    command.upgrade(alembic_config(), "head")
+    assert amounts() == before
+    with db.tx() as conn:
+        modes = set(conn.execute(sa.select(db.entries.c.amount_mode)).scalars())
+        assert modes == {"manual"}
+        diff = compare_metadata(MigrationContext.configure(conn), db.metadata)
+    assert diff == []
+    truncate_all()

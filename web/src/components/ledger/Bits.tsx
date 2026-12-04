@@ -96,7 +96,7 @@ export function EntryLines({ entry, className }: { entry: Entry; className?: str
             <PendingTag />
             <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
           </span>
-          <b className="flex-none text-[#b45309]">待补金额</b>
+          <b className="flex-none text-[#b45309]">{entry.pending_reason === 'uploading' ? '附件没传完' : entry.unpriced_count > 0 ? `${entry.unpriced_count} 张发票没金额` : '待补金额'}</b>
         </div>
       )}
       {cats.map((f) => (
@@ -106,10 +106,21 @@ export function EntryLines({ entry, className }: { entry: Entry; className?: str
             <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
             {entry.car_trip_id && <span className="flex-none rounded-md bg-[#fef3c7] px-1.5 text-xs font-semibold text-[#b45309]">来自车补</span>}
           </span>
-          <b className="flex-none tabular-nums">{formatMoney(entry[f], { symbol: false })}</b>
+          {/* 待补的那笔还没算进合计：已填的金额灰着显示 */}
+          <b className={cn('flex-none tabular-nums', entry.pending && 'font-medium text-muted-foreground')}>{formatMoney(entry[f], { symbol: false })}</b>
         </div>
       ))}
     </Link>
+  )
+}
+
+/** 合计旁边的「另有 N 笔待补」：待补的不算进合计和张数（和结算同一口径，PR-N），这里提醒一下 */
+export function PendingCount({ n, className }: { n: number; className?: string }) {
+  if (!n) return null
+  return (
+    <span className={cn('font-semibold text-[#b45309]', className)} data-testid="pending-count">
+      另有 {n} 笔待补（不算进合计）
+    </span>
   )
 }
 

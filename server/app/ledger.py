@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 
-from . import db, rules
+from . import clock, db, rules
 from .errors import ApiError, not_found
 
 ZERO = Decimal("0")
@@ -150,19 +150,36 @@ def entry_total(e) -> Decimal:
     return sum((getattr(e, f) for f in AMOUNT_FIELDS), ZERO)
 
 
+def is_pending(e) -> bool:
+    """这一笔是不是待补（和 not_pending 同一口径）：四项金额都是 0、有发票没填金额，或附件没传完。"""
+    return entry_total(e) == 0 or e.unpriced_count > 0 or e.uploading_count > 0
+
+
+def pending_reason(e) -> str | None:
+    """待补的原因，不是待补返回 None：uploading 附件没传完（优先，传完了金额才全）/ unpriced 有发票没金额 /
+    no_amount 没填金额。"""
+    if e.uploading_count > 0:
+        return "uploading"
+    if e.unpriced_count > 0:
+        return "unpriced"
+    return "no_amount" if entry_total(e) == 0 else None
+
+
 def not_pending():
-    """SQL 条件：不是「待补」（至少一项金额 > 0）。待补的记账不进 build_rows（结算、导出、统计、首页合计），
-    它的发票也就不计数、不打包。"""
+    """SQL 条件：不是「待补」——至少一项金额 > 0，没有缺金额的发票（PR-N：unpriced_count = 0），
+    附件都传完了（uploading_count = 0）。
+    待补的记账不进 build_rows（结算、导出、统计、首页合计），它的发票也就不计数、不打包；不会出现只算了一部分的记账。"""
     e = db.entries
-    return sa.or_(*(e.c[f] != 0 for f in AMOUNT_FIELDS))
+    return sa.and_(sa.or_(*(e.c[f] != 0 for f in AMOUNT_FIELDS)), e.c.unpriced_count == 0, e.c.uploading_count == 0)
 
 
 def month_pending(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[dict]:
-    """结算月里待补的记账（四项金额都是 0），按日期排：结算页逐条列出，点进去补。"""
+    """结算月里待补的记账（四项金额都是 0、有发票没填金额，或附件没传完），按日期排：
+    结算页逐条列出（带原因），点进去补。"""
     start, end = month_bounds(month)
     e, t = db.entries, db.trips
     rows = conn.execute(
-        sa.select(e.c.id, e.c.date, e.c.client, t.c.region)
+        sa.select(e, t.c.region)
         .select_from(e.outerjoin(t, sa.and_(t.c.id == e.c.trip_id, t.c.user_id == user_id)))
         .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end, sa.not_(not_pending()))
         .order_by(e.c.date, e.c.created_at, e.c.id)
@@ -175,9 +192,66 @@ def month_pending(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[d
             "client": x.client,
             "region": x.region,
             "attachment_count": sum(counts.get(x.id, (0, 0))),
+            "reason": pending_reason(x),
         }
         for x in rows
     ]
+
+
+AMOUNT_CAP = Decimal("100000000")
+
+
+def recompute_amounts(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID):
+    """按附件重算一笔记账的派生值（PR-N），写回 entries，返回更新后的行（不存在返回 None）：
+    uploading_count（还没传上文件的附件张数，所有记账都算），以及按附件汇总的记账的四项金额和 unpriced_count。
+
+    调用方在同一个事务里、改附件之前已经锁了这笔记账（FOR UPDATE，加锁顺序 entries → attachments），
+    这里再锁一次无妨。amount_mode='manual'（旧记账、过路费）的金额不动。金额在库里按 numeric 精确求和（不经浮点），
+    发票和凭证有金额的都计入；凭证没金额不计入，发票没金额计进 unpriced_count。
+    还没传完的附件（uploading）登记时就带着类别和金额，一样计入：这一笔反正是待补（不进结算），
+    页面上看到的是要报的全部金额。"""
+    e, a = db.entries, db.attachments
+    row = conn.execute(sa.select(e).where(e.c.user_id == user_id, e.c.id == entry_id).with_for_update()).first()
+    if row is None:
+        return row
+    uploading = conn.execute(
+        sa.select(sa.func.count()).where(a.c.user_id == user_id, a.c.entry_id == entry_id, a.c.status == "uploading")
+    ).scalar_one()
+    if row.amount_mode != "attachments":
+        if row.uploading_count == uploading:
+            return row
+        return conn.execute(
+            sa.update(e)
+            .where(e.c.user_id == user_id, e.c.id == entry_id)
+            .values(uploading_count=uploading)
+            .returning(e)
+        ).one()
+    sums = dict(
+        conn.execute(
+            sa.select(a.c.category, sa.func.sum(a.c.amount))
+            .where(a.c.user_id == user_id, a.c.entry_id == entry_id, a.c.amount.is_not(None))
+            .group_by(a.c.category)
+        ).all()
+    )
+    unpriced = conn.execute(
+        sa.select(sa.func.count()).where(
+            a.c.user_id == user_id, a.c.entry_id == entry_id, a.c.kind == "invoice", a.c.amount.is_(None)
+        )
+    ).scalar_one()
+    values = {f: rules.money(Decimal(sums.get(f) or ZERO)) for f in AMOUNT_FIELDS}
+    for f, v in values.items():
+        if v >= AMOUNT_CAP:
+            raise ApiError(422, "invalid", f"这一笔的{AMOUNT_LABELS[f]}加起来太大了", fields=[f])
+    same_amounts = all(getattr(row, f) == v for f, v in values.items()) and row.unpriced_count == unpriced
+    if same_amounts and row.uploading_count == uploading:
+        return row
+    stamp = {} if same_amounts else {"updated_at": clock.now()}
+    return conn.execute(
+        sa.update(e)
+        .where(e.c.user_id == user_id, e.c.id == entry_id)
+        .values(**values, unpriced_count=unpriced, uploading_count=uploading, **stamp)
+        .returning(e)
+    ).one()
 
 
 def attachment_counts(conn: sa.Connection, user_id: uuid.UUID, entry_ids: Iterable[uuid.UUID]) -> dict:
@@ -192,7 +266,8 @@ def attachment_counts(conn: sa.Connection, user_id: uuid.UUID, entry_ids: Iterab
             sa.func.count().filter(a.c.kind == "invoice").label("invoices"),
             sa.func.count().filter(a.c.kind == "other").label("others"),
         )
-        .where(a.c.user_id == user_id, a.c.entry_id.in_(ids))
+        # 只数文件已存好的（还没传完的不算单据张数，和结算一样）
+        .where(a.c.user_id == user_id, a.c.entry_id.in_(ids), a.c.status == "stored")
         .group_by(a.c.entry_id)
     ).all()
     return {r.entry_id: (r.invoices, r.others) for r in rows}
@@ -217,7 +292,11 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
         "date": e.date.isoformat(),
         **{f: money_str(getattr(e, f)) for f in AMOUNT_FIELDS},
         "total": money_str(entry_total(e)),
-        "pending": entry_total(e) == 0,
+        "pending": is_pending(e),
+        "pending_reason": pending_reason(e),
+        "amount_mode": e.amount_mode,
+        "unpriced_count": e.unpriced_count,
+        "uploading_count": e.uploading_count,
         "description": e.description,
         "car_trip_id": str(e.car_trip_id) if e.car_trip_id else None,
         "invoice_count": counts[0],
@@ -228,10 +307,16 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
 
 
 def totals_json(entries: Iterable, counts: dict) -> dict:
-    """一组记账的四类小计、费用合计、发票和凭证张数（Decimal 累加）。"""
+    """一组记账的四类小计、费用合计、发票和凭证张数（Decimal 累加）。
+
+    和结算同一口径（PR-N）：待补的记账不算进金额和张数，只数笔数（pending_count），页面另外提示「另有 N 笔待补」。
+    不然有一张发票没填金额的那笔会按已填的部分算进合计，和结算出来的对不上。"""
     sums = dict.fromkeys(AMOUNT_FIELDS, ZERO)
-    inv = oth = 0
+    inv = oth = pending = 0
     for e in entries:
+        if is_pending(e):
+            pending += 1
+            continue
         for f in AMOUNT_FIELDS:
             sums[f] += getattr(e, f)
         c = counts.get(e.id, (0, 0))
@@ -242,6 +327,7 @@ def totals_json(entries: Iterable, counts: dict) -> dict:
         "expense": money_str(sum(sums.values(), ZERO)),
         "invoice_count": inv,
         "other_count": oth,
+        "pending_count": pending,
     }
 
 
@@ -278,7 +364,7 @@ def month_rows(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[rule
     atts = (
         conn.execute(
             sa.select(a.c.id, a.c.kind, a.c.entry_id).where(
-                a.c.user_id == user_id, a.c.entry_id.in_([x.id for x in ents])
+                a.c.user_id == user_id, a.c.entry_id.in_([x.id for x in ents]), a.c.status == "stored"
             )
         ).all()
         if ents
@@ -303,4 +389,10 @@ def attachment_json(x) -> dict:
         "size": x.size,
         "orig_name": x.orig_name,
         "created_at": x.created_at.isoformat(),
+        "invoice_no": x.invoice_no,
+        "category": x.category,
+        "amount": money_str(x.amount) if x.amount is not None else None,
+        "amount_source": x.amount_source,
+        # uploading：登记了、文件还没传上（没有 mime、size，看不了）
+        "status": x.status,
     }

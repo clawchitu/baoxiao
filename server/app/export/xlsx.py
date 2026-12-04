@@ -17,10 +17,14 @@ from decimal import Decimal
 from app.rules.models import ZERO, Header, Sheet
 from app.rules.settle import ROWS_PER_SHEET, money
 
-from .ooxml import rewrite_part, xml_text
+from .ooxml import rewrite_parts, xml_text
 from .rmb import upper_xlsx_template
 
 SHEET_PART = "xl/worksheets/sheet1.xml"
+WORKBOOK_PART = "xl/workbook.xml"
+# 模板自带的工作表名（原版 v13 也是它）：导出时换成结算月 YYYYMM（黄总 11 月样例对比，PR-N）
+TEMPLATE_SHEET_NAME = "202601"
+_SHEET_TAG = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"')
 FIRST_ROW = 4
 LAST_ROW = FIRST_ROW + ROWS_PER_SHEET - 1  # 24
 TOTAL_ROW = 25
@@ -166,6 +170,22 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
     return sx.xml
 
 
+def rename_sheet_xml(xml: str, month: str) -> str:
+    """xl/workbook.xml 里唯一那张工作表的名字换成结算月 YYYYMM（「2026-11」→「202611」），别的一个字节不动。
+    模板里不是恰好一张表、或原名不是 202601（模板变了），直接报错。"""
+    found = _SHEET_TAG.findall(xml)
+    if len(found) != 1 or found[0] != TEMPLATE_SHEET_NAME or xml.count("<sheet ") != 1:
+        raise ValueError(f"报销单模板的工作表不是预期的一张 {TEMPLATE_SHEET_NAME}：{found}")
+    name = month.replace("-", "")
+    return _SHEET_TAG.sub(lambda m: m.group(0).replace(f'name="{TEMPLATE_SHEET_NAME}"', f'name="{name}"'), xml)
+
+
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
-    """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。"""
-    return rewrite_part(template_bytes, SHEET_PART, lambda xml: fill_sheet_xml(xml, sheet, header, today))
+    """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名。"""
+    return rewrite_parts(
+        template_bytes,
+        {
+            SHEET_PART: lambda xml: fill_sheet_xml(xml, sheet, header, today),
+            WORKBOOK_PART: lambda xml: rename_sheet_xml(xml, sheet.month),
+        },
+    )

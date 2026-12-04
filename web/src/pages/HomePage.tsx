@@ -4,7 +4,7 @@
  */
 import { Link } from 'react-router-dom'
 import type { Me } from '@/api/account'
-import { useSummary, type OngoingTrip } from '@/api/ledger'
+import { pendingReasonText, useSummary, type OngoingTrip } from '@/api/ledger'
 import { Icon, type IconName } from '@/components/Icons'
 import { PendingTag, Stat } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
@@ -54,7 +54,7 @@ export function HomePage({ me }: { me: Me }) {
               </p>
               {s!.pending_count > 0 && (
                 <Link to={`/settle/${s!.month}`} className="mt-2 block rounded-xl bg-[#fef3c7] px-3 py-2 text-[14px] font-semibold text-[#78350f]" data-testid="home-pending">
-                  有 {s!.pending_count} 笔待补（没填金额，不算进合计），点这里去补 ›
+                  有 {s!.pending_count} 笔待补（{(s!.pending_reasons ?? []).map((r) => pendingReasonText(r)).join('、') || '没填金额'}，不算进合计），点这里去补 ›
                 </Link>
               )}
             </Card>
@@ -93,7 +93,7 @@ export function HomePage({ me }: { me: Me }) {
                       {e.pending ? (
                         <span className="flex flex-none items-center gap-1.5">
                           <PendingTag />
-                          <b className="text-[15px] text-[#b45309]">待补金额</b>
+                          <b className="text-[15px] text-[#b45309]">{e.pending_reason === 'no_amount' || !e.pending_reason ? '待补金额' : pendingReasonText(e.pending_reason, e.unpriced_count)}</b>
                         </span>
                       ) : (
                         <b className="flex-none text-base tabular-nums">{formatMoney(e.total)}</b>

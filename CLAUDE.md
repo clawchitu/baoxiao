@@ -21,7 +21,7 @@
 - 金额一律 `Decimal`，数据库 `numeric(12,2)`，不用浮点算钱。
 - 每条业务查询都带 `user_id`；每个带资源 id 的接口都加「用户乙访问用户甲的资源返回 404」的测试。
 - 时区一律 Asia/Shanghai（plan.md L6-8）：「今天」从 `app.clock` 取，不直接调 `date.today()`。
-- 导出只往模板 XML 里填空：xlsx 只改 `xl/worksheets/sheet1.xml`，docx 只改 `word/document.xml`，其他部件逐字节照抄。不用 openpyxl、python-docx 写文件。
+- 导出只往模板 XML 里填空：xlsx 只改 `xl/worksheets/sheet1.xml` 和 `xl/workbook.xml` 里的工作表名（模板的 202601 换成结算月 YYYYMM，D12），docx 只改 `word/document.xml`，其他部件逐字节照抄。不用 openpyxl、python-docx 写文件。
 - 测试：`uv run pytest`，连真实 Postgres（`TEST_DATABASE_URL`，本机用临时 `initdb` 的库，SCRAM 认证）。`uv run ruff check . && uv run ruff format --check .`。
 
 ## 前端

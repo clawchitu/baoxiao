@@ -59,6 +59,9 @@ describe('uploadPath', () => {
     expect(uploadPath('entry', 'e1', { id: 'a1', kind: 'invoice', name: '发票.jpg' })).toBe(
       `/api/entries/e1/attachments?id=a1&kind=invoice&name=${encodeURIComponent('发票.jpg')}`,
     )
+    expect(uploadPath('entry', 'e1', { id: 'a1', kind: 'invoice', name: 'a.pdf', category: 'amt_transport', amount: '780.00', amountSource: 'parsed' })).toBe(
+      '/api/entries/e1/attachments?id=a1&kind=invoice&name=a.pdf&category=amt_transport&amount=780.00&amount_source=parsed',
+    )
     expect(uploadPath('car_trip', 'c1', { id: 'a2', kind: 'invoice', name: 'nav.png' })).toBe('/api/car-trips/c1/attachments?id=a2&name=nav.png')
   })
 })

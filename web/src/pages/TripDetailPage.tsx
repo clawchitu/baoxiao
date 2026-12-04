@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 import { errorMessage, isApiError } from '@/api/client'
 import { useDeletePreview, useDeleteTrip, useSaveTrip, useTrip, type Trip } from '@/api/ledger'
 import { Icon } from '@/components/Icons'
-import { AttachCounts, EntryLines, Stat } from '@/components/ledger/Bits'
+import { AttachCounts, EntryLines, PendingCount, Stat } from '@/components/ledger/Bits'
 import { SubsidyCard, TripFields } from '@/components/ledger/TripFields'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
@@ -68,6 +68,11 @@ export function TripDetailPage() {
                 凭证 {totals.other_count} 份
               </div>
             </div>
+            {totals.pending_count > 0 && (
+              <div className="mt-1 text-right text-sm">
+                <PendingCount n={totals.pending_count} />
+              </div>
+            )}
             <div className="mt-2.5 grid grid-cols-4 gap-2 text-[13px]">
               <Stat label="交通" value={formatShort(totals.amt_transport)} className="[&_b]:text-[15px]" />
               <Stat label="住宿" value={formatShort(totals.amt_lodging)} className="[&_b]:text-[15px]" />
@@ -103,6 +108,7 @@ export function TripDetailPage() {
               <div className="flex items-center gap-2 border-t border-[#f3f4f6] px-4 py-2.5 text-[13px] text-muted-foreground">
                 <Icon name="clip" size={18} />
                 <AttachCounts invoices={d.totals.invoice_count} others={d.totals.other_count} />
+                <PendingCount n={d.totals.pending_count} className="ml-auto" />
               </div>
             </section>
           ))}

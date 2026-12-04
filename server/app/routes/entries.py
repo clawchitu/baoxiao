@@ -5,6 +5,8 @@
 - 金额：字符串进来，Decimal 校验（≥ 0、最多两位小数），numeric(12,2) 存，字符串出去。
   可以全空（先记后补，黄总 12/1 反馈）：四项都是 0 的一笔是「待补」（`pending`），不进结算和统计。
 - 带 car_trip_id 的是车补生成的过路费记账（PR9）：这里只读，改和删返回 409「请回车补页修改」。附件照常能加（L4）。
+- 金额模式（PR-N，黄总 12/1）：新前端建记账带 amount_mode=attachments，四项金额由服务端按附件汇总
+  （ledger.recompute_amounts），请求体里的 amt_* 一律忽略；不带（旧前端、过路费）是 manual，照旧手填。建好后不能改模式。
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from .. import clock, db, ledger, storage
 from ..auth.sessions import Me
 from ..errors import ApiError, not_found
 from ..schemas import Str
+from . import attachments as atts
 
 router = APIRouter(prefix="/api/entries")
 e, t, a = db.entries, db.trips, db.attachments
@@ -43,13 +46,16 @@ class EntryFields(BaseModel):
     amt_entertain: Str(32) = ""
     amt_office: Str(32) = ""
     description: Str(500) = ""
+    # 这次要传的附件（PR-N Codex 第 2 轮）：和记账同一个事务登记成 uploading 行，文件传上来之前这一笔是待补
+    planned_attachments: list[atts.Planned] = []
 
 
 class EntryCreate(EntryFields):
     id: uuid.UUID
+    amount_mode: Literal["manual", "attachments"] = "manual"
 
 
-def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
+def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields, amount_mode: str) -> dict:
     values: dict = {"mode": body.mode, "date": ledger.check_date("date", "日期", body.date)}
     if body.mode == "trip":
         if not body.trip_id:
@@ -62,7 +68,9 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
             trip_id=None,
             client=ledger.clean_text("client", "客户", body.client or "", ledger.CLIENT_MAX, required=True),
         )
-    values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
+    # 按附件汇总的记账：金额只由附件来（建的时候还没有附件，就是 0），请求体里的金额不看
+    if amount_mode == "manual":
+        values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )
@@ -146,25 +154,33 @@ def create_entry(body: EntryCreate, user: Me, response: Response) -> dict:
     不读、不改、不回显那一行。这个 id 自己删过（取消标记，见 delete_entry）：返回 409「已取消」，不再建。"""
     now = clock.now()
     with db.tx() as conn:
+        atts.lock_planned(conn, user.id, [x.id for x in body.planned_attachments])
         _lock_id(conn, user.id, body.id)
         mine = conn.execute(sa.select(e).where(e.c.user_id == user.id, e.c.id == body.id)).first()
         if mine is None and _cancelled(conn, user.id, body.id):
             raise ApiError(409, "cancelled", "这一笔已取消")
         if mine is None:
-            values = _clean(conn, user.id, body)
+            values = _clean(conn, user.id, body, body.amount_mode)
             row = conn.execute(
                 insert(e)
-                .values(id=body.id, user_id=user.id, created_at=now, updated_at=now, **values)
+                .values(
+                    id=body.id, user_id=user.id, created_at=now, updated_at=now, amount_mode=body.amount_mode, **values
+                )
                 .on_conflict_do_nothing(index_elements=["id"])
                 .returning(e)
             ).first()
             if row is not None:
-                return _one_json(conn, user.id, row)
+                atts.plan(conn, user.id, row, body.planned_attachments)
+                return _one_json(conn, user.id, _get(conn, user.id, body.id))
             # 主键已被占：要么是自己并发的同一次重试抢先插进去了，要么是别人的
             mine = conn.execute(sa.select(e).where(e.c.user_id == user.id, e.c.id == body.id)).first()
             if mine is None:
                 raise ApiError(409, "id_conflict", "记账编号冲突，请刷新页面后重记")
         response.status_code = 200
+        if body.planned_attachments:
+            # 重试（上次其实建上了）：登记照样做，已登记的不重复
+            atts.plan(conn, user.id, _get(conn, user.id, body.id, lock=True), body.planned_attachments)
+            mine = _get(conn, user.id, body.id)
         return _one_json(conn, user.id, mine)
 
 
@@ -185,10 +201,12 @@ def get_entry(entry_id: str, user: Me) -> dict:
 def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
     eid = ledger.parse_id(entry_id)
     with db.tx() as conn:
+        atts.lock_planned(conn, user.id, [x.id for x in body.planned_attachments])
         # 先确认是自己的、不是过路费（不加锁），再按「行程 → 记账」的顺序加锁
-        if _get(conn, user.id, eid).car_trip_id is not None:
+        current = _get(conn, user.id, eid)
+        if current.car_trip_id is not None:
             raise car_toll_locked()
-        values = _clean(conn, user.id, body)
+        values = _clean(conn, user.id, body, current.amount_mode)
         if _get(conn, user.id, eid, lock=True).car_trip_id is not None:
             raise car_toll_locked()
         row = conn.execute(
@@ -197,7 +215,54 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
             .values(updated_at=clock.now(), **values)
             .returning(e)
         ).one()
+        if body.planned_attachments:
+            atts.plan(conn, user.id, row, body.planned_attachments)
+            row = _get(conn, user.id, eid)
         return _one_json(conn, user.id, row)
+
+
+class PlanBody(BaseModel):
+    items: list[atts.Planned]
+
+
+@router.post("/{entry_id}/planned-attachments")
+def plan_attachments(entry_id: str, body: PlanBody, user: Me) -> dict:
+    """改一笔时选了新文件：开始传之前先登记（PR-N Codex 第 2 轮）。这一笔马上算待补「附件没传完」，直到文件传上来。
+    重试安全：已登记的 id 什么都不做。过路费记账也能加附件，一样登记。"""
+    eid = ledger.parse_id(entry_id)
+    with db.tx() as conn:
+        atts.lock_planned(conn, user.id, [x.id for x in body.items])
+        entry = _get(conn, user.id, eid, lock=True)
+        atts.plan(conn, user.id, entry, body.items)
+        return _one_json(conn, user.id, _get(conn, user.id, eid))
+
+
+class AbandonBody(BaseModel):
+    # 不给 = 这一笔所有还没传完的（别的标签页、上次关掉页面留下的）
+    ids: list[uuid.UUID] | None = None
+
+
+@router.post("/{entry_id}/abandon-uploads")
+def abandon_uploads(entry_id: str, body: AbandonBody, user: Me) -> dict:
+    """「先不传了」/「不传了，按已传上的算」：去掉这些附件、记取消标记、重算，一个请求一个事务。"""
+    eid = ledger.parse_id(entry_id)
+    if body.ids is not None and len(body.ids) > atts.PLAN_MAX:
+        raise ApiError(422, "invalid", "太多了", fields=["ids"])
+    with db.tx() as conn:
+        _get(conn, user.id, eid)
+        ids = body.ids
+        if ids is None:
+            ids_to_lock = conn.execute(
+                sa.select(a.c.id).where(a.c.user_id == user.id, a.c.entry_id == eid, a.c.status == "uploading")
+            ).scalars()
+        else:
+            ids_to_lock = ids
+        atts.lock_planned(conn, user.id, list(ids_to_lock))
+        _get(conn, user.id, eid, lock=True)
+        keys = atts.abandon(conn, user.id, eid, ids)
+        out = _one_json(conn, user.id, _get(conn, user.id, eid))
+    storage.remove_files(keys)
+    return out
 
 
 @router.delete("/{entry_id}", status_code=204)

@@ -8,8 +8,10 @@
 
 加锁顺序（全仓库统一，避免两个请求各拿一把、互等对方而死锁）：
     login_failures（按手机号）→ users（多行时按 id 升序；FOR NO KEY UPDATE）→ password_links → sessions
-业务表父先子后：trips → car_trips → entries → attachments（多行时按 id 升序）。记账挂到行程上前对行程加
-FOR KEY SHARE，删行程时 FOR UPDATE 行程再锁它下面的车补、记账；改行程用 FOR NO KEY UPDATE（不挡记账挂上来）。
+业务表父先子后：trips → car_trips → entries → attachments（多行时按 id 升序）。附件的上传、改、删（PR-N）：
+附件 id 的 advisory lock（上传、删除）→ 记账 FOR UPDATE → 附件 FOR UPDATE → 同一个事务里重算记账金额。
+记账挂到行程上前对行程加 FOR KEY SHARE，删行程时 FOR UPDATE 行程再锁它下面的车补、记账；
+改行程用 FOR NO KEY UPDATE（不挡记账挂上来）。
 记车补、改车补同理：要挂的行程 FOR KEY SHARE → 车补 FOR UPDATE → 它的过路费记账 FOR UPDATE（同一个事务里改，PR-C）；
 删车补：车补 FOR UPDATE → 过路费记账 FOR UPDATE，再级联删附件。
 结算生成（PR-D，app/settlement.py）：REPEATABLE READ 事务里先 pg_try_advisory_xact_lock（每人每月一把，
@@ -166,7 +168,17 @@ entries = sa.Table(
     sa.Column("car_trip_id", UUID(as_uuid=True)),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
     sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    # 迁移 0004（PR-N）：manual = 四项手填（旧记账、过路费）；attachments = 四项由服务端按附件金额汇总
+    # （ledger.recompute_amounts，附件每次变动在同一个事务里重算）。unpriced_count：没金额的发票张数，> 0 即待补
+    sa.Column("amount_mode", sa.Text, nullable=False, server_default="manual"),
+    sa.Column("unpriced_count", sa.Integer, nullable=False, server_default="0"),
+    # 还在 uploading 的附件张数（PR-N Codex 第 2 轮）：> 0 即待补「附件没传完」，不会只按传上的一部分结算。
+    # 和 unpriced_count 一样是派生值：附件每次变动在同一个事务里（锁着这笔记账）按附件行重算
+    sa.Column("uploading_count", sa.Integer, nullable=False, server_default="0"),
     sa.CheckConstraint("mode IN ('trip', 'local')", name="entries_mode"),
+    sa.CheckConstraint("amount_mode IN ('manual', 'attachments')", name="entries_amount_mode"),
+    sa.CheckConstraint("unpriced_count >= 0", name="entries_unpriced_count"),
+    sa.CheckConstraint("uploading_count >= 0", name="entries_uploading_count"),
     sa.CheckConstraint(
         "(mode = 'trip' AND trip_id IS NOT NULL) OR "
         "(mode = 'local' AND trip_id IS NULL AND client IS NOT NULL AND btrim(client) <> '')",
@@ -192,7 +204,8 @@ entries = sa.Table(
     sa.Index("entries_car_trip_id", "car_trip_id"),
 )
 
-# 取消标记（迁移 0003，PR-M）：删过的记账 id（含删除时还不存在的），之后不许再用它建记账
+# 取消标记（迁移 0003，PR-M）：删过的记账 id（含删除时还不存在的），之后不许再用它建记账。
+# PR-N 起删附件也记在这里（附件 id 是 uuid，不会和记账 id 撞）：删过的附件 id 不许再传上来
 entry_tombstones = sa.Table(
     "entry_tombstones",
     metadata,
@@ -211,13 +224,28 @@ attachments = sa.Table(
     sa.Column("car_trip_id", UUID(as_uuid=True)),
     sa.Column("kind", sa.Text, nullable=False),
     sa.Column("orig_name", sa.Text, nullable=False, server_default=""),
-    sa.Column("mime", sa.Text, nullable=False),
-    sa.Column("size", sa.BigInteger, nullable=False),
-    sa.Column("sha256", sa.Text, nullable=False),
-    sa.Column("storage_key", sa.Text, nullable=False, unique=True),
+    # 文件的 4 列：uploading（登记了、文件还没传上，迁移 0004）时是 NULL，stored 必须有
+    sa.Column("mime", sa.Text),
+    sa.Column("size", sa.BigInteger),
+    sa.Column("sha256", sa.Text),
+    sa.Column("storage_key", sa.Text, unique=True),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
     # PDF / OFD 电子发票的发票号码（上传时从文字层读，读不出是 NULL）：查重复报销用（迁移 0002）
     sa.Column("invoice_no", sa.Text),
+    # 这张票（或凭证）计入哪一列、多少钱（迁移 0004，PR-N）：只在 amount_mode='attachments' 的记账上有值。
+    # 发票没金额 = 标红 + 整笔待补；凭证没金额 = 不计入。amount_source：parsed 识别值原样 / manual 手填或改过
+    sa.Column("category", sa.Text),
+    sa.Column("amount", MONEY),
+    sa.Column("amount_source", sa.Text),
+    # uploading：保存记账时登记的、文件还没传上（类别和金额已经在行上）；stored：文件已存好（迁移 0004，PR-N）
+    sa.Column("status", sa.Text, nullable=False, server_default="stored"),
+    sa.CheckConstraint("status IN ('uploading', 'stored')", name="attachments_status"),
+    sa.CheckConstraint(
+        "status = 'uploading' OR "
+        "(mime IS NOT NULL AND size IS NOT NULL AND sha256 IS NOT NULL AND storage_key IS NOT NULL)",
+        name="attachments_file",
+    ),
+    sa.CheckConstraint("status = 'stored' OR entry_id IS NOT NULL", name="attachments_uploading_entry"),
     # 恰好挂在一笔记账或一条车补上（plan.md L6-10）；发票、其他凭证挂记账，导航截图挂车补
     sa.CheckConstraint("num_nonnulls(entry_id, car_trip_id) = 1", name="attachments_one_owner"),
     sa.CheckConstraint(
@@ -225,6 +253,21 @@ attachments = sa.Table(
         name="attachments_kind",
     ),
     sa.CheckConstraint("size >= 0", name="attachments_size"),
+    sa.CheckConstraint(
+        "category IS NULL OR category IN ('amt_transport', 'amt_lodging', 'amt_entertain', 'amt_office')",
+        name="attachments_category",
+    ),
+    sa.CheckConstraint("amount IS NULL OR amount > 0", name="attachments_amount"),
+    sa.CheckConstraint(
+        "amount_source IS NULL OR amount_source IN ('parsed', 'manual')", name="attachments_amount_source"
+    ),
+    sa.CheckConstraint(
+        "(amount IS NULL) = (amount_source IS NULL) AND (amount IS NULL OR category IS NOT NULL)",
+        name="attachments_amount_fields",
+    ),
+    sa.CheckConstraint(
+        "entry_id IS NOT NULL OR (amount IS NULL AND category IS NULL)", name="attachments_nav_no_amount"
+    ),
     sa.ForeignKeyConstraint(
         ["user_id", "entry_id"], ["entries.user_id", "entries.id"], ondelete="CASCADE", name="attachments_entry_fk"
     ),

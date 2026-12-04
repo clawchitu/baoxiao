@@ -103,7 +103,7 @@ test('记一笔：刚选还没保存的图片点缩略图全屏预览，能关�
   await signUp(page, phoneFor(info.project.name, 4))
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('预览测试公司')
-  await page.getByLabel('办公费').fill('12.3')
+  await page.getByLabel('摘要（可不填）').fill('预览摘要')
   const picker = info.project.name.startsWith('mobile') ? 'pick-album' : 'pick-desk'
   await page.getByTestId(picker).setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG1 })
   const thumb = page.getByTestId('thumb-pending')
@@ -119,7 +119,7 @@ test('记一笔：刚选还没保存的图片点缩略图全屏预览，能关�
   await page.getByTestId('viewer-close').click()
   await expect(page.getByTestId('full-viewer')).toHaveCount(0)
   await expect(page.getByLabel('客户')).toHaveValue('预览测试公司')
-  await expect(page.getByLabel('办公费')).toHaveValue('12.3')
+  await expect(page.getByLabel('摘要（可不填）')).toHaveValue('预览摘要')
   // × 删掉这张、不打开预览
   await thumb.getByRole('button', { name: /删除/ }).click()
   await expect(page.getByTestId('full-viewer')).toHaveCount(0)
@@ -206,7 +206,7 @@ test('PDF 预览（PR-L）：刚选的两页 PDF 在弹窗里两页都画出来�
   await signUp(page, phoneFor(info.project.name, 6))
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('PDF 预览公司')
-  await page.getByLabel('办公费').fill('45.6')
+  await page.getByLabel('摘要（可不填）').fill('PDF 摘要')
   const picker = info.project.name.startsWith('mobile') ? 'pick-pdf' : 'pick-desk'
   await page.getByTestId(picker).setInputFiles({ name: '两页.pdf', mimeType: 'application/pdf', buffer: multiPagePdf(2) })
   await page.getByTestId('thumb-pending').getByTestId('thumb-open').click()
@@ -223,7 +223,7 @@ test('PDF 预览（PR-L）：刚选的两页 PDF 在弹窗里两页都画出来�
   await page.getByTestId('viewer-close').click()
   await expect(page.getByTestId('full-viewer')).toHaveCount(0)
   await expect(page.getByLabel('客户')).toHaveValue('PDF 预览公司')
-  await expect(page.getByLabel('办公费')).toHaveValue('45.6')
+  await expect(page.getByLabel('摘要（可不填）')).toHaveValue('PDF 摘要')
 
   await page.getByTestId(picker).setInputFiles({ name: '全电.ofd', mimeType: 'application/ofd', buffer: Buffer.from('PK\x03\x04') })
   await page.getByTestId('thumb-pending').filter({ hasText: 'OFD' }).getByTestId('thumb-open').click()

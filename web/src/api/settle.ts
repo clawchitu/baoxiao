@@ -1,6 +1,7 @@
 /** 月度结算、历史存档、下载和免登录链接（server/app/routes/settle.py）。金额都是服务端算好的字符串。 */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, isApiError } from './client'
+import type { PendingReason } from './ledger'
 
 export interface SettleRow {
   kind: 'trip' | 'local' | 'subsidy_only'
@@ -134,6 +135,7 @@ export interface PendingEntry {
   client: string | null
   region: string | null
   attachment_count: number
+  reason: PendingReason | null
 }
 
 export interface HistoryMonth {

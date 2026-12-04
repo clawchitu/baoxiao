@@ -72,17 +72,23 @@ def img(tag: str, size: int = 64) -> bytes:
 def scenario(c: TestClient, clock=None) -> dict:
     """一个月该有的都来一遍：跨月行程（出发月 / 返回月都有账）、同月无记账但过夜（boss 口径补一行）、
     本地同客户同天合并、地区里有文件名非法字符、发票 / 其他凭证 / PDF、车补带过路费（过路费记账上也有发票）
-    和导航截图。返回上传的附件。"""
+    和导航截图。返回上传的附件。传了 clock 时每录一条走 1 秒：行按录入先后排（黄总 12/4），先后要分得清。"""
+
+    def tick(x):
+        if clock is not None:
+            clock.advance(seconds=1)
+        return x
+
     set_header(c)
-    cross = new_trip(c, region="苏州工业园", start="2026-10-30", end="2026-11-02")
-    trip_entry(c, cross["id"], date="2026-10-30", amt_transport="300")
-    e_cross = trip_entry(c, cross["id"], date="2026-11-02", amt_transport="128.00", description="返程高铁")
-    gy = new_trip(c, region='贵阳/保利:"香槟"', start="2026-11-10", end="2026-11-13")
-    e_gy1 = trip_entry(c, gy["id"], date="2026-11-10", amt_transport="680", amt_lodging="360", description="售后")
-    e_gy2 = trip_entry(c, gy["id"], date="2026-11-11", amt_entertain="420.55", amt_office="0.45")
-    new_trip(c, region="常州", start="2026-11-20", end="2026-11-22")  # 一笔没记，过了 2 晚
-    l1 = local_entry(c, client="无锡XX公司", date="2026-11-05", amt_entertain="680", description="客户晚餐")
-    local_entry(c, client=" 无锡XX公司", date="2026-11-05", amt_lodging="0.10")
+    cross = tick(new_trip(c, region="苏州工业园", start="2026-10-30", end="2026-11-02"))
+    tick(trip_entry(c, cross["id"], date="2026-10-30", amt_transport="300"))
+    e_cross = tick(trip_entry(c, cross["id"], date="2026-11-02", amt_transport="128.00", description="返程高铁"))
+    gy = tick(new_trip(c, region='贵阳/保利:"香槟"', start="2026-11-10", end="2026-11-13"))
+    e_gy1 = tick(trip_entry(c, gy["id"], date="2026-11-10", amt_transport="680", amt_lodging="360", description="售后"))
+    e_gy2 = tick(trip_entry(c, gy["id"], date="2026-11-11", amt_entertain="420.55", amt_office="0.45"))
+    tick(new_trip(c, region="常州", start="2026-11-20", end="2026-11-22"))  # 一笔没记，过了 2 晚
+    l1 = tick(local_entry(c, client="无锡XX公司", date="2026-11-05", amt_entertain="680", description="客户晚餐"))
+    tick(local_entry(c, client=" 无锡XX公司", date="2026-11-05", amt_lodging="0.10"))
     files = {
         "cross_inv": (e_cross["id"], img("a"), "invoice"),
         "gy1_inv1": (e_gy1["id"], img("b"), "invoice"),
@@ -175,8 +181,9 @@ def test_generate_end_to_end_matches_direct_export(user_a, fake_clock):
     p = c.get(f"/api/settle/{MONTH}/preview").json()
     assert p["can_generate"] and p["problems"] == []
     assert p["outputs"] == {"xlsx": True, "docx": True}
-    # 苏州（跨月，返回月有账）、无锡XX公司（本地合并）、贵阳、常州（只含补贴）、车补过路费（本地，客户=终点）
-    assert [r["region"] for r in p["rows"]] == ["苏州工业园", "无锡XX公司", '贵阳/保利:"香槟"', "常州", "上海"]
+    # 按录入先后（黄总 12/4，推翻 D1）：苏州（跨月，返回月有账）、贵阳、常州（只含补贴，看行程录入）、
+    # 无锡XX公司（本地合并）、车补过路费（本地，客户=终点，最后录的）
+    assert [r["region"] for r in p["rows"]] == ["苏州工业园", '贵阳/保利:"香槟"', "常州", "无锡XX公司", "上海"]
     assert p["totals"]["subsidy"] == "640.00"  # 3 晚 + 3 晚 + 2 晚
     assert p["totals"]["invoice_count"] == 6
     assert p["totals"]["other_count"] == 1
@@ -208,22 +215,41 @@ def test_generate_end_to_end_matches_direct_export(user_a, fake_clock):
     assert download(c, s["id"], "xlsx").content == want_x
     assert download(c, s["id"], "docx").content == want_d
 
-    # 附件：数量、文件夹、文件名（D3）、sha256
+    # 附件：数量、文件夹、文件名（D3）、sha256；编号跟着报销单的行走（PR-N，对齐样例），文件夹条目总是有
     got = {k: hashlib.sha256(v).hexdigest() for k, v in z.items() if "/" in k}
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
     want = {
+        "发票/": sha(b""),
+        "其他凭证/": sha(b""),
+        "导航截图/": sha(b""),
         "发票/01_苏州工业园_2026-11-02_1.jpg": sha(files["cross_inv"][1]),
-        "发票/02_无锡XX公司_2026-11-05_1.jpg": sha(files["l1_inv"][1]),
-        "发票/03_贵阳_保利__香槟__2026-11-10_1.jpg": sha(files["gy1_inv1"][1]),
-        "发票/04_贵阳_保利__香槟__2026-11-10_3.pdf": sha(files["gy1_inv2"][1]),
-        "发票/05_贵阳_保利__香槟__2026-11-11_1.jpg": sha(files["gy2_inv"][1]),
+        "发票/02_贵阳_保利__香槟__2026-11-10_1.jpg": sha(files["gy1_inv1"][1]),
+        "发票/03_贵阳_保利__香槟__2026-11-10_3.pdf": sha(files["gy1_inv2"][1]),
+        "发票/04_贵阳_保利__香槟__2026-11-11_1.jpg": sha(files["gy2_inv"][1]),
+        "发票/05_无锡XX公司_2026-11-05_1.jpg": sha(files["l1_inv"][1]),
         "发票/06_上海_2026-11-25_1.jpg": sha(files["toll_inv"][1]),
         "其他凭证/01_贵阳_保利__香槟__2026-11-10_2.jpg": sha(files["gy1_other"][1]),
         "导航截图/01_无锡-常州_2026-11-17.png": sha(files["nav2"][1]),
         "导航截图/02_无锡-上海_2026-11-24.png": sha(files["nav1"][1]),
     }
     assert got == want
-    assert set(z) == set(want) | {"科希家报销单_2026-11.xlsx", "车补报销单_2026-11.docx"}
+    # zip 里的先后：报销单、车补单、文件夹条目，再按报销单的行逐笔、笔内按上传先后（发票和凭证一起数）
+    assert list(z) == [
+        "科希家报销单_2026-11.xlsx",
+        "车补报销单_2026-11.docx",
+        "发票/",
+        "其他凭证/",
+        "导航截图/",
+        "发票/01_苏州工业园_2026-11-02_1.jpg",
+        "发票/02_贵阳_保利__香槟__2026-11-10_1.jpg",
+        "其他凭证/01_贵阳_保利__香槟__2026-11-10_2.jpg",
+        "发票/03_贵阳_保利__香槟__2026-11-10_3.pdf",
+        "发票/04_贵阳_保利__香槟__2026-11-11_1.jpg",
+        "发票/05_无锡XX公司_2026-11-05_1.jpg",
+        "发票/06_上海_2026-11-25_1.jpg",
+        "导航截图/01_无锡-常州_2026-11-17.png",
+        "导航截图/02_无锡-上海_2026-11-24.png",
+    ]
     # 只存储不压缩
     with zipfile.ZipFile(io.BytesIO(download(c, s["id"]).content)) as zf:
         assert {i.compress_type for i in zf.infolist()} == {zipfile.ZIP_STORED}
@@ -263,7 +289,7 @@ def test_overflow_splits_into_two_sheets_all_in_zip(user_a, fake_clock):
     assert z["科希家报销单_2026-11_2.xlsx"] == fill_xlsx(templates.xlsx_template(), sheets[1], h, today)
     assert download(c, s["id"], "xlsx2").content == z["科希家报销单_2026-11_2.xlsx"]
     # 超过 21 行那部分的发票也都在包里（都在第 2 张表上）
-    assert len([k for k in z if k.startswith("发票/")]) == 23
+    assert len([k for k in z if k.startswith("发票/") and k != "发票/"]) == 23 and "发票/" in z
     with db.tx() as conn:
         assert conn.execute(sa.select(db.settlements.c.overflow)).scalar_one() is True
 
@@ -341,7 +367,8 @@ def test_only_car(user_a):
     assert p["outputs"] == {"xlsx": False, "docx": True} and p["can_generate"]
     s = generated(c)
     assert [f["file"] for f in s["files"]] == ["zip", "docx"]
-    assert set(unzip(download(c, s["id"]).content)) == {"车补报销单_2026-11.docx"}
+    # 文件夹条目照原版：发票 / 其他凭证总是有（空的），有车补再加导航截图
+    assert set(unzip(download(c, s["id"]).content)) == {"车补报销单_2026-11.docx", "发票/", "其他凭证/", "导航截图/"}
     assert download(c, s["id"], "xlsx").status_code == 404
 
 
@@ -353,7 +380,7 @@ def test_only_main(user_a):
     assert p["outputs"] == {"xlsx": True, "docx": False} and p["can_generate"] and p["car"] is None
     s = generated(c)
     assert [f["file"] for f in s["files"]] == ["zip", "xlsx"]
-    assert set(unzip(download(c, s["id"]).content)) == {"科希家报销单_2026-11.xlsx"}
+    assert set(unzip(download(c, s["id"]).content)) == {"科希家报销单_2026-11.xlsx", "发票/", "其他凭证/"}
     assert download(c, s["id"], "docx").status_code == 404
 
 
@@ -792,7 +819,14 @@ def test_pending_entries_excluded_and_need_ack(user_a, user_b):
 
     p = c.get(f"/api/settle/{MONTH}/preview").json()
     assert p["pending_entries"] == [
-        {"id": pend["id"], "date": "2026-11-06", "client": "待补公司", "region": None, "attachment_count": 1}
+        {
+            "id": pend["id"],
+            "date": "2026-11-06",
+            "client": "待补公司",
+            "region": None,
+            "attachment_count": 1,
+            "reason": "no_amount",
+        }
     ]
     assert len(p["rows"]) == 1 and p["totals"]["invoice_count"] == 0
     summary = c.get("/api/summary", params={"month": MONTH}).json()

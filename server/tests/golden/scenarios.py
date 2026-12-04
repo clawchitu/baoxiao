@@ -46,7 +46,7 @@ class Scenario:
     def entry(self, date: str, *, trip: str | None = None, client: str | None = None, t="0", lo="0", e="0", o="0",
               desc: str = "") -> str:  # fmt: skip
         when = d(date)
-        assert not self.entries or self.entries[-1].date <= when, "场景记账要按日期顺序录入"
+        # 原来要求按日期顺序录入（新版按日期排、原版按录入先后，D1）；黄总 12/4 起两边都按录入先后，不再需要
         eid = f"e{len(self.entries) + 1}"
         self.entries.append(
             Entry(
@@ -199,12 +199,13 @@ def no_entries_only_cross_subsidy() -> Scenario:
 
 def subsidy_row_at_row_15() -> Scenario:
     """新版第 15 行（第 12 行明细）正好是「跨月行程补贴」行；原版把它追加在最后，第 15 行是一笔本地交通费。
-    行程地点带首尾空格（原版 add_trip 会 strip）。"""
+    行程地点带首尾空格（原版 add_trip 会 strip）。行按录入先后排（黄总 12/4，推翻 D1）：行程在前 11 笔本地记账
+    之后才录，补贴行才落在第 12 行明细。"""
     s = Scenario("第 15 行是补贴行、地点带空格", ["2026-11"])
-    t = s.trip("  嘉兴 ", "2026-10-28", "2026-11-12")
-    s.entry("2026-10-28", trip=t, t="99", desc="去程")
     for i in range(11):
         s.att(s.entry(f"2026-11-{1 + i:02d}", client=f"客户{i + 1:02d}", t=f"{20 + i}", desc="打车"))
+    t = s.trip("  嘉兴 ", "2026-10-28", "2026-11-12")
+    s.entry("2026-10-28", trip=t, t="99", desc="去程")
     for i in range(4):
         s.entry(f"2026-11-{13 + i:02d}", client=f"客户{i + 1:02d}", t=f"{50 + i}.5", o="3", desc="打车")
     return s

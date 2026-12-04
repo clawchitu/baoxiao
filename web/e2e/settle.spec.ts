@@ -90,7 +90,8 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   const saved = test.info().outputPath('package.zip')
   await dl.saveAs(saved)
   const files = zipListing(saved)
-  expect(Object.keys(files).sort()).toEqual([`发票/01_南京江宁_${today}_1.jpg`, `科希家报销单_${month}.xlsx`])
+  // 文件夹条目照原版（PR-N，对齐黄总 11 月样例）：发票 / 其他凭证总是有
+  expect(Object.keys(files)).toEqual([`科希家报销单_${month}.xlsx`, '发票/', '其他凭证/', `发票/01_南京江宁_${today}_1.jpg`])
   expect(files[`发票/01_南京江宁_${today}_1.jpg`]).toBe(createHash('sha256').update(JPEG).digest('hex'))
   if (isMobile) await expect(page.getByTestId('download-hint')).toContainText('「文件」App')
   // 单独下载的 xlsx 和 zip 里的是同一份

@@ -127,6 +127,7 @@ def storage() -> DiskStorage:
 def remove_files(keys: list[str]) -> None:
     """数据库里的行已经删掉并提交之后再删文件（先删文件再提交失败，就会留下指向空文件的附件）。
     删不掉的只记日志：多出来的孤儿文件不丢数据，备份脚本照常同步。"""
+    keys = [k for k in keys if k]  # 还没传完的附件（uploading）没有文件
     if not keys:
         return
     st = storage()

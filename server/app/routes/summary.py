@@ -27,7 +27,7 @@ def summary(user: Me, month: str | None = None) -> dict:
     e, t = db.entries, db.trips
     with db.tx() as conn:
         rows = ledger.month_rows(conn, user.id, month_v)
-        pending_count = len(ledger.month_pending(conn, user.id, month_v))
+        pending = ledger.month_pending(conn, user.id, month_v)
         car_totals = car.month_totals(car.month_car_trips(conn, user.id, month_v), car.get_rate(conn))
         ongoing = conn.execute(
             sa.select(t)
@@ -42,7 +42,8 @@ def summary(user: Me, month: str | None = None) -> dict:
                         e.c.trip_id,
                         sa.func.sum(e.c.amt_transport + e.c.amt_lodging + e.c.amt_entertain + e.c.amt_office),
                     )
-                    .where(e.c.user_id == user.id, e.c.trip_id.in_([x.id for x in ongoing]))
+                    # 和行程页、结算同一口径：待补的不算进「已记」
+                    .where(e.c.user_id == user.id, e.c.trip_id.in_([x.id for x in ongoing]), ledger.not_pending())
                     .group_by(e.c.trip_id)
                 ).all()
             )
@@ -67,7 +68,9 @@ def summary(user: Me, month: str | None = None) -> dict:
         "subsidy": ledger.money_str(subsidy),
         "invoice_count": sum(r.invoice_count for r in rows),
         "row_count": len(rows),
-        "pending_count": pending_count,
+        "pending_count": len(pending),
+        # 待补的原因（去重，按先后）：首页提示照实说「附件没传完」还是「没填金额」
+        "pending_reasons": list(dict.fromkeys(x["reason"] for x in pending)),
         # 车补单独一张，不进上面的合计（design.md 5.1）：按结束日归属本月的公里总计 × 当前标准
         "car_km": car_totals["km_total"],
         "car_amount": car_totals["amount"],

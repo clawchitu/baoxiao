@@ -42,6 +42,8 @@ export interface Totals {
   expense: string
   invoice_count: number
   other_count: number
+  /** 待补的笔数：它们不算进上面的金额和张数（和结算同一口径） */
+  pending_count: number
 }
 
 export interface TripTotals extends Totals {
@@ -73,8 +75,16 @@ export interface Entry {
   amt_entertain: string
   amt_office: string
   total: string
-  /** 待补：四项金额都是 0（先记后补），不进结算和统计 */
+  /** 待补：四项金额都是 0（先记后补），或有发票没填金额（PR-N），不进结算和统计 */
   pending: boolean
+  /** manual：四项手填（旧记账、过路费）；attachments：四项由服务端按附件金额汇总（PR-N，新记一笔都是这种） */
+  amount_mode: AmountMode
+  /** 没填金额的发票张数（> 0 即待补） */
+  unpriced_count: number
+  /** 还没传完文件的附件张数（服务端按附件行算的）：> 0 即待补「附件没传完」 */
+  uploading_count: number
+  /** 待补的原因（不是待补为 null） */
+  pending_reason: PendingReason | null
   description: string
   car_trip_id: string | null
   invoice_count: number
@@ -84,6 +94,8 @@ export interface Entry {
 }
 
 export type AttachmentKind = 'invoice' | 'other'
+export type AmountMode = 'manual' | 'attachments'
+export type AmountSource = 'parsed' | 'manual'
 
 export interface Attachment {
   id: string
@@ -91,10 +103,37 @@ export interface Attachment {
   car_trip_id: string | null
   /** nav：车补的导航截图（不计单据张数、不能切换） */
   kind: AttachmentKind | 'nav'
-  mime: string
-  size: number
+  /** 还没传完（uploading）时没有文件：mime、size 是 null */
+  mime: string | null
+  size: number | null
   orig_name: string
   created_at: string
+  /** PDF / OFD 读出的发票号码（读不出是 null） */
+  invoice_no: string | null
+  /** 这张计入哪一列、多少钱（只在按附件汇总的记账上有；发票没金额 = 标红、整笔待补；凭证没金额不计入） */
+  category: AmountField | null
+  amount: string | null
+  amount_source: AmountSource | null
+  /** uploading：保存时登记了、文件还没传上（类别和金额已经在服务端这一行上，改它走 PATCH）；stored：文件已存好 */
+  status: 'uploading' | 'stored'
+}
+
+/** 保存记账时（或改一笔选了新文件、开始传之前）登记要传的附件：服务端先建 uploading 行，传完之前这一笔是待补 */
+export interface PlannedAttachment {
+  id: string
+  kind: AttachmentKind
+  orig_name: string
+  category?: AmountField
+  amount?: string
+  amount_source?: AmountSource
+}
+
+/** PATCH /api/attachments/{id}：带了才改；amount 传 '' 是清空 */
+export interface AttachmentPatch {
+  kind?: AttachmentKind
+  category?: AmountField
+  amount?: string
+  amount_source?: AmountSource
 }
 
 export interface EntryDetail extends Entry {
@@ -129,6 +168,8 @@ export interface Summary {
   row_count: number
   /** 本月待补（没填金额）的笔数 */
   pending_count: number
+  /** 待补的原因（去重） */
+  pending_reasons: PendingReason[]
   car_km: string
   car_amount: string
   car_rate: string
@@ -158,6 +199,10 @@ export interface EntryInput {
   amt_entertain: string
   amt_office: string
   description: string
+  /** 只在新建时有用（建好后不能改）；不带是 manual */
+  amount_mode?: AmountMode
+  /** 这次要传的附件：和记账同一个事务登记（PR-N Codex 第 2 轮） */
+  planned_attachments?: PlannedAttachment[]
 }
 
 /** 客户端生成的 id（记账、附件）：重试时用同一个，服务端不会记两次 */
@@ -180,8 +225,11 @@ export const keys = {
 }
 
 /** 记账、行程、车补、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计、过路费都跟着变） */
-export function invalidateLedger(qc: QueryClient) {
-  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip', 'stats-year', 'stats-month']) void qc.invalidateQueries({ queryKey: [k] })
+/** 刷新账本相关的数据；返回的 promise 在正在显示的那些重新取完后才完成（改附件那一行要锁到新数据到了，PR-N Opus 必须修 1） */
+export function invalidateLedger(qc: QueryClient): Promise<unknown> {
+  return Promise.all(
+    ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip', 'stats-year', 'stats-month'].map((k) => qc.invalidateQueries({ queryKey: [k] })),
+  )
 }
 
 export function useSummary(month?: string) {
@@ -292,7 +340,7 @@ export function sameInputs(a: EntryInput, b: EntryInput): boolean {
     trip_id: x.mode === 'trip' ? x.trip_id : null,
     client: x.mode === 'local' ? (x.client ?? '').trim() : null,
     date: x.date,
-    ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x[f] === '' ? '0.00' : x[f]])),
+    ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x.amount_mode === 'attachments' || x[f] === '' ? '0.00' : x[f]])),
     description: x.description.trim(),
   })
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
@@ -306,7 +354,8 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
     (e.trip_id ?? null) === (body.mode === 'trip' ? body.trip_id : null) &&
     (e.client ?? null) === (body.mode === 'local' ? (body.client ?? '').trim() : null) &&
     e.date === body.date &&
-    AMOUNT_FIELDS.every((f) => e[f] === amt(body[f])) &&
+    // 按附件汇总的记账：金额由附件来，请求体里的金额服务端不看
+    (body.amount_mode === 'attachments' || AMOUNT_FIELDS.every((f) => e[f] === amt(body[f]))) &&
     e.description === body.description.trim()
   )
 }
@@ -346,11 +395,34 @@ export function useDeleteEntry(id: string) {
   })
 }
 
-export function useSetAttachmentKind() {
+export function patchAttachment(id: string, body: AttachmentPatch): Promise<Attachment> {
+  return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body })
+}
+
+/** 改一笔时选了新文件：开始传之前先登记（重试安全，已登记的不重复） */
+export function planAttachments(entryId: string, items: PlannedAttachment[]): Promise<Entry> {
+  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/planned-attachments`, { method: 'POST', body: { items } })
+}
+
+/** 「先不传了」：去掉这些附件（传没传上都去掉；不给 ids = 这一笔所有还没传完的），一个请求 */
+export function abandonUploads(entryId: string, ids?: string[]): Promise<Entry> {
+  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/abandon-uploads`, { method: 'POST', body: ids ? { ids } : {} })
+}
+
+export type PendingReason = 'uploading' | 'unpriced' | 'no_amount'
+/** 待补原因的说法 */
+export function pendingReasonText(reason: PendingReason | null | undefined, unpriced = 0): string {
+  if (reason === 'uploading') return '附件没传完'
+  if (reason === 'unpriced') return unpriced > 0 ? `${unpriced} 张发票没金额` : '有发票没金额'
+  return '没填金额'
+}
+
+/** 改附件的类型、类别、金额（服务端在同一个事务里重算这笔的四项金额） */
+export function usePatchAttachment() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, kind }: { id: string; kind: AttachmentKind }) =>
-      api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kind } }),
+    mutationFn: ({ id, ...body }: AttachmentPatch & { id: string }) => patchAttachment(id, body),
+    // 返回刷新的 promise：这一行一直锁到新数据到了，不会在旧数据回来之前又让人输入
     onSuccess: () => invalidateLedger(qc),
   })
 }
@@ -372,10 +444,6 @@ export async function deleteAttachment(id: string): Promise<void> {
   }
 }
 
-export function setAttachmentKind(id: string, kind: AttachmentKind): Promise<Attachment> {
-  return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body: { kind } })
-}
-
 export function fileUrl(id: string): string {
   return `/api/attachments/${encodeURIComponent(id)}/file`
 }
@@ -383,12 +451,28 @@ export function fileUrl(id: string): string {
 /** 附件挂在哪：记账（发票、其他凭证）或车补（导航截图） */
 export type AttachmentOwner = 'entry' | 'car_trip'
 
-export function uploadPath(owner: AttachmentOwner, ownerId: string, params: { id: string; kind: AttachmentKind; name: string }): string {
+/** 上传时一起提交的类别和金额（按附件汇总的记账才带；金额空 = 没金额） */
+export interface UploadAmount {
+  category?: AmountField
+  amount?: string
+  amountSource?: AmountSource
+}
+
+export function uploadPath(
+  owner: AttachmentOwner,
+  ownerId: string,
+  params: { id: string; kind: AttachmentKind; name: string } & UploadAmount,
+): string {
   if (owner === 'car_trip') {
     const qs = new URLSearchParams({ id: params.id, name: params.name })
     return `/api/car-trips/${encodeURIComponent(ownerId)}/attachments?${qs}`
   }
-  const qs = new URLSearchParams(params)
+  const qs = new URLSearchParams({ id: params.id, kind: params.kind, name: params.name })
+  if (params.category) qs.set('category', params.category)
+  if (params.amount) {
+    qs.set('amount', params.amount)
+    qs.set('amount_source', params.amountSource ?? 'manual')
+  }
   return `/api/entries/${encodeURIComponent(ownerId)}/attachments?${qs}`
 }
 
@@ -465,11 +549,14 @@ export function parseInvoiceQueued(file: Blob & { name: string }, exclude?: stri
 export function uploadAttachment(
   ownerId: string,
   file: Blob,
-  opts: { id: string; kind: AttachmentKind; name: string; owner?: AttachmentOwner; onProgress?: (ratio: number) => void; signal?: AbortSignal },
+  opts: { id: string; kind: AttachmentKind; name: string; owner?: AttachmentOwner; onProgress?: (ratio: number) => void; signal?: AbortSignal } & UploadAmount,
 ): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', uploadPath(opts.owner ?? 'entry', ownerId, { id: opts.id, kind: opts.kind, name: opts.name }))
+    xhr.open(
+      'POST',
+      uploadPath(opts.owner ?? 'entry', ownerId, { id: opts.id, kind: opts.kind, name: opts.name, category: opts.category, amount: opts.amount, amountSource: opts.amountSource }),
+    )
     xhr.withCredentials = true
     xhr.setRequestHeader('X-Requested-With', 'baoxiao')
     xhr.setRequestHeader('Accept', 'application/json')

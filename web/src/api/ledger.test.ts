@@ -14,6 +14,10 @@ const entry: Entry = {
   amt_office: '0.00',
   total: '128.50',
   pending: false,
+  amount_mode: 'manual',
+  unpriced_count: 0,
+  uploading_count: 0,
+  pending_reason: null,
   description: '售后',
   car_trip_id: null,
   invoice_count: 0,
@@ -41,6 +45,15 @@ describe('sameAsInput：重试时 POST 返回的旧记录和现在要存的是�
     expect(sameAsInput(entry, { ...input, amt_transport: '128.60' })).toBe(false)
     expect(sameAsInput(entry, { ...input, date: '2026-11-29' })).toBe(false)
     expect(sameAsInput(entry, { ...input, mode: 'local', trip_id: null, client: '客户' })).toBe(false)
+  })
+})
+
+describe('按附件汇总的记账（PR-N）：金额由附件来，比较时不看金额', () => {
+  it('POST 返回的那笔已经有附件金额：不算不一样（不用再 PUT）', () => {
+    const body = { ...input, amt_transport: '', amount_mode: 'attachments' as const }
+    expect(sameAsInput({ ...entry, amount_mode: 'attachments' }, body)).toBe(true)
+    expect(sameInputs(body, { ...body, amt_office: '9' })).toBe(true)
+    expect(sameAsInput(entry, { ...body, date: '2026-11-29' })).toBe(false)
   })
 })
 

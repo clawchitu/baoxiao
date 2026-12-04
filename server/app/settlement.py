@@ -119,7 +119,12 @@ def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData
     if car_ids:
         owners.append(a.c.car_trip_id.in_(car_ids))
     atts = (
-        conn.execute(sa.select(a).where(a.c.user_id == user_id, sa.or_(*owners)).order_by(a.c.created_at, a.c.id)).all()
+        conn.execute(
+            # 只要文件已存好的（还没传完的那笔是待补，本来也不在 entry_ids 里）
+            sa.select(a)
+            .where(a.c.user_id == user_id, sa.or_(*owners), a.c.status == "stored")
+            .order_by(a.c.created_at, a.c.id)
+        ).all()
         if owners
         else []
     )
@@ -257,7 +262,9 @@ def data_hash(data: MonthData, header: Header) -> str:
     """行程、记账、附件（id / kind / sha256）、车补、表头、标准。备注不算（它是生成时填的，不是「数据」）。
     车补标准、职务、电话只在本月有车补时才算进去：改标准不该让没有车补的月份都变成「有改动」。"""
     doc: dict = {
-        "v": 1,
+        # v2（PR-N）：行按录入先后、工作表名是结算月、zip 带文件夹条目、附件编号跟着行走——同样的数据生成的文件变了，
+        # 旧存档一律显示「有改动」，用户能重新生成一版
+        "v": 2,
         "month": data.month,
         "header": {"name": header.name, "dept": header.dept},
         "trips": sorted(
@@ -577,24 +584,29 @@ def busy() -> ApiError:
 
 
 def _entry_files(data: MonthData) -> list[package.EntryFiles]:
+    """报销包里的附件按报销单的行走（PR-N，对齐黄总 11 月样例）：第 1 行的票编号在最前、连续，再第 2 行……；
+    行内按这一行的记账顺序（Row.entry_ids），一笔里按上传先后。超过 21 行拆出去的行也在 data.rows 里，照样打包。"""
     trips = {x.id: x for x in data.trips}
+    entries = {str(x.id): x for x in data.entries}
     by_entry: dict = {}
     for x in data.attachments:
         if x.entry_id is not None:
             by_entry.setdefault(x.entry_id, []).append(x)
     out = []
-    for e in data.entries:
-        atts = by_entry.get(e.id, [])
-        if not atts:
-            continue
-        label = trips[e.trip_id].region if e.mode == "trip" else (e.client or "")
-        out.append(
-            package.EntryFiles(
-                label=label,
-                date=e.date,
-                files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+    for row in data.rows:
+        for eid in row.entry_ids:
+            e = entries[eid]
+            atts = by_entry.get(e.id, [])
+            if not atts:
+                continue
+            label = trips[e.trip_id].region if e.mode == "trip" else (e.client or "")
+            out.append(
+                package.EntryFiles(
+                    label=label,
+                    date=e.date,
+                    files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+                )
             )
-        )
     return out
 
 
@@ -706,7 +718,7 @@ def generate(
             tmp = st.temp_path()
             try:
                 try:
-                    package.write_zip(tmp, documents, layout, st.get, now)
+                    package.write_zip(tmp, documents, layout, st.get, now, nav=data.has_car)
                 except FileNotFoundError:
                     raise ApiError(
                         409, "file_missing", "有一张附件的文件读不到，请稍后重试；一直这样请联系管理员"
