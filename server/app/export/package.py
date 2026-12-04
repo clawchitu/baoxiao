@@ -105,14 +105,27 @@ def write_zip(
     files: Iterable[PackFile],
     open_file: Callable[[str], Path],
     when: dt.datetime,
+    *,
+    nav: bool = False,
 ) -> None:
     """写报销包到 `dst`。`documents`：(zip 里的名字, 本机文件)——报销单和车补单；`files`：附件；
-    `open_file(key)` 给出附件在本机的路径（找不到抛 FileNotFoundError）。全部流式拷贝，每次最多 1 MB。"""
+    `open_file(key)` 给出附件在本机的路径（找不到抛 FileNotFoundError）。全部流式拷贝，每次最多 1 MB。
+    文件夹条目照原版（黄总 11 月样例）：「发票/」「其他凭证/」总是有（没有凭证也是空文件夹），
+    有车补时再加「导航截图/」。"""
     with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         for name, path in documents:
             _copy_in(zf, name, path, when)
+        for folder in (INVOICE_DIR, OTHER_DIR, *((NAV_DIR,) if nav else ())):
+            zf.writestr(_dir_info(folder, when), b"")
         for f in files:
             _copy_in(zf, f.arcname, open_file(f.key), when)
+
+
+def _dir_info(name: str, when: dt.datetime) -> zipfile.ZipInfo:
+    zi = zipfile.ZipInfo(f"{name}/", date_time=when.timetuple()[:6])
+    zi.compress_type = zipfile.ZIP_STORED
+    zi.external_attr = (0o40755 << 16) | 0x10  # 目录（Unix 权限 + DOS 目录位）
+    return zi
 
 
 def _copy_in(zf: zipfile.ZipFile, name: str, path: Path, when: dt.datetime) -> None:

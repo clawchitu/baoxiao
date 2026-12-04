@@ -1,12 +1,13 @@
 """黄金样本比对（plan.md 3.3）。返回差异列表，空列表 = 一致。
 
-1. 除 xl/worksheets/sheet1.xml 外的每个部件逐字节相同。
+1. 除 xl/worksheets/sheet1.xml 外的每个部件逐字节相同。xl/workbook.xml 只放过唯一那张表的 name 属性：原版是模板的
+   202601，新版是结算月 YYYYMM（PR-N，对齐黄总 11 月样例）；把它换回原值后必须逐字节相同。
 2. sheet1.xml：sheetData 之外的部分逐字节相同；每一行的属性相同；每个单元格的「位置、样式号、类型、公式、值」相同，
    数字按数值比（原版 450.0 == 新版 450）。
 豁免（写死在这里，不许加）：
 - D25–J25、A28、C28 的缓存值和类型（plan.md L1 / D10：新版写了缓存值，原版是空的）；公式和样式照比。
 - 第 4–24 行的行序：非「跨月行程补贴」的行按顺序逐行比；「跨月行程补贴」行按内容配对（原版把它们追加在最后，
-  新版按返回日排，L6-4）。样式号仍按位置比。
+  新版按行程的录入先后排，黄总 12/4 推翻 D1）。样式号仍按位置比。
 - E15（plan.md D11）：模板缺这个格，原版写不进去（静默丢掉交通费），新版补上。只放过「原版没有这一格」：
   新版第 15 行有内容时 E15 必须存在、样式号 23、值 = D15 − F15 − G15 − H15 − I15（为 0 时是字符串 `-`）；
   第 15 行没内容时 E15 不许出现。按内容配对行时，原版第 15 行缺的 E 用它自己的 D − F − G − H − I 补出来再比，
@@ -22,6 +23,8 @@ import zipfile
 from decimal import Decimal, InvalidOperation
 
 SHEET = "xl/worksheets/sheet1.xml"
+WORKBOOK = "xl/workbook.xml"
+_SHEET_NAME = re.compile(rb'(<sheet\b[^>]*?\bname=")([^"]*)(")')
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 CACHE_EXEMPT = {"D25", "E25", "F25", "G25", "H25", "I25", "J25", "A28", "C28"}
 E15 = "E15"
@@ -119,13 +122,25 @@ def _check_new_e15(cells_n: dict) -> list[str]:
     return [] if e15 == want else [f"新版 E15 不对：{e15}，应为 {want}"]
 
 
+def _compare_workbook(orig: bytes, new: bytes) -> list[str]:
+    """workbook.xml：新版唯一那张表的名字是 6 位 YYYYMM；换回原版的名字后逐字节相同。"""
+    names_o, names_n = _SHEET_NAME.findall(orig), _SHEET_NAME.findall(new)
+    if len(names_o) != 1 or len(names_n) != 1 or not re.fullmatch(rb"20[0-9]{2}(0[1-9]|1[0-2])", names_n[0][1]):
+        return [f"部件 {WORKBOOK} 工作表名不对：{names_o} vs {names_n}"]
+    if _SHEET_NAME.sub(lambda m: m.group(1) + names_o[0][1] + m.group(3), new) != orig:
+        return [f"部件 {WORKBOOK} 字节不同"]
+    return []
+
+
 def compare_xlsx(orig: bytes, new: bytes) -> list[str]:
     diffs: list[str] = []
     zo, zn = zipfile.ZipFile(io.BytesIO(orig)), zipfile.ZipFile(io.BytesIO(new))
     if sorted(zo.namelist()) != sorted(zn.namelist()):
         return [f"部件不同：{sorted(zo.namelist())} vs {sorted(zn.namelist())}"]
     for name in zo.namelist():
-        if name != SHEET and zo.read(name) != zn.read(name):
+        if name == WORKBOOK:
+            diffs += _compare_workbook(zo.read(name), zn.read(name))
+        elif name != SHEET and zo.read(name) != zn.read(name):
             diffs.append(f"部件 {name} 字节不同")
     xo, xn = zo.read(SHEET), zn.read(SHEET)
     if _outside_sheet_data(xo) != _outside_sheet_data(xn):

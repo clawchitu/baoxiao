@@ -101,9 +101,9 @@ def test_structure_errors_detected(pair, old, new, expect):
 
 
 def test_detail_formula_detected(pair):
-    """明细格也比公式：新版 D4 多出 <f>1+1</f> → 报差异。"""
+    """明细格也比公式：新版 D5（本地那行；按录入先后，第 4 行是先录的跨月补贴行）多出 <f>1+1</f> → 报差异。"""
     orig, mine = pair
-    patched = rewrite(mine, SHEET, _sub(b'<c r="D4" s="17"><v>', b'<c r="D4" s="17"><f>1+1</f><v>'))
+    patched = rewrite(mine, SHEET, _sub(b'<c r="D5" s="22"><v>', b'<c r="D5" s="22"><f>1+1</f><v>'))
     assert any("明细行不同" in d for d in compare_xlsx(orig, patched))
 
 

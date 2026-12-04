@@ -577,24 +577,29 @@ def busy() -> ApiError:
 
 
 def _entry_files(data: MonthData) -> list[package.EntryFiles]:
+    """报销包里的附件按报销单的行走（PR-N，对齐黄总 11 月样例）：第 1 行的票编号在最前、连续，再第 2 行……；
+    行内按这一行的记账顺序（Row.entry_ids），一笔里按上传先后。超过 21 行拆出去的行也在 data.rows 里，照样打包。"""
     trips = {x.id: x for x in data.trips}
+    entries = {str(x.id): x for x in data.entries}
     by_entry: dict = {}
     for x in data.attachments:
         if x.entry_id is not None:
             by_entry.setdefault(x.entry_id, []).append(x)
     out = []
-    for e in data.entries:
-        atts = by_entry.get(e.id, [])
-        if not atts:
-            continue
-        label = trips[e.trip_id].region if e.mode == "trip" else (e.client or "")
-        out.append(
-            package.EntryFiles(
-                label=label,
-                date=e.date,
-                files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+    for row in data.rows:
+        for eid in row.entry_ids:
+            e = entries[eid]
+            atts = by_entry.get(e.id, [])
+            if not atts:
+                continue
+            label = trips[e.trip_id].region if e.mode == "trip" else (e.client or "")
+            out.append(
+                package.EntryFiles(
+                    label=label,
+                    date=e.date,
+                    files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+                )
             )
-        )
     return out
 
 
@@ -706,7 +711,7 @@ def generate(
             tmp = st.temp_path()
             try:
                 try:
-                    package.write_zip(tmp, documents, layout, st.get, now)
+                    package.write_zip(tmp, documents, layout, st.get, now, nav=data.has_car)
                 except FileNotFoundError:
                     raise ApiError(
                         409, "file_missing", "有一张附件的文件读不到，请稍后重试；一直这样请联系管理员"

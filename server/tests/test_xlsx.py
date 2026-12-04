@@ -43,7 +43,11 @@ def test_other_parts_byte_identical_same_order_and_compression():
         assert [i.filename for i in ia] == [i.filename for i in ib]
         for x, y in zip(ia, ib, strict=True):
             assert (x.compress_type, x.date_time, x.external_attr) == (y.compress_type, y.date_time, y.external_attr)
-            if x.filename != SHEET:
+            if x.filename == "xl/workbook.xml":
+                # 只有工作表名从模板的 202601 换成结算月（PR-N，对齐黄总 11 月样例）
+                assert b.read(y) == a.read(x).replace(b'name="202601"', b'name="202611"')
+                assert a.read(x).count(b'name="202601"') == 1
+            elif x.filename != SHEET:
                 assert a.read(x) == b.read(y), x.filename
         assert b.testzip() is None
         ET.fromstring(b.read(SHEET))  # 是合法 XML

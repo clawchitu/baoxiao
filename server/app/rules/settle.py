@@ -4,7 +4,7 @@
 差异只有两处，都是计划里定好的：
 - policy="boss"（生产默认，黄总 11/30 拍板）：同月行程在返回月没有记账、但过夜 > 0 时，也补一行只含补贴的，
   摘要「出差补贴」。policy="original" 是原版行为（同月行程无记账不出行），只给黄金样本比对用。
-- 行的顺序按日期（L6-4、D1），不按录入先后。
+- 行的顺序按录入先后（黄总 12/4 定，推翻 D1 / L6-4 的「按日期」，对齐他的 11 月样例），排序键只在 row_sort_key。
 """
 
 from __future__ import annotations
@@ -82,6 +82,18 @@ class _Group:
         self.entries.append(e)
 
 
+def row_sort_key(trip: Trip | None, entries: tuple[Entry, ...]) -> tuple:
+    """一行在报销单上的排序键。行的顺序只由这里定，报销包里的附件编号跟着行走。
+
+    按录入先后（黄总 12/4 定，对齐他的 11 月样例，推翻 D1「按日期」）：有记账的行取这一行最早录入的那笔
+    （创建时间、id）；只含补贴的行（没有记账）取行程的创建时间、id。`entries` 已按（创建时间、id）排好。
+    """
+    if entries:
+        return (entries[0].created_at, entries[0].id)
+    assert trip is not None
+    return (trip.created_at, trip.id)
+
+
 def build_rows(
     month: str,
     trips: Iterable[Trip],
@@ -98,9 +110,8 @@ def build_rows(
     if policy not in ("boss", "original"):
         raise ValueError(f"未知的补贴口径：{policy!r}")
     trip_map = {t.id: t for t in trips}
-    month_entries = sorted(
-        (e for e in entries if month_of(e.date) == month), key=lambda e: (e.date, e.created_at, e.id)
-    )
+    # 录入先后（黄总 12/4，见 row_sort_key）：行内记账、摘要、附件都按这个顺序
+    month_entries = sorted((e for e in entries if month_of(e.date) == month), key=lambda e: (e.created_at, e.id))
 
     groups: dict[tuple, _Group] = {}
     for e in month_entries:
@@ -126,7 +137,6 @@ def build_rows(
     keyed: list[tuple[tuple, Row]] = []
     for g in groups.values():
         sub = subsidy(g.trip) if g.trip is not None and subsidy_month(g.trip) == month else ZERO
-        first = g.entries[0]  # month_entries 已按 (日期, 创建时间) 排好
         ids = tuple(e.id for e in g.entries)
         row = Row(
             kind=g.kind,
@@ -142,7 +152,7 @@ def build_rows(
             invoice_count=sum(invoices.get(i, 0) for i in ids),
             trip_id=g.trip.id if g.trip is not None else None,
         )
-        keyed.append(((first.date, first.created_at, first.id), row))
+        keyed.append((row_sort_key(g.trip, tuple(g.entries)), row))
 
     # 只含补贴的行：本月是返回月、本月没有这个行程的记账
     for t in trip_map.values():
@@ -168,7 +178,7 @@ def build_rows(
             invoice_count=0,
             trip_id=t.id,
         )
-        keyed.append(((t.end_date, t.created_at, t.id), row))
+        keyed.append((row_sort_key(t, ()), row))
 
     keyed.sort(key=lambda kr: kr[0])
     return [r for _, r in keyed]
