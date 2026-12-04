@@ -81,8 +81,8 @@ export interface Entry {
   amount_mode: AmountMode
   /** 没填金额的发票张数（> 0 即待补） */
   unpriced_count: number
-  /** 客户端声明还没传完的附件张数：> 0 即待补「附件没传完」（PR-N Codex 第 1 轮必须修 1） */
-  uploads_open: number
+  /** 还没传完文件的附件张数（服务端按附件行算的）：> 0 即待补「附件没传完」 */
+  uploading_count: number
   /** 待补的原因（不是待补为 null） */
   pending_reason: PendingReason | null
   description: string
@@ -103,8 +103,9 @@ export interface Attachment {
   car_trip_id: string | null
   /** nav：车补的导航截图（不计单据张数、不能切换） */
   kind: AttachmentKind | 'nav'
-  mime: string
-  size: number
+  /** 还没传完（uploading）时没有文件：mime、size 是 null */
+  mime: string | null
+  size: number | null
   orig_name: string
   created_at: string
   /** PDF / OFD 读出的发票号码（读不出是 null） */
@@ -113,6 +114,18 @@ export interface Attachment {
   category: AmountField | null
   amount: string | null
   amount_source: AmountSource | null
+  /** uploading：保存时登记了、文件还没传上（类别和金额已经在服务端这一行上，改它走 PATCH）；stored：文件已存好 */
+  status: 'uploading' | 'stored'
+}
+
+/** 保存记账时（或改一笔选了新文件、开始传之前）登记要传的附件：服务端先建 uploading 行，传完之前这一笔是待补 */
+export interface PlannedAttachment {
+  id: string
+  kind: AttachmentKind
+  orig_name: string
+  category?: AmountField
+  amount?: string
+  amount_source?: AmountSource
 }
 
 /** PATCH /api/attachments/{id}：带了才改；amount 传 '' 是清空 */
@@ -155,6 +168,8 @@ export interface Summary {
   row_count: number
   /** 本月待补（没填金额）的笔数 */
   pending_count: number
+  /** 待补的原因（去重） */
+  pending_reasons: PendingReason[]
   car_km: string
   car_amount: string
   car_rate: string
@@ -186,6 +201,8 @@ export interface EntryInput {
   description: string
   /** 只在新建时有用（建好后不能改）；不带是 manual */
   amount_mode?: AmountMode
+  /** 这次要传的附件：和记账同一个事务登记（PR-N Codex 第 2 轮） */
+  planned_attachments?: PlannedAttachment[]
 }
 
 /** 客户端生成的 id（记账、附件）：重试时用同一个，服务端不会记两次 */
@@ -382,9 +399,14 @@ export function patchAttachment(id: string, body: AttachmentPatch): Promise<Atta
   return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body })
 }
 
-/** 声明这一笔还有几张附件没传完（设定值，重试结果一样）：开始传之前报要传的张数，传完或放弃后报剩下的（0） */
-export function setUploadsOpen(entryId: string, count: number): Promise<Entry> {
-  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/uploads-open`, { method: 'PUT', body: { count } })
+/** 改一笔时选了新文件：开始传之前先登记（重试安全，已登记的不重复） */
+export function planAttachments(entryId: string, items: PlannedAttachment[]): Promise<Entry> {
+  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/planned-attachments`, { method: 'POST', body: { items } })
+}
+
+/** 「先不传了」：去掉这些附件（传没传上都去掉；不给 ids = 这一笔所有还没传完的），一个请求 */
+export function abandonUploads(entryId: string, ids?: string[]): Promise<Entry> {
+  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/abandon-uploads`, { method: 'POST', body: ids ? { ids } : {} })
 }
 
 export type PendingReason = 'uploading' | 'unpriced' | 'no_amount'

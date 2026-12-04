@@ -10,8 +10,7 @@ import {
   deleteAttachment,
   invalidateLedger,
   newId,
-  patchAttachment,
-  setUploadsOpen,
+  planAttachments,
   uploadAttachment,
   type AmountField,
   type AmountSource,
@@ -19,6 +18,7 @@ import {
   type AttachmentKind,
   type AttachmentOwner,
   type AttachmentPatch,
+  type PlannedAttachment,
 } from '@/api/ledger'
 import { parseAmount } from '@/lib/money'
 import { shrinkImage } from '@/lib/shrink'
@@ -49,6 +49,8 @@ export interface PendingFile {
   error?: string
   /** 换成别的格式也传不了（类型不对、太大），重试没用 */
   fatal?: boolean
+  /** 已经在服务端登记了（有那一行，status uploading）：类别、金额、类型改它要走 PATCH */
+  planned?: boolean
   preview?: string
 }
 
@@ -62,28 +64,6 @@ export function amountValue(raw: string): string {
 export function uploadAmount(p: Pick<PendingFile, 'category' | 'amount' | 'amountSource'>) {
   const amount = amountValue(p.amount)
   return { category: p.category, amount, amountSource: amount ? (p.amountSource ?? 'manual') : undefined }
-}
-
-/**
- * 服务端存下的和用户最后选的 / 填的不一样（上次其实存上了、之后又改过类型、类别、金额）时要补的 PATCH；一样返回 null。
- * priced：按附件汇总的记账才核对类别和金额。
- */
-export function fieldsPatch(
-  att: Pick<Attachment, 'kind' | 'category' | 'amount'>,
-  want: Pick<PendingFile, 'kind' | 'category' | 'amount' | 'amountSource'>,
-  priced: boolean,
-): AttachmentPatch | null {
-  const p: AttachmentPatch = {}
-  if (att.kind !== want.kind) p.kind = want.kind
-  if (priced) {
-    const amount = amountValue(want.amount)
-    if ((att.amount ?? '') !== amount) {
-      p.amount = amount
-      if (amount) p.amount_source = want.amountSource ?? 'manual'
-    }
-    if (amount && (p.amount !== undefined || att.category !== want.category)) p.category = want.category
-  }
-  return Object.keys(p).length ? p : null
 }
 
 /** 页面保存前、离开前要查的、已传的每一行：金额填得对不对；有没有没存的改动（含还在路上的 PATCH）；把它们存掉（失败抛错） */
@@ -110,15 +90,16 @@ export function rowPatch(
   return Object.keys(p).length ? p : null
 }
 
-/** 传完核对一次，不一样就 PATCH */
-export async function ensureFields(
-  att: Pick<Attachment, 'id' | 'kind' | 'category' | 'amount'>,
-  want: Pick<PendingFile, 'kind' | 'category' | 'amount' | 'amountSource'>,
-  priced: boolean,
-  patch: (id: string, body: AttachmentPatch) => Promise<unknown> = patchAttachment,
-): Promise<void> {
-  const p = fieldsPatch(att, want, priced)
-  if (p) await patch(att.id, p)
+/**
+ * 登记这张要传的附件时交给服务端的内容（PR-N Codex 第 2 轮）：类别和金额从此在服务端那一行上，之后只由用户在那一行上
+ * PATCH 改；传文件时服务端不再看上传请求带的类别、金额、类型，传完客户端也不再拿本地的去比对、补 PATCH
+ * （不会把别的标签页改过的覆盖回去）。priced：按附件汇总的记账才带类别和金额。
+ */
+export function plannedOf(p: Pick<PendingFile, 'attId' | 'file' | 'kind' | 'category' | 'amount' | 'amountSource'>, priced: boolean): PlannedAttachment {
+  const base: PlannedAttachment = { id: p.attId, kind: p.kind, orig_name: p.file.name }
+  if (!priced) return base
+  const { category, amount, amountSource } = uploadAmount(p)
+  return { ...base, category, ...(amount ? { amount, amount_source: amountSource } : {}) }
 }
 
 /**
@@ -180,13 +161,6 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [],
   )
 
-  /** 这一笔的 id（传过一次之后知道）：放弃一张时向服务端报剩下几张 */
-  const ownerRef = useRef<string | null>(null)
-  /** 向服务端报这一笔还有几张附件没传完 = 队列里还在的（等着的、在传的、没传上的、还在识别的） */
-  const declare = useCallback(async (ownerId: string) => {
-    await setUploadsOpen(ownerId, ref.current.length)
-  }, [])
-
   const patch = useCallback(
     (key: string, p: Partial<PendingFile>) => update((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x))),
     [update],
@@ -237,7 +211,8 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     async (key: string): Promise<boolean> => {
       const it = ref.current.find((x) => x.key === key)
       if (!it || it.status === 'uploading') return false
-      if (it.status === 'failed' && !it.fatal) {
+      // 登记过的（服务端有那一行）、或没传上但可能其实存上了的：按附件 id 删一次（同时记取消标记）
+      if (it.planned || (it.status === 'failed' && !it.fatal)) {
         patch(key, { error: '正在删除…' })
         try {
           await deleteAttachment(it.attId)
@@ -248,28 +223,45 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
         }
       }
       remove(key)
-      // 记账那边「还没传完」跟着少（放弃了这张）；报不上去也不要紧：这一笔照旧是待补（安全的那边），下次传或放弃时再报
-      if (owner === 'entry' && ownerRef.current) void declare(ownerRef.current).catch(() => undefined)
       return true
     },
-    [patch, remove, qc, owner, declare],
+    [patch, remove, qc],
+  )
+
+  /** 这几张已经随保存记账一起登记过了 */
+  const markPlanned = useCallback(
+    (keys: string[]) => update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, planned: true } : x))),
+    [update],
+  )
+
+  /** 记账的附件：还没登记的（等着传的、上次登记失败的）先登记，登记不上就不传——不然只传上一部分时这一笔会按一部分进结算 */
+  const planWaiting = useCallback(
+    async (ownerId: string): Promise<boolean> => {
+      const todo = ref.current.filter((x) => x.status === 'waiting' && !x.planned)
+      if (!todo.length) return true
+      try {
+        await planAttachments(ownerId, todo.map((x) => plannedOf(x, priced)))
+      } catch (e) {
+        const keys = todo.map((x) => x.key)
+        const error = `${errorMessage(e)}，没开始传`
+        update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, status: 'failed', error, progress: 0 } : x)))
+        return false
+      }
+      markPlanned(todo.map((x) => x.key))
+      return true
+    },
+    [priced, update, markPlanned],
   )
 
   /** 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试。
-   *  记账的附件：开始前先向服务端报「还有几张没传完」，报不上就不传（不然只传上一部分时这一笔会按一部分进结算）；传完再报剩下的。 */
+   *  记账的附件每张开始传之前都已登记（planWaiting），服务端那一行在文件传上来之前让这一笔保持待补。 */
   const drain = useCallback(
     async (ownerId: string): Promise<void> => {
-      if (owner === 'entry') {
-        ownerRef.current = ownerId
-        try {
-          await declare(ownerId)
-        } catch (e) {
-          const error = `${errorMessage(e)}，没开始传`
-          update((xs) => xs.map((x) => (x.status === 'waiting' ? { ...x, status: 'failed', error, progress: 0 } : x)))
-          return
-        }
-      }
       for (let next = ref.current.find((x) => x.status === 'waiting'); next; next = ref.current.find((x) => x.status === 'waiting')) {
+        if (owner === 'entry' && !next.planned) {
+          await planWaiting(ownerId)
+          continue
+        }
         const key = next.key
         patch(key, { status: 'uploading', progress: 0, error: undefined })
         try {
@@ -277,7 +269,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
           patch(key, { prepared })
           if (prepared.size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件太大了，单个不能超过 15 MB'), { fatal: true })
           const cur = ref.current.find((x) => x.key === key) ?? next
-          const att = await uploadAttachment(ownerId, prepared, {
+          await uploadAttachment(ownerId, prepared, {
             id: next.attId,
             kind: cur.kind,
             name: prepared.name || next.file.name,
@@ -285,18 +277,16 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
             onProgress: (r) => patch(key, { progress: r }),
             ...(priced ? uploadAmount(cur) : {}),
           })
-          // 核对服务端实际存下的：上次其实存上了、或上传途中用户又改过类型 / 类别 / 金额时，以用户最后选的为准
-          if (owner === 'entry') await ensureFields(att, ref.current.find((x) => x.key === key) ?? cur, priced)
+          // 不再拿本地的类型、类别、金额和返回的比对补 PATCH：登记过的那一行上的就是准的（改动由用户在那一行上 PATCH）。
+          // 先等刷新回来再从队列里拿掉：这一张一直有地方显示
+          await invalidateLedger(qc).catch(() => undefined)
           remove(key)
-          invalidateLedger(qc)
         } catch (e) {
           patch(key, { status: 'failed', progress: 0, ...uploadFailure(e) })
         }
       }
-      // 全传上了报 0（服务端每插入一张已经减过，这里是兜底）；有没传上的就报剩下几张，这一笔保持待补
-      if (owner === 'entry') await declare(ownerId).catch(() => undefined)
     },
-    [patch, remove, qc, owner, priced, declare, update],
+    [patch, remove, qc, owner, priced, planWaiting],
   )
 
   /** 传完所有在等的，返回还没传上的张数。已经有一轮在跑时等它跑完再接着传（serialRunner）。drain 不会变，只建一次 */
@@ -317,7 +307,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [update],
   )
 
-  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, declare }
+  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, markPlanned }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>

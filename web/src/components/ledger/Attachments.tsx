@@ -93,6 +93,43 @@ export function AttachmentPanel({
   const failed = queue.items.filter((x) => x.status === 'failed')
   const retryable = failed.filter((x) => !x.fatal)
 
+  // 服务端的附件（含登记了还没传完的 uploading 行）一张一行；本机队列里这张（同一个附件 id）只提供缩略图、进度和「没传上」。
+  // 还没登记到服务端（或刚登记、页面还没刷新到）的才单独显示成本机的一行
+  const byAtt = new Map(queue.items.map((p) => [p.attId, p]))
+  const onServer = new Set(attachments.map((a) => a.id))
+  const local = queue.items.filter((p) => !onServer.has(p.attId))
+  const removeQueued = (p: PendingFile) =>
+    void queue.discard(p.key).then((ok) => {
+      if (ok) onRemoved?.(p.attId)
+    })
+  const thumbOf = (a: Attachment): Omit<ThumbProps, 'busy' | 'onToggle'> => {
+    const p = byAtt.get(a.id)
+    if (p)
+      return {
+        onOpen: setViewing,
+        name: p.file.name,
+        pdf: isInvoiceDoc(p.file),
+        ofd: isOfd(p.file),
+        src: p.preview,
+        kind: a.kind,
+        pending: p,
+        onRemove: p.status === 'uploading' ? undefined : () => removeQueued(p),
+      }
+    if (a.status === 'uploading')
+      // 别的标签页正在传、或上次关掉页面没传完的：没有文件，只能删掉（或在那边传完）
+      return { onOpen: setViewing, name: a.orig_name, pdf: isInvoiceDoc(a), ofd: isOfd(a), kind: a.kind, unfinished: true, onRemove: () => setToDelete(a) }
+    return {
+      onOpen: setViewing,
+      name: a.orig_name,
+      pdf: isInvoiceDoc(a),
+      ofd: isOfd(a),
+      src: isInvoiceDoc(a) ? undefined : fileUrl(a.id),
+      href: fileUrl(a.id),
+      kind: a.kind,
+      onRemove: () => setToDelete(a),
+    }
+  }
+
   const onDrop = (ev: DragEvent) => {
     ev.preventDefault()
     setDragging(false)
@@ -145,32 +182,16 @@ export function AttachmentPanel({
       {priced && (attachments.length > 0 || queue.items.length > 0) && (
         <div className="mt-3 space-y-2.5" data-testid="att-rows">
           {attachments.map((a) => (
-            <SavedRow
-              key={a.id}
-              att={a}
-              notes={notes?.(a.id)}
-              disabled={disabled}
-              rows={rows}
-              thumb={{
-                onOpen: setViewing,
-                name: a.orig_name,
-                pdf: isInvoiceDoc(a),
-                ofd: isOfd(a),
-                src: isInvoiceDoc(a) ? undefined : fileUrl(a.id),
-                href: fileUrl(a.id),
-                kind: a.kind,
-                onRemove: () => setToDelete(a),
-              }}
-            />
+            <SavedRow key={a.id} att={a} notes={notes?.(a.id)} disabled={disabled} rows={rows} thumb={thumbOf(a)} />
           ))}
-          {queue.items.map((p) => (
+          {local.map((p) => (
             <AmountRow
               key={p.key}
               kind={p.kind}
               category={p.category}
               amount={p.amount}
               parsing={p.status === 'parsing'}
-              disabled={disabled || p.status === 'uploading'}
+              disabled={disabled || p.status === 'uploading' || !!p.planned}
               notes={notes?.(p.attId)}
               onCategory={(category) => queue.setFields(p.key, { category })}
               onAmount={(amount) => queue.setFields(p.key, { amount, amountSource: 'manual' })}
@@ -183,15 +204,8 @@ export function AttachmentPanel({
                 src={p.preview}
                 kind={p.kind}
                 pending={p}
-                onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-                onRemove={
-                  p.status === 'uploading'
-                    ? undefined
-                    : () =>
-                        void queue.discard(p.key).then((ok) => {
-                          if (ok) onRemoved?.(p.attId)
-                        })
-                }
+                onToggle={p.status === 'uploading' || p.planned ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
+                onRemove={p.status === 'uploading' ? undefined : () => removeQueued(p)}
               />
             </AmountRow>
           ))}
@@ -201,20 +215,13 @@ export function AttachmentPanel({
         <div className="mt-3 flex flex-wrap gap-2.5" data-testid="thumbs">
           {attachments.map((a) => (
             <Thumb
-              onOpen={setViewing}
               key={a.id}
-              name={a.orig_name}
-              pdf={isInvoiceDoc(a)}
-              ofd={isOfd(a)}
-              src={isInvoiceDoc(a) ? undefined : fileUrl(a.id)}
-              href={fileUrl(a.id)}
-              kind={a.kind}
+              {...thumbOf(a)}
               busy={setKind.isPending && setKind.variables?.id === a.id}
               onToggle={() => setKind.mutate({ id: a.id, kind: a.kind === 'invoice' ? 'other' : 'invoice' })}
-              onRemove={() => setToDelete(a)}
             />
           ))}
-          {queue.items.map((p) => (
+          {local.map((p) => (
             <Thumb
               onOpen={setViewing}
               key={p.key}
@@ -224,15 +231,8 @@ export function AttachmentPanel({
               src={p.preview}
               kind={p.kind}
               pending={p}
-              onToggle={p.status === 'uploading' ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-              onRemove={
-                p.status === 'uploading'
-                  ? undefined
-                  : () =>
-                      void queue.discard(p.key).then((ok) => {
-                        if (ok) onRemoved?.(p.attId)
-                      })
-              }
+              onToggle={p.status === 'uploading' || p.planned ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
+              onRemove={p.status === 'uploading' ? undefined : () => removeQueued(p)}
             />
           ))}
         </div>
@@ -633,6 +633,8 @@ type ThumbProps = {
   href?: string
   kind: AttachmentKind | 'nav'
   pending?: PendingFile
+  /** 服务端登记了、文件还没传上，这台设备上也没有这张（别的标签页在传、或上次没传完） */
+  unfinished?: boolean
   busy?: boolean
   onToggle?: () => void
   onRemove?: () => void
@@ -647,6 +649,7 @@ function Thumb({
   href,
   kind,
   pending,
+  unfinished,
   busy,
   onToggle,
   onRemove,
@@ -682,6 +685,11 @@ function Thumb({
         </span>
       )}
       {pending?.status === 'failed' && <span className="absolute inset-0 flex items-center justify-center bg-white/70 text-xs font-bold text-destructive">没传上</span>}
+      {unfinished && (
+        <span className="absolute inset-0 flex items-center justify-center bg-white/70 text-xs font-bold text-[#b45309]" data-testid="thumb-unfinished">
+          没传完
+        </span>
+      )}
     </div>
   )
   return (

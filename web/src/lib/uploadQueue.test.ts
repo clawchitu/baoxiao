@@ -1,28 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
-import { ensureFields, fieldsPatch, rowPatch, serialRunner, uploadAmount, uploadFailure } from './uploadQueue'
+import { plannedOf, rowPatch, serialRunner, uploadAmount, uploadFailure } from './uploadQueue'
 
 const want = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780', amountSource: 'parsed' as const }
 
-describe('fieldsPatch / ensureFields：上传后核对类型、类别、金额（PR-N）', () => {
-  it('一样就不发请求（金额按两位小数比）', async () => {
-    const patch = vi.fn(async () => undefined)
-    await ensureFields({ id: 'a1', kind: 'invoice', category: 'amt_transport', amount: '780.00' }, want, true, patch)
-    expect(patch).not.toHaveBeenCalled()
+describe('plannedOf：保存时登记的附件（PR-N Codex 第 2 轮：类别、金额从此只在服务端那一行上，传完不再比对补 PATCH）', () => {
+  const file = new File(['x'], '机票.pdf', { type: 'application/pdf' })
+  it('按附件汇总：带类型、文件名、类别、金额和来源', () => {
+    expect(plannedOf({ attId: 'a1', file, ...want }, true)).toEqual({ id: 'a1', kind: 'invoice', orig_name: '机票.pdf', category: 'amt_transport', amount: '780.00', amount_source: 'parsed' })
   })
-  it('服务端存的是发票、用户最后选的是凭证：补一次 PATCH', async () => {
-    const patch = vi.fn(async () => undefined)
-    await ensureFields({ id: 'a1', kind: 'invoice', category: null, amount: null }, { ...want, kind: 'other', amount: '' }, true, patch)
-    expect(patch).toHaveBeenCalledWith('a1', { kind: 'other' })
-  })
-  it('上传后又改了金额 / 类别：带上类别一起改', () => {
-    const att = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780.00' }
-    expect(fieldsPatch(att, { ...want, amount: '700', amountSource: 'manual' }, true)).toEqual({ amount: '700.00', amount_source: 'manual', category: 'amt_transport' })
-    expect(fieldsPatch(att, { ...want, category: 'amt_office' }, true)).toEqual({ category: 'amt_office' })
-    expect(fieldsPatch(att, { ...want, amount: '' }, true)).toEqual({ amount: '' })
-  })
-  it('手填金额的记账（priced=false）只核对类型', () => {
-    expect(fieldsPatch({ kind: 'invoice', category: null, amount: null }, want, false)).toBeNull()
+  it('没金额（或填错）不带金额；手填的记账不带类别和金额', () => {
+    expect(plannedOf({ attId: 'a1', file, ...want, amount: '12.345' }, true)).toEqual({ id: 'a1', kind: 'invoice', orig_name: '机票.pdf', category: 'amt_transport' })
+    expect(plannedOf({ attId: 'a1', file, ...want }, false)).toEqual({ id: 'a1', kind: 'invoice', orig_name: '机票.pdf' })
   })
   it('上传参数：金额空、0、填错都不带金额', () => {
     expect(uploadAmount(want)).toEqual({ category: 'amt_transport', amount: '780.00', amountSource: 'parsed' })

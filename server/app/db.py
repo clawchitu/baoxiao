@@ -172,13 +172,13 @@ entries = sa.Table(
     # （ledger.recompute_amounts，附件每次变动在同一个事务里重算）。unpriced_count：没金额的发票张数，> 0 即待补
     sa.Column("amount_mode", sa.Text, nullable=False, server_default="manual"),
     sa.Column("unpriced_count", sa.Integer, nullable=False, server_default="0"),
-    # 客户端声明的还没传完的附件张数（PR-N Codex 第 1 轮必须修 1）：> 0 即待补「附件没传完」，不会只按传上的一部分结算。
-    # 每真插入一张减 1；传完、或用户明确放弃没传上的那几张时客户端清 0（PUT /api/entries/{id}/uploads-open）
-    sa.Column("uploads_open", sa.Integer, nullable=False, server_default="0"),
+    # 还在 uploading 的附件张数（PR-N Codex 第 2 轮）：> 0 即待补「附件没传完」，不会只按传上的一部分结算。
+    # 和 unpriced_count 一样是派生值：附件每次变动在同一个事务里（锁着这笔记账）按附件行重算
+    sa.Column("uploading_count", sa.Integer, nullable=False, server_default="0"),
     sa.CheckConstraint("mode IN ('trip', 'local')", name="entries_mode"),
     sa.CheckConstraint("amount_mode IN ('manual', 'attachments')", name="entries_amount_mode"),
     sa.CheckConstraint("unpriced_count >= 0", name="entries_unpriced_count"),
-    sa.CheckConstraint("uploads_open >= 0", name="entries_uploads_open"),
+    sa.CheckConstraint("uploading_count >= 0", name="entries_uploading_count"),
     sa.CheckConstraint(
         "(mode = 'trip' AND trip_id IS NOT NULL) OR "
         "(mode = 'local' AND trip_id IS NULL AND client IS NOT NULL AND btrim(client) <> '')",
@@ -224,10 +224,11 @@ attachments = sa.Table(
     sa.Column("car_trip_id", UUID(as_uuid=True)),
     sa.Column("kind", sa.Text, nullable=False),
     sa.Column("orig_name", sa.Text, nullable=False, server_default=""),
-    sa.Column("mime", sa.Text, nullable=False),
-    sa.Column("size", sa.BigInteger, nullable=False),
-    sa.Column("sha256", sa.Text, nullable=False),
-    sa.Column("storage_key", sa.Text, nullable=False, unique=True),
+    # 文件的 4 列：uploading（登记了、文件还没传上，迁移 0004）时是 NULL，stored 必须有
+    sa.Column("mime", sa.Text),
+    sa.Column("size", sa.BigInteger),
+    sa.Column("sha256", sa.Text),
+    sa.Column("storage_key", sa.Text, unique=True),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
     # PDF / OFD 电子发票的发票号码（上传时从文字层读，读不出是 NULL）：查重复报销用（迁移 0002）
     sa.Column("invoice_no", sa.Text),
@@ -236,6 +237,15 @@ attachments = sa.Table(
     sa.Column("category", sa.Text),
     sa.Column("amount", MONEY),
     sa.Column("amount_source", sa.Text),
+    # uploading：保存记账时登记的、文件还没传上（类别和金额已经在行上）；stored：文件已存好（迁移 0004，PR-N）
+    sa.Column("status", sa.Text, nullable=False, server_default="stored"),
+    sa.CheckConstraint("status IN ('uploading', 'stored')", name="attachments_status"),
+    sa.CheckConstraint(
+        "status = 'uploading' OR "
+        "(mime IS NOT NULL AND size IS NOT NULL AND sha256 IS NOT NULL AND storage_key IS NOT NULL)",
+        name="attachments_file",
+    ),
+    sa.CheckConstraint("status = 'stored' OR entry_id IS NOT NULL", name="attachments_uploading_entry"),
     # 恰好挂在一笔记账或一条车补上（plan.md L6-10）；发票、其他凭证挂记账，导航截图挂车补
     sa.CheckConstraint("num_nonnulls(entry_id, car_trip_id) = 1", name="attachments_one_owner"),
     sa.CheckConstraint(

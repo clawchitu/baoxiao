@@ -271,7 +271,8 @@ def test_settlement_version_unique(clean_db):
 
 
 def test_0004_downgrade_and_upgrade_keep_amounts(db_url):
-    """迁移 0004（PR-N）：已有记账一律手填模式、金额不变；降回 0003 删掉新列、amt_* 原样留着；再升回来照旧。"""
+    """迁移 0004（PR-N）：已有记账一律手填模式、金额不变；降回 0003 先删掉没传完的附件、按已存好的重算金额，
+    再删掉新列；再升回来照旧。"""
     truncate_all()
     a = make_user("13800000001", "测试甲")
     with db.tx() as conn:
@@ -314,22 +315,42 @@ def test_0004_downgrade_and_upgrade_keep_amounts(db_url):
                         **bad,
                     )
                 )
+        # 还没传完的附件（uploading，没有文件）：登记时的 100 已经算进 amt_transport；没有文件的 stored 行不许有
+        conn.execute(
+            sa.insert(db.attachments).values(
+                id=uuid.uuid4(),
+                user_id=a,
+                entry_id=summed,
+                kind="invoice",
+                status="uploading",
+                category="amt_transport",
+                amount=Decimal("100"),
+                amount_source="manual",
+            )
+        )
+        conn.execute(
+            sa.update(db.entries)
+            .where(db.entries.c.id == summed)
+            .values(amt_transport=Decimal("1657"), uploading_count=1)
+        )
+        with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+            conn.execute(sa.insert(db.attachments).values(id=uuid.uuid4(), user_id=a, entry_id=manual, kind="other"))
 
     def amounts() -> dict:
         with db.engine().connect() as conn:
             rows = conn.execute(sa.text("SELECT id, amt_transport, amt_lodging FROM entries")).all()
         return {r.id: (r.amt_transport, r.amt_lodging) for r in rows}
 
-    before = amounts()
+    assert amounts()[summed] == (Decimal("1657.00"), Decimal("0.00"))
     command.downgrade(alembic_config(), "0003")
     cols = {c["name"] for c in sa.inspect(db.engine()).get_columns("attachments")}
     assert not {"category", "amount", "amount_source"} & cols
     assert "amount_mode" not in {c["name"] for c in sa.inspect(db.engine()).get_columns("entries")}
-    assert (
-        amounts()
-        == before
-        == {manual: (Decimal("0.00"), Decimal("285.15")), summed: (Decimal("1557.00"), Decimal("0.00"))}
-    )
+    # 降级：没传完的那张删掉，这笔按已存好的附件重算（1557），手填的不动
+    before = amounts()
+    assert before == {manual: (Decimal("0.00"), Decimal("285.15")), summed: (Decimal("1557.00"), Decimal("0.00"))}
+    with db.engine().connect() as conn:
+        assert conn.execute(sa.text("SELECT count(*) FROM attachments")).scalar_one() == 2
     command.upgrade(alembic_config(), "head")
     assert amounts() == before
     with db.tx() as conn:

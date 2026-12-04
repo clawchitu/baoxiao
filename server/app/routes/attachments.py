@@ -16,6 +16,8 @@ plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节。
 改附件、再重算记账的四项金额（ledger.recompute_amounts）。发票没金额 = 整笔待补；凭证没金额不计入。
 同一笔里同号的发票不让传第二张（409 duplicate_invoice）。删过的附件 id 记取消标记（entry_tombstones），
 删除先到、上传后到时不会把用户已去掉的那张传上来、计进金额（409 cancelled）。
+要传的附件先登记（plan，status=uploading，保存记账时同一个事务、或改一笔时开始传之前），文件传上来才变 stored；
+登记过的那一行上传时只填文件，类型、类别、金额只由登记和 PATCH 定。有 uploading 行的记账是待补「附件没传完」。
 
 电子发票识别 `POST /api/invoices/parse`（PR-G）：请求体同上传（同样的上限和类型判断），只收 PDF / OFD，
 读出号码、日期、价税合计、类别（app/invoice.py），PDF 还用二维码核对；文件不留。号码和自己已传过的发票重了
@@ -24,6 +26,7 @@ plan.md PR8、O7、L4、L6-10、L6-11；design.md 第 7 节。
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 import re
@@ -50,6 +53,7 @@ router = APIRouter()
 a, e, ct = db.attachments, db.entries, db.car_trips
 tomb = db.entry_tombstones
 NO_AMOUNT = {"category": None, "amount": None, "amount_source": None}
+FILE_FIELDS = ("mime", "size", "sha256", "storage_key", "invoice_no")
 
 MAX_SIZE = 15 * 1024 * 1024
 NAME_MAX = 100
@@ -145,10 +149,86 @@ def _precheck(
         if existing is None:
             _cancelled(conn, user_id, att_id)
             return None, fields
+        if existing.status == "uploading":
+            # 保存记账时登记过的：收文件，填到那一行上（类别、金额照登记 / PATCH 过的，不看这次请求带的）
+            if _owner_of(existing, owner) != owner_id:
+                raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
+            return None, fields
         row = _take_existing(existing, owner, owner_id)
         if owner == "entry":
             ledger.recompute_amounts(conn, user_id, owner_id)
         return ledger.attachment_json(row), fields
+
+
+# ---------------------------------------------------------------------------
+# 登记要传的附件（PR-N Codex 第 2 轮）：保存记账时（或改一笔时选了新文件、开始传之前）先把每张登记成 uploading 行，
+# 类别和金额就在行上。有 uploading 行的记账是待补「附件没传完」（entries.uploading_count 由 recompute_amounts
+# 按行重算），文件传上来那一行才变 stored。没有可被覆盖的计数：几个标签页、几批文件各自是自己的行。
+
+
+class Planned(BaseModel):
+    id: uuid.UUID
+    kind: Literal["invoice", "other"] = "invoice"
+    orig_name: Str(300) = ""
+    category: Str(32) | None = None
+    amount: Str(32) | None = None
+    amount_source: Str(16) | None = None
+
+
+PLAN_MAX = 50
+
+
+def lock_planned(conn: sa.Connection, user_id: uuid.UUID, ids) -> None:
+    """登记 / 放弃附件之前先拿这些附件 id 的锁（按 id 排序），再锁记账：和上传、删附件一样「附件锁 → 记账」，不成环。"""
+    for att_id in sorted(set(ids)):
+        _lock_att(conn, user_id, att_id)
+
+
+def plan(conn: sa.Connection, user_id: uuid.UUID, entry, items: list[Planned]) -> None:
+    """把要传的附件登记到这笔记账上（调用方已按 lock_planned → 锁记账的顺序拿好锁）。
+    已经有这个 id（重试、上次登记过）：同一笔就什么都不做，挂在别处 409；删过的 id 跳过（上传时会 409 cancelled）。"""
+    if len(items) > PLAN_MAX:
+        raise ApiError(422, "invalid", f"一次最多 {PLAN_MAX} 张", fields=["planned_attachments"])
+    now = clock.now()
+    for i, it in enumerate(items):
+        if conn.execute(sa.select(tomb.c.id).where(tomb.c.user_id == user_id, tomb.c.id == it.id)).first():
+            continue
+        fields = _amount_fields(entry.amount_mode, it.category, it.amount, it.amount_source)
+        row = conn.execute(
+            insert(a)
+            .values(
+                id=it.id,
+                user_id=user_id,
+                entry_id=entry.id,
+                kind=it.kind,
+                orig_name=_clean_name(it.orig_name),
+                status="uploading",
+                # 一次登记的几张按选的先后排（附件编号、报销包里的顺序跟着建立时间走）
+                created_at=now + dt.timedelta(microseconds=i),
+                **fields,
+            )
+            .on_conflict_do_nothing(index_elements=["id"])
+            .returning(a.c.id)
+        ).first()
+        if row is None:
+            mine = conn.execute(sa.select(a.c.entry_id).where(a.c.user_id == user_id, a.c.id == it.id)).first()
+            if mine is None or mine.entry_id != entry.id:
+                raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
+    ledger.recompute_amounts(conn, user_id, entry.id)
+
+
+def abandon(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID, ids: list[uuid.UUID] | None) -> list[str]:
+    """「先不传了」：去掉这笔记账上的这些附件（ids 为 None = 所有还没传完的），记取消标记、重算，一个事务。
+    给了 ids 时不管传没传上都去掉（没收到响应的那张其实存上了，用户说不要就不要）。返回要删的文件。
+    调用方已拿好附件锁和记账锁。"""
+    where = [a.c.user_id == user_id, a.c.entry_id == entry_id]
+    where.append(a.c.status == "uploading" if ids is None else a.c.id.in_(ids))
+    gone = conn.execute(sa.delete(a).where(*where).returning(a.c.id, a.c.storage_key)).all()
+    now = clock.now()
+    for att_id in {*(x.id for x in gone), *(ids or [])}:
+        conn.execute(insert(tomb).values(user_id=user_id, id=att_id, created_at=now).on_conflict_do_nothing())
+    ledger.recompute_amounts(conn, user_id, entry_id)
+    return [x.storage_key for x in gone if x.storage_key]
 
 
 WRITE_BATCH = 1024 * 1024
@@ -207,10 +287,24 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
             mine = conn.execute(
                 sa.select(a).where(a.c.user_id == user_id, a.c.id == values["id"]).with_for_update()
             ).first()
+            if mine is not None and mine.status == "uploading":
+                # 登记过的那一行：只填文件，类型、类别、金额、文件名、建立时间都不动（它们只由登记和 PATCH 定）
+                if _owner_of(mine, owner) != owner_id:
+                    return None, False
+                if values["invoice_no"]:
+                    _no_duplicate_in_entry(conn, user_id, owner_id, values["invoice_no"], values["id"])
+                row = conn.execute(
+                    sa.update(a)
+                    .where(a.c.user_id == user_id, a.c.id == values["id"])
+                    .values(status="stored", **{k: values[k] for k in FILE_FIELDS})
+                    .returning(a)
+                ).one()
+                ledger.recompute_amounts(conn, user_id, owner_id)
+                return row, True
             if mine is None:
                 _cancelled(conn, user_id, values["id"])
                 if owner == "entry" and values["invoice_no"]:
-                    _no_duplicate_in_entry(conn, user_id, owner_id, values["invoice_no"])
+                    _no_duplicate_in_entry(conn, user_id, owner_id, values["invoice_no"], values["id"])
                 row = conn.execute(
                     insert(a).values(**values).on_conflict_do_nothing(index_elements=["id"]).returning(a)
                 ).first()
@@ -218,13 +312,6 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
                     # 主键被别人的附件占着：由调用方报 409
                     return None, False
                 created = True
-                if owner == "entry":
-                    # 真插入了一张：「还没传完」少一张（重传、同时到的第二次不算，不会减两次）
-                    conn.execute(
-                        sa.update(e)
-                        .where(e.c.user_id == user_id, e.c.id == owner_id, e.c.uploads_open > 0)
-                        .values(uploads_open=e.c.uploads_open - 1)
-                    )
             else:
                 # 同一个 id 的两次上传同时到了：留先到的那份，不改
                 row, created = _take_existing(mine, owner, owner_id), False
@@ -236,9 +323,13 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
         raise not_found() from None
 
 
-def _no_duplicate_in_entry(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID, invoice_no: str) -> None:
+def _no_duplicate_in_entry(
+    conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UUID, invoice_no: str, att_id: uuid.UUID
+) -> None:
     """同一笔里已经有同号的发票：不让传第二张（跨记账的重复只提示，见 /api/invoices/parse 的 duplicate）。"""
-    q = sa.select(a.c.id).where(a.c.user_id == user_id, a.c.entry_id == entry_id, a.c.invoice_no == invoice_no)
+    q = sa.select(a.c.id).where(
+        a.c.user_id == user_id, a.c.entry_id == entry_id, a.c.invoice_no == invoice_no, a.c.id != att_id
+    )
     if conn.execute(q.limit(1)).first() is not None:
         raise ApiError(409, "duplicate_invoice", "这张发票这一笔里已经有了，不用再传")
 
@@ -499,6 +590,8 @@ def view_file(att_id: str, user: Me) -> FileResponse:
     aid = ledger.parse_id(att_id)
     with db.tx() as conn:
         row = _get(conn, user.id, aid)
+    if row.status != "stored":
+        raise ApiError(404, "file_missing", "这张还没传完")
     try:
         path = storage.storage().get(row.storage_key)
     except FileNotFoundError:

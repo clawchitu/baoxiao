@@ -16,7 +16,7 @@ const entry: Entry = {
   pending: false,
   amount_mode: 'manual',
   unpriced_count: 0,
-  uploads_open: 0,
+  uploading_count: 0,
   pending_reason: null,
   description: '售后',
   car_trip_id: null,

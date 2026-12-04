@@ -7,14 +7,16 @@ entries.amt_*；结算、导出、统计照旧只读 amt_*。发票没金额 = �
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 
 from app import db
 
 from .conftest import assert_cross_user_404, new_client
-from .ledger_helpers import JPEG, count, insert_car_trip, local_entry, new_trip, upload_nav
+from .ledger_helpers import JPEG, count, insert_car_trip, local_entry, new_trip, stored_files, upload_nav
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MONTH = "2026-11"
@@ -419,55 +421,200 @@ def test_late_same_id_upload_does_not_undo_patch(user_a, monkeypatch):
     assert count(db.attachments) == 1
 
 
-def test_uploads_open_keeps_entry_pending(user_a, fake_clock):
-    """Codex 第 1 轮必须修 1：客户端声明要传 2 张，只传上 1 张时这一笔是待补「附件没传完」，
-    结算（预览、生成 409）、首页、行程页都不按传上的那一部分算；重传同一张不多减；传完（或明确放弃后清 0）才算。"""
+def plan_item(category="amt_transport", amount="100", kind="invoice", att_id=None) -> dict:
+    return {
+        "id": att_id or str(uuid.uuid4()),
+        "kind": kind,
+        "orig_name": "票.jpg",
+        "category": category,
+        "amount": amount,
+    }
+
+
+def entry_state(c, entry_id: str) -> tuple:
+    js = c.get(f"/api/entries/{entry_id}").json()
+    return js["uploading_count"], js["pending"], js["pending_reason"], js["total"], js["invoice_count"]
+
+
+def test_planned_attachments_close_before_upload_stays_pending(user_a, fake_clock):
+    """Codex 第 2 轮必须修 1：保存记账时把要传的附件登记在同一个事务里；保存完、还没开始传就关页面，
+    这一笔也是待补「附件没传完」，结算（预览、生成 409）、首页、行程页都不按一部分算；文件都传上来才算。"""
     c = user_a.client
     assert (
         c.put("/api/me/header", json={"name": "张三", "dept": "销售部", "title": "", "phone_display": ""}).status_code
         == 200
     )
     trip = new_trip(c, start="2026-11-28", end="2026-12-02")
-    ent = new_entry(c, trip_id=trip["id"], date="2026-11-29")
-    r = c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 2})
-    assert r.status_code == 200 and r.json()["uploads_open"] == 2
-    one = put_ok(c, ent["id"], img("a"), category="amt_transport", amount="100")
-    again = put(c, ent["id"], img("a"), att_id=one["id"], category="amt_transport", amount="100")
-    assert again.status_code == 200  # 重传：不多减
-    js = c.get(f"/api/entries/{ent['id']}").json()
-    assert (js["uploads_open"], js["pending"], js["pending_reason"], js["total"]) == (1, True, "uploading", "100.00")
+    one, two = plan_item(amount="100"), plan_item(amount="200")
+    ent = new_entry(c, trip_id=trip["id"], date="2026-11-29", planned_attachments=[one, two])
+    assert (ent["uploading_count"], ent["pending_reason"], ent["total"]) == (2, "uploading", "300.00")
+    got = c.get(f"/api/entries/{ent['id']}").json()["attachments"]
+    assert [(x["id"], x["status"], x["amount"]) for x in got] == [
+        (one["id"], "uploading", "100.00"),
+        (two["id"], "uploading", "200.00"),
+    ]
+    assert c.get(f"/api/attachments/{one['id']}/file").status_code == 404  # 还没有文件
 
     p = c.get(f"/api/settle/{MONTH}/preview").json()
     assert [(x["id"], x["reason"]) for x in p["pending_entries"]] == [(ent["id"], "uploading")]
-    assert p["totals"]["invoice_count"] == 0
+    assert p["rows"] == [] and p["totals"]["invoice_count"] == 0
     r = c.post(f"/api/settle/{MONTH}/generate", json={"id": str(uuid.uuid4()), "remark": ""})
     assert r.status_code == 409 and r.json()["error"] == "pending_entries"
     t = c.get(f"/api/trips/{trip['id']}").json()["totals"]
-    assert (t["expense"], t["pending_count"]) == ("0.00", 1)
+    assert (t["expense"], t["pending_count"], t["invoice_count"]) == ("0.00", 1, 0)
     home = c.get("/api/summary", params={"month": MONTH}).json()
     assert (home["pending_count"], [x["expense_total"] for x in home["ongoing"]]) == (1, ["0.00"])
 
-    # 第二张传上：清零、不再待补
-    put_ok(c, ent["id"], img("b"), category="amt_transport", amount="200")
-    js = c.get(f"/api/entries/{ent['id']}").json()
-    assert (js["uploads_open"], js["pending"], js["total"]) == (0, False, "300.00")
-    # 再声明 1 张、用户放弃（没传上的删掉后清 0）：按已传上的算
-    c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 1})
-    assert c.get(f"/api/entries/{ent['id']}").json()["pending_reason"] == "uploading"
-    c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 0})
-    assert c.get(f"/api/settle/{MONTH}/preview").json()["pending_entries"] == []
+    # 传上一张：还差一张，照旧待补
+    r = put(c, ent["id"], img("a"), att_id=one["id"], category="amt_transport", amount="100")
+    assert r.status_code == 201 and r.json()["status"] == "stored"
+    assert entry_state(c, ent["id"]) == (1, True, "uploading", "300.00", 1)
+    put_ok(c, ent["id"], img("b"), att_id=two["id"])
+    assert entry_state(c, ent["id"]) == (0, False, None, "300.00", 2)
+    # 重试建记账（上次响应丢了）带同样的登记：不重复、不变回待补
+    r = c.post(
+        "/api/entries",
+        json={
+            **{k: ent[k] for k in ("id", "mode", "trip_id", "date")},
+            "amount_mode": "attachments",
+            "planned_attachments": [one, two],
+        },
+    )
+    assert r.status_code == 200 and r.json()["uploading_count"] == 0
+    assert count(db.attachments) == 2
 
 
-def test_uploads_open_validation_and_isolation(user_a, user_b):
+def test_two_tabs_and_files_added_mid_upload_no_early_clear(user_a):
+    """Codex 第 2 轮必须修 2：两个标签页各自登记自己的附件；一个传完不会让还在传的另一个「提前完成」；
+    上传途中又选的文件开始传之前先登记，这一笔又算没传完。没有可被覆盖的计数。"""
     c = user_a.client
     ent = new_entry(c)
-    for bad in (-1, 201):
-        r = c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": bad})
-        assert r.status_code == 422, bad
-    assert_cross_user_404(user_b.client, "PUT", f"/api/entries/{ent['id']}/uploads-open", json={"count": 3})
-    assert c.get(f"/api/entries/{ent['id']}").json()["uploads_open"] == 0
-    # 手填的记账（旧记账、过路费）也能用：附件没传完一样算待补
-    man = new_entry(c, mode="manual", amt_office="10")
-    assert c.get(f"/api/entries/{man['id']}").json()["pending"] is False
-    c.put(f"/api/entries/{man['id']}/uploads-open", json={"count": 1})
-    assert c.get(f"/api/entries/{man['id']}").json()["pending_reason"] == "uploading"
+    put_ok(c, ent["id"], img("old"), category="amt_office", amount="10")
+    a1, b1 = plan_item(amount="100"), plan_item(amount="200")
+    tab_b = new_client_for(user_a)
+    assert c.post(f"/api/entries/{ent['id']}/planned-attachments", json={"items": [a1]}).status_code == 200
+    assert tab_b.post(f"/api/entries/{ent['id']}/planned-attachments", json={"items": [b1]}).status_code == 200
+    put_ok(c, ent["id"], img("a1"), att_id=a1["id"])
+    assert entry_state(c, ent["id"])[:3] == (1, True, "uploading")  # 乙那张还在路上
+    # 甲又选了一张：先登记再传
+    a2 = plan_item(category="amt_lodging", amount="5")
+    c.post(f"/api/entries/{ent['id']}/planned-attachments", json={"items": [a2]})
+    put_ok(c, ent["id"], img("a2"), att_id=a2["id"])
+    assert entry_state(c, ent["id"])[:2] == (1, True)
+    put_ok(tab_b, ent["id"], img("b1"), att_id=b1["id"])
+    assert entry_state(c, ent["id"]) == (0, False, None, "315.00", 4)
+    # 再登记一次已传上的（重试）：什么都不变
+    c.post(f"/api/entries/{ent['id']}/planned-attachments", json={"items": [a1]})
+    assert entry_state(c, ent["id"])[:2] == (0, False)
+
+
+def test_edit_fields_during_upload_then_close_keeps_edit(user_a):
+    """Codex 第 2 轮必须修 3：传的过程中改了类别 / 金额（PATCH 改的是登记的那一行），然后关页面：
+    改动在、这一笔照旧待补；文件后来传上（带的还是旧参数）也不改登记行上的字段。"""
+    c = user_a.client
+    item = plan_item(category="amt_transport", amount="100")
+    ent = new_entry(c, planned_attachments=[item])
+    r = c.patch(f"/api/attachments/{item['id']}", json={"category": "amt_lodging", "amount": "200"})
+    assert r.status_code == 200 and r.json()["status"] == "uploading"
+    assert amounts(c, ent["id"]) == ("0.00", "200.00", "0.00", "0.00", "200.00")
+    assert entry_state(c, ent["id"])[:2] == (1, True)
+    r = put(c, ent["id"], img("x"), att_id=item["id"], category="amt_transport", amount="100", kind="other")
+    assert r.status_code == 201
+    assert (r.json()["kind"], r.json()["category"], r.json()["amount"]) == ("invoice", "amt_lodging", "200.00")
+    assert amounts(c, ent["id"]) == ("0.00", "200.00", "0.00", "0.00", "200.00")
+    assert entry_state(c, ent["id"])[:2] == (0, False)
+
+
+def test_cross_tab_retry_does_not_overwrite(user_a):
+    """Codex 第 2 轮必须修 4（服务端这一半）：甲传上了没收到响应，乙改了金额，甲用同一个 id 重试——拿回的是乙改过的，
+    库里不变。客户端传完不再比对、不再 PATCH（uploadQueue 里去掉了 ensureFields），改动只由用户在那一行上发 PATCH。"""
+    c = user_a.client
+    item = plan_item(amount="100")
+    ent = new_entry(c, planned_attachments=[item])
+    put_ok(c, ent["id"], img("x"), att_id=item["id"])
+    assert new_client_for(user_a).patch(f"/api/attachments/{item['id']}", json={"amount": "150"}).status_code == 200
+    r = put(c, ent["id"], img("x"), att_id=item["id"], category="amt_transport", amount="100")
+    assert r.status_code == 200 and r.json()["amount"] == "150.00"
+    assert amounts(c, ent["id"])[4] == "150.00"
+
+
+def test_abandon_uploads(user_a, files_dir):
+    """「先不传了」：给了 id 就去掉这几张（传没传上都去掉、记取消标记，迟到的上传 409）；不给 id 去掉所有还没传完的。"""
+    c = user_a.client
+    keep, lost, never, other_tab = (plan_item(amount=x) for x in ("10", "20", "30", "40"))
+    ent = new_entry(c, planned_attachments=[keep, lost, never, other_tab])
+    put_ok(c, ent["id"], img("k"), att_id=keep["id"])
+    put_ok(c, ent["id"], img("l"), att_id=lost["id"])  # 其实存上了，客户端没收到响应
+    r = c.post(f"/api/entries/{ent['id']}/abandon-uploads", json={"ids": [lost["id"], never["id"]]})
+    assert r.status_code == 200 and (r.json()["uploading_count"], r.json()["total"]) == (1, "50.00")
+    assert put(c, ent["id"], img("n"), att_id=never["id"]).json()["error"] == "cancelled"
+    assert len(stored_files(files_dir)) == 1
+    # 不给 id：去掉别的标签页、上次留下的没传完的
+    r = c.post(f"/api/entries/{ent['id']}/abandon-uploads", json={})
+    assert (r.json()["uploading_count"], r.json()["pending"], r.json()["total"]) == (0, False, "10.00")
+    assert [x["id"] for x in c.get(f"/api/entries/{ent['id']}").json()["attachments"]] == [keep["id"]]
+
+
+def test_planned_validation_and_isolation(user_a, user_b):
+    c = user_a.client
+    ent = new_entry(c)
+    url = f"/api/entries/{ent['id']}"
+    assert (
+        c.post(f"{url}/planned-attachments", json={"items": [plan_item(category=None, amount="5")]}).status_code == 422
+    )
+    assert c.post(f"{url}/planned-attachments", json={"items": [plan_item() for _ in range(51)]}).status_code == 422
+    assert_cross_user_404(user_b.client, "POST", f"{url}/planned-attachments", json={"items": [plan_item()]})
+    assert_cross_user_404(user_b.client, "POST", f"{url}/abandon-uploads", json={})
+    # 乙拿甲的附件 id 登记到自己的记账上：409，不动甲的
+    att = put_ok(c, ent["id"], img("a"), category="amt_office", amount="10")
+    mine_b = new_entry(user_b.client)
+    r = user_b.client.post(
+        f"/api/entries/{mine_b['id']}/planned-attachments", json={"items": [plan_item(att_id=att["id"])]}
+    )
+    assert r.status_code == 409
+    # 同一个 id 登记到自己的另一笔：409
+    other = new_entry(c)
+    assert (
+        c.post(
+            f"/api/entries/{other['id']}/planned-attachments", json={"items": [plan_item(att_id=att["id"])]}
+        ).status_code
+        == 409
+    )
+    assert amounts(c, ent["id"])[3] == "10.00"
+    # 手填的记账也能登记（金额不记在附件上），一样待补到传完
+    man = new_entry(c, mode="manual", amt_office="10", planned_attachments=[plan_item()])
+    js = c.get(f"/api/entries/{man['id']}").json()
+    assert (js["pending_reason"], js["amt_office"], js["attachments"][0]["amount"]) == ("uploading", "10.00", None)
+
+
+def test_plan_upload_abandon_concurrently_stay_consistent(user_a):
+    """登记、上传、放弃、PATCH 同时打到同一笔：不死锁、不 500；最后 uploading_count = 库里 uploading 行数，
+    金额 = 库里各附件金额之和（派生值都在锁着记账时按行重算）。"""
+    c = user_a.client
+    ent = new_entry(c)
+    planned = [plan_item(amount=str(i + 1)) for i in range(6)]
+    c.post(f"/api/entries/{ent['id']}/planned-attachments", json={"items": planned})
+    barrier = threading.Barrier(10, timeout=10)
+
+    def run(i, barrier=barrier):
+        cl = new_client_for(user_a)
+        barrier.wait()
+        if i < 6:
+            return put(cl, ent["id"], img(f"p{i}"), att_id=planned[i]["id"]).status_code
+        if i < 8:
+            return cl.post(
+                f"/api/entries/{ent['id']}/planned-attachments", json={"items": [plan_item(amount="7")]}
+            ).status_code
+        if i == 8:
+            return cl.post(f"/api/entries/{ent['id']}/abandon-uploads", json={"ids": [planned[0]["id"]]}).status_code
+        return cl.patch(f"/api/attachments/{planned[1]['id']}", json={"amount": "50"}).status_code
+
+    with ThreadPoolExecutor(10) as ex:
+        codes = list(ex.map(run, range(10)))
+    assert all(x in (200, 201, 409) for x in codes), codes
+    with db.tx() as conn:
+        rows = conn.execute(sa.select(db.attachments).where(db.attachments.c.entry_id == uuid.UUID(ent["id"]))).all()
+        e = conn.execute(sa.select(db.entries).where(db.entries.c.id == uuid.UUID(ent["id"]))).one()
+    assert e.uploading_count == sum(1 for x in rows if x.status == "uploading")
+    assert e.amt_transport == sum((x.amount for x in rows if x.amount is not None), Decimal(0))
+    assert planned[0]["id"] not in {str(x.id) for x in rows}

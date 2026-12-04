@@ -119,7 +119,12 @@ def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData
     if car_ids:
         owners.append(a.c.car_trip_id.in_(car_ids))
     atts = (
-        conn.execute(sa.select(a).where(a.c.user_id == user_id, sa.or_(*owners)).order_by(a.c.created_at, a.c.id)).all()
+        conn.execute(
+            # 只要文件已存好的（还没传完的那笔是待补，本来也不在 entry_ids 里）
+            sa.select(a)
+            .where(a.c.user_id == user_id, sa.or_(*owners), a.c.status == "stored")
+            .order_by(a.c.created_at, a.c.id)
+        ).all()
         if owners
         else []
     )

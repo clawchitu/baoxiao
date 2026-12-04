@@ -22,6 +22,7 @@ import {
   AMOUNT_FIELDS,
   AMOUNT_LABELS,
   CATEGORY_SHORT,
+  abandonUploads,
   invalidateLedger,
   newId,
   parseInvoiceQueued,
@@ -49,7 +50,7 @@ import { FieldError, Input, Label } from '@/components/ui/input'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
 import { centsToString, formatMoney, parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, plannedOf, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 type Mode = 'trip' | 'local'
@@ -161,16 +162,22 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   // 手填记账的四个框
   const parsed = useMemo(() => Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parseAmount(draft.amounts[f])])) as Record<AmountField, ReturnType<typeof parseAmount>>, [draft.amounts])
+  // 还在本机、服务端还没有那一行的（没登记、或刚登记页面还没刷新到）
+  const localItems = useMemo(() => {
+    const onServer = new Set((server?.attachments ?? []).map((a) => a.id))
+    return queue.items.filter((p) => !onServer.has(p.attId))
+  }, [server, queue.items])
   // 按附件汇总：服务端重算的 amt_*（存过的）+ 还没传上的那几张（预览），整数分相加
   const sums = useMemo(() => {
     const out = Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, priced ? cents(server?.[f]) : parsed[f].ok ? (parsed[f] as { cents: number }).cents : 0])) as Record<AmountField, number>
-    if (priced) for (const p of queue.items) out[p.category] += cents(amountValue(p.amount))
+    // 已登记到服务端的（含没传完的 uploading 行）服务端已经算进 amt_* 了；只加还在本机、没登记的
+    if (priced) for (const p of localItems) out[p.category] += cents(amountValue(p.amount))
     return out
-  }, [priced, server, parsed, queue.items])
+  }, [priced, server, parsed, localItems])
   const totalCents = AMOUNT_FIELDS.reduce((s, f) => s + sums[f], 0)
   // 没金额的发票（标红的）：已传的按服务端，待传的按框里的
   const unpriced = priced
-    ? (server?.attachments ?? []).filter((a) => a.kind === 'invoice' && !a.amount).length + queue.items.filter((p) => p.kind === 'invoice' && !amountValue(p.amount)).length
+    ? (server?.attachments ?? []).filter((a) => a.kind === 'invoice' && !a.amount).length + localItems.filter((p) => p.kind === 'invoice' && !amountValue(p.amount)).length
     : 0
   const pendingSave = totalCents === 0 || unpriced > 0
 
@@ -326,8 +333,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     const snapshot = draft
     // 从开始存到附件传完、跳走之前一直锁住表单：这期间改的内容不会被丢掉（PR #6 Codex 第 2 轮必须修）
     setWorking(true)
-    save.mutate(input, {
+    // 要传的附件和记账一起登记（同一个事务，PR-N Codex 第 2 轮）：存好之后、传完之前关掉页面，这一笔也是待补「附件没传完」
+    const toPlan = queue.items.filter((x) => !x.planned && x.status !== 'parsing')
+    save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, priced)) } : input, {
       onSuccess: async (entry) => {
+        queue.markPlanned(toPlan.map((x) => x.key))
         setSaved(true)
         setSavedInput(input)
         setBaseline(JSON.stringify(snapshot))
@@ -380,31 +390,32 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       finish(draftRef.current)
       return setWorking(false)
     }
-    // 放弃没传上的：逐张去掉，再告诉服务端「没有没传完的了」。哪一步不成都留在页面上（这一笔照旧是待补，不会少算钱进结算）
-    for (const it of queue.items.filter((x) => x.status === 'failed')) {
-      if (!(await queue.discard(it.key))) {
-        toast.error('没传上的那几张去不掉，请检查网络后再试')
+    // 放弃没传上的：一个请求去掉它们（服务端其实存上的也删、记取消标记）。不成就留在页面上（这一笔照旧是待补，不会少算钱进结算）
+    const gone = queue.items.filter((x) => x.status === 'failed')
+    if (gone.length) {
+      try {
+        await abandonUploads(entryId, gone.map((x) => x.attId))
+      } catch (e) {
+        toast.error(`没传上的那几张去不掉（${errorMessage(e)}），请再点一次`)
         return setWorking(false)
       }
-    }
-    try {
-      await queue.declare(entryId)
-    } catch (e) {
-      toast.error(`${errorMessage(e)}，请再点一次`)
-      return setWorking(false)
+      for (const it of gone) queue.remove(it.key)
+      await invalidateLedger(qc)
     }
     toast.success(savedMessage())
     leave(afterSave ?? destination(draft))
     setWorking(false)
   }
 
-  // 上次有附件没传完（关了页面、网断了）：服务端还记着，这一笔是待补。能重新选文件传，或确认不传了
-  const staleOpen = !afterSave && !busy && queue.items.length === 0 ? (server?.uploads_open ?? 0) : 0
+  // 服务端登记了、这台设备上没有在传的（上次关了页面、网断了，或别的标签页正在传）：这一笔是待补。
+  // 能在这里删掉单张，或确认这几张都不传了（按已传上的算）
+  const staleIds = (server?.attachments ?? []).filter((a) => a.status === 'uploading' && !queue.items.some((p) => p.attId === a.id)).map((a) => a.id)
+  const staleOpen = !afterSave && !busy ? staleIds.length : 0
   const [clearing, setClearing] = useState(false)
   const clearStale = async () => {
     setClearing(true)
     try {
-      await queue.declare(entryId)
+      await abandonUploads(entryId, staleIds)
       await invalidateLedger(qc)
     } catch (e) {
       toast.error(errorMessage(e))
@@ -506,7 +517,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         <FieldError message={errors.attachments} />
         {staleOpen > 0 && (
           <div role="alert" className={cn('mt-2', WARN)} data-testid="uploads-stale">
-            上次有 {staleOpen} 张附件没传完，这一笔先算待补。重新选文件传上；不传了就点
+            有 {staleOpen} 张附件没传完（上次没传完，或别的页面正在传），这一笔先算待补。可以删掉重新选文件；不传了就点
             <Button variant="ghost" size="sm" className="ml-1 underline" disabled={clearing} onClick={() => void clearStale()} data-testid="uploads-stale-clear">
               不传了，按已传上的算
             </Button>
