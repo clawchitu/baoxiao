@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
-import { deleteOnServer, editable, needsPlan, plannedOf, planItems, removable, rowPatch, serialRunner, stateAfterPlanError, uploadable, uploadAmount, uploadFailure, type PendingFile } from './uploadQueue'
+import { deleteOnServer, editable, needsPlan, plannedOf, planItems, removable, rowPatch, serialRunner, stateAfterPlanError, statesAfterPlanError, uploadable, uploadAmount, uploadFailure, type PendingFile } from './uploadQueue'
 
 const want = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780', amountSource: 'parsed' as const }
 
@@ -177,6 +177,44 @@ describe('登记请求在路上时（PR-N Codex 第 3 轮）：这几行不能�
       const a = q.xs[0]
       expect([a.planState, a.status, editable(a), removable(a), deleteOnServer({ ...a, fatal: true }), needsPlan(a)]).toEqual(['unknown', 'failed', false, true, true, true])
     }
-    expect(stateAfterPlanError(new ApiError(409, 'id_conflict', 'x'))).toBeUndefined()
+    expect(stateAfterPlanError(new ApiError(409, 'id_conflict', 'x'), undefined)).toBeUndefined()
+  })
+
+  // PR-N Codex 第 4 轮：4xx 只说明「这一次」没提交；之前那次结果不明的请求可能已经登记上了（再登记同一个 id 是空操作），
+  // 所以之前就是 unknown 的行不能因为后面一次 4xx（比如超过 50 张的 422）回到本机可改——改了也到不了服务端
+  const err422 = () => new ApiError(422, 'invalid', '一次最多登记 50 张')
+  const net = () => new Error('网络断了')
+  /** 本机删除被拦：只能按附件 id 在服务端删（deleteOnServer），不论这一张是不是 fatal */
+  const localDeleteBlocked = (a: PendingFile) => deleteOnServer(a) && deleteOnServer({ ...a, fatal: true })
+
+  it('结果不明的行 + 下一次 422：仍是 unknown——不能改、不能只在本机删（按 id 在服务端删），下次登记再带上', async () => {
+    const { q, update } = queueOf([item('a')])
+    expect(await planItems(q.xs, true, () => Promise.reject(net()), update)).toBe(false)
+    expect(q.xs[0].planState).toBe('unknown')
+    // 重试：又登记一次，这次被明确拒了
+    const retry = q.xs.filter((x) => needsPlan(x)).map((x) => ({ ...x, status: 'waiting' as const }))
+    expect(await planItems(retry, true, () => Promise.reject(err422()), update)).toBe(false)
+    const a = q.xs[0]
+    expect([a.planState, a.status, editable(a), localDeleteBlocked(a), needsPlan(a)]).toEqual(['unknown', 'failed', false, true, true])
+  })
+
+  it('从没发出过的行 + 422：服务端没登记，回到本机可改、可在本机删', async () => {
+    const { q, update } = queueOf([item('a')])
+    expect(await planItems(q.xs, true, () => Promise.reject(err422()), update)).toBe(false)
+    const a = q.xs[0]
+    expect([a.planState, a.status, editable(a), removable(a), deleteOnServer({ ...a, fatal: true }), needsPlan(a)]).toEqual([undefined, 'failed', true, true, false, true])
+  })
+
+  it('同一次请求里两种行混在一起 + 422：之前结果不明的仍是 unknown，从没发出过的回到本机', async () => {
+    const { q, update } = queueOf([{ ...item('old'), planState: 'unknown' }, item('new')])
+    expect(await planItems(q.xs, true, () => Promise.reject(err422()), update)).toBe(false)
+    const [old, fresh] = q.xs
+    expect([old.planState, editable(old), localDeleteBlocked(old)]).toEqual(['unknown', false, true])
+    expect([fresh.planState, editable(fresh), deleteOnServer({ ...fresh, fatal: true })]).toEqual([undefined, true, false])
+    // 保存记账时随记账一起登记（EntryPage 的 failPlan）用的是同一个口径
+    const after = statesAfterPlanError(new Map([['old', 'unknown'], ['new', undefined]]), err422())
+    expect([...after]).toEqual([['old', 'unknown'], ['new', undefined]])
+    // 没收到明确答复：两种都算 unknown
+    expect([...statesAfterPlanError(new Map([['old', 'unknown'], ['new', undefined]]), net())]).toEqual([['old', 'unknown'], ['new', 'unknown']])
   })
 })

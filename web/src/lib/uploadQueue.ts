@@ -154,7 +154,7 @@ export function uploadable(p: Pick<PendingFile, 'status' | 'planState'>): boolea
  * 不成标 failed（没开始传，点重试会重新登记；没收到明确答复的标 unknown，仍锁着）。update 改队列；返回成没成。
  */
 export async function planItems(
-  todo: Pick<PendingFile, 'key' | 'attId' | 'file' | 'kind' | 'category' | 'amount' | 'amountSource'>[],
+  todo: Pick<PendingFile, 'key' | 'attId' | 'file' | 'kind' | 'category' | 'amount' | 'amountSource' | 'planState'>[],
   priced: boolean,
   send: (items: PlannedAttachment[]) => Promise<unknown>,
   update: (fn: (xs: PendingFile[]) => PendingFile[]) => void,
