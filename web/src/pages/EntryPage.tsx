@@ -50,7 +50,7 @@ import { FieldError, Input, Label } from '@/components/ui/input'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
 import { centsToString, formatMoney, parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, needsPlan, plannedOf, stateAfterPlanError, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, needsPlan, plannedOf, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 type Mode = 'trip' | 'local'
@@ -347,6 +347,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     // 要传的附件和记账一起登记（同一个事务，PR-N Codex 第 2 轮）：存好之后、传完之前关掉页面，这一笔也是待补「附件没传完」
     const toPlan = queue.items.filter((x) => needsPlan(x) && x.status !== 'parsing')
     const planKeys = toPlan.map((x) => x.key)
+    const planBefore = new Map(toPlan.map((x) => [x.key, x.planState]))
     // 请求带走了这时的类别、金额：落定之前这几行不能改、不能删（Codex 第 3 轮）
     queue.setPlanState(planKeys, 'planning')
     save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, priced)) } : input, {
@@ -362,8 +363,9 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         setWorking(false)
       },
       onError: (e) => {
-        // 明确被拒：这几张也就没登记（同一个事务），解锁、照旧是本机的；没收到明确答复：可能已经登记了，仍锁着，下次保存再带上
-        queue.setPlanState(planKeys, stateAfterPlanError(e))
+        // 明确被拒：这次没登记（同一个事务）——从没发出过的解锁、照旧是本机的，之前就结果不明的仍锁着（Codex 第 4 轮）；
+        // 没收到明确答复：可能已经登记了，仍锁着，下次保存再带上
+        queue.failPlan(planBefore, e)
         setWorking(false)
         if (isApiError(e, 422) && e.fields.length) {
           const f = errorField(e.fields, priced)

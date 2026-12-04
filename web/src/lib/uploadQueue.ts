@@ -128,9 +128,20 @@ export function needsPlan(p: Pick<PendingFile, 'planState'>): boolean {
   return p.planState === undefined || p.planState === 'unknown'
 }
 
-/** 登记失败之后这几行的状态：明确被拒（4xx，服务端那个事务没做）回到本机；没收到明确答复的算 unknown */
-export function stateAfterPlanError(e: unknown): PendingFile['planState'] {
+/**
+ * 登记失败之后这一行的状态。prev：这次请求发出前它的状态。
+ * - 没收到明确答复（断网、5xx）：unknown；
+ * - 明确被拒（4xx）：只说明「这一次」没提交。这次之前从没发出过的回到本机；之前就结果不明（unknown）的仍是 unknown——
+ *   之前那次可能已经登记上了，服务端再登记同一个 id 是空操作，回到本机改的值就到不了服务端（PR-N Codex 第 4 轮）。
+ */
+export function stateAfterPlanError(e: unknown, prev: PendingFile['planState']): PendingFile['planState'] {
+  if (prev === 'unknown') return 'unknown'
   return isApiError(e) && e.status >= 400 && e.status < 500 ? undefined : 'unknown'
+}
+
+/** 一次登记请求失败后，这几行各自的新状态（before：请求发出前各自的状态） */
+export function statesAfterPlanError(before: Map<string, PendingFile['planState']>, e: unknown): Map<string, PendingFile['planState']> {
+  return new Map([...before].map(([key, prev]) => [key, stateAfterPlanError(e, prev)]))
 }
 
 /** 现在能开始传的：在等的、登记请求不在路上的（在路上的等它落定，由发起的那一方接着传） */
@@ -150,14 +161,15 @@ export async function planItems(
 ): Promise<boolean> {
   if (!todo.length) return true
   const keys = new Set(todo.map((x) => x.key))
+  const before = new Map(todo.map((x) => [x.key, x.planState]))
   const payload = todo.map((x) => plannedOf(x, priced))
   update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState: 'planning' } : x)))
   try {
     await send(payload)
   } catch (e) {
     const error = `${errorMessage(e)}，没开始传`
-    const planState = stateAfterPlanError(e)
-    update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState, status: 'failed', error, progress: 0 } : x)))
+    const after = statesAfterPlanError(before, e)
+    update((xs) => xs.map((x) => (after.has(x.key) ? { ...x, planState: after.get(x.key), status: 'failed', error, progress: 0 } : x)))
     return false
   }
   update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState: 'planned' } : x)))
@@ -300,6 +312,14 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     (keys: string[], planState: PendingFile['planState']) => update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, planState } : x))),
     [update],
   )
+  /** 保存请求失败：各行按发出前的状态落定（statesAfterPlanError） */
+  const failPlan = useCallback(
+    (before: Map<string, PendingFile['planState']>, e: unknown) => {
+      const after = statesAfterPlanError(before, e)
+      update((xs) => xs.map((x) => (after.has(x.key) ? { ...x, planState: after.get(x.key) } : x)))
+    },
+    [update],
+  )
 
   /** 记账的附件：还没登记的（等着传的、上次登记失败的）先登记，登记不上就不传——不然只传上一部分时这一笔会按一部分进结算 */
   const planWaiting = useCallback(
@@ -364,7 +384,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [update],
   )
 
-  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, setPlanState }
+  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, setPlanState, failPlan }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>
