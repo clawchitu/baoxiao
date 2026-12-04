@@ -50,7 +50,7 @@ import { FieldError, Input, Label } from '@/components/ui/input'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
 import { centsToString, formatMoney, parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, plannedOf, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, needsPlan, plannedOf, stateAfterPlanError, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 type Mode = 'trip' | 'local'
@@ -65,6 +65,17 @@ type Draft = {
 type Errors = Partial<Record<'trip_id' | 'client' | 'date' | 'description' | 'amounts' | 'attachments' | AmountField, string>>
 
 const EMPTY_AMOUNTS: Record<AmountField, string> = { amt_transport: '', amt_lodging: '', amt_entertain: '', amt_office: '' }
+
+/**
+ * 服务端 422 指出的字段 → 页面上显示错误的位置（PR-N Opus 第 3 轮建议 1：不能悄悄失败）。
+ * 附件登记的问题（一次超过 50 张、某张类别 / 金额不对）显示在附件下面；按附件汇总时某一列加起来太大（amt_*）
+ * 显示在金额下面（四个框是只读的，没有各自的错误位置）；手填的记账和其余照字段名（不变）。
+ */
+function errorField(fields: string[], priced: boolean): keyof Errors {
+  if (fields.some((f) => f === 'planned_attachments' || f === 'category' || f === 'amount')) return 'attachments'
+  if (fields.length > 1 || (priced && fields.some((f) => f.startsWith('amt_')))) return 'amounts'
+  return fields[0] as keyof Errors
+}
 
 /** 金额字符串 → 整数分（服务端给的 "1557.00"、用户填的都走 parseAmount，不用浮点） */
 function cents(v: string | null | undefined): number {
@@ -334,10 +345,13 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     // 从开始存到附件传完、跳走之前一直锁住表单：这期间改的内容不会被丢掉（PR #6 Codex 第 2 轮必须修）
     setWorking(true)
     // 要传的附件和记账一起登记（同一个事务，PR-N Codex 第 2 轮）：存好之后、传完之前关掉页面，这一笔也是待补「附件没传完」
-    const toPlan = queue.items.filter((x) => !x.planned && x.status !== 'parsing')
+    const toPlan = queue.items.filter((x) => needsPlan(x) && x.status !== 'parsing')
+    const planKeys = toPlan.map((x) => x.key)
+    // 请求带走了这时的类别、金额：落定之前这几行不能改、不能删（Codex 第 3 轮）
+    queue.setPlanState(planKeys, 'planning')
     save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, priced)) } : input, {
       onSuccess: async (entry) => {
-        queue.markPlanned(toPlan.map((x) => x.key))
+        queue.setPlanState(planKeys, 'planned')
         setSaved(true)
         setSavedInput(input)
         setBaseline(JSON.stringify(snapshot))
@@ -348,9 +362,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         setWorking(false)
       },
       onError: (e) => {
+        // 明确被拒：这几张也就没登记（同一个事务），解锁、照旧是本机的；没收到明确答复：可能已经登记了，仍锁着，下次保存再带上
+        queue.setPlanState(planKeys, stateAfterPlanError(e))
         setWorking(false)
         if (isApiError(e, 422) && e.fields.length) {
-          const f = e.fields.length > 1 ? 'amounts' : (e.fields[0] as keyof Errors)
+          const f = errorField(e.fields, priced)
           setErrors({ [f]: e.message })
         }
       },
@@ -365,7 +381,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     try {
       await save.mutateAsync(input)
     } catch (e) {
-      if (isApiError(e, 422) && e.fields.length) setErrors({ [e.fields.length > 1 ? 'amounts' : (e.fields[0] as keyof Errors)]: e.message })
+      if (isApiError(e, 422) && e.fields.length) setErrors({ [errorField(e.fields, priced)]: e.message })
       return null
     }
     setSavedInput(input)

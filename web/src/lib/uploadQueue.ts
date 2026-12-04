@@ -49,8 +49,14 @@ export interface PendingFile {
   error?: string
   /** 换成别的格式也传不了（类型不对、太大），重试没用 */
   fatal?: boolean
-  /** 已经在服务端登记了（有那一行，status uploading）：类别、金额、类型改它要走 PATCH */
-  planned?: boolean
+  /**
+   * 在服务端登记的情况（PR-N Codex 第 2、3 轮）。没有 = 还只在本机，类别、金额、类型在本机改。
+   * - planning：登记请求在路上，请求已经带走了这时的值：不能改、不能删，等它落定；
+   * - unknown：登记请求没收到明确答复（断网、5xx），服务端可能已经有那一行：照样不能在本机改，删要按附件 id 删，
+   *   下次登记（保存、重试）再带上它（服务端已有就什么都不做）；
+   * - planned：服务端有那一行（status uploading）：改它走那一行的 PATCH，传的时候服务端只填文件。
+   */
+  planState?: 'planning' | 'unknown' | 'planned'
   preview?: string
 }
 
@@ -100,6 +106,62 @@ export function plannedOf(p: Pick<PendingFile, 'attId' | 'file' | 'kind' | 'cate
   if (!priced) return base
   const { category, amount, amountSource } = uploadAmount(p)
   return { ...base, category, ...(amount ? { amount, amount_source: amountSource } : {}) }
+}
+
+/** 本机这一行的类别、金额、类型还能不能在本机改：在传、已登记（改走服务端那一行的 PATCH）、登记请求在路上都不能 */
+export function editable(p: Pick<PendingFile, 'status' | 'planState'>): boolean {
+  return p.status !== 'uploading' && !p.planState
+}
+
+/** 能不能点 × 去掉：在传、登记请求在路上（登记成不成还不知道，去掉了服务端可能留下一行没人传的）都不能，等它落定 */
+export function removable(p: Pick<PendingFile, 'status' | 'planState'>): boolean {
+  return p.status !== 'uploading' && p.planState !== 'planning'
+}
+
+/** 去掉时要不要按附件 id 在服务端删一次（记取消标记）：服务端可能有那一行（登记过、登记结果不明、没传上但可能其实存上了） */
+export function deleteOnServer(p: Pick<PendingFile, 'status' | 'planState' | 'fatal'>): boolean {
+  return p.planState === 'planned' || p.planState === 'unknown' || (p.status === 'failed' && !p.fatal)
+}
+
+/** 还要登记的（保存时随记账带上、或开始传之前先登记）：没登记过的、上次结果不明的；在路上的不重复发 */
+export function needsPlan(p: Pick<PendingFile, 'planState'>): boolean {
+  return p.planState === undefined || p.planState === 'unknown'
+}
+
+/** 登记失败之后这几行的状态：明确被拒（4xx，服务端那个事务没做）回到本机；没收到明确答复的算 unknown */
+export function stateAfterPlanError(e: unknown): PendingFile['planState'] {
+  return isApiError(e) && e.status >= 400 && e.status < 500 ? undefined : 'unknown'
+}
+
+/** 现在能开始传的：在等的、登记请求不在路上的（在路上的等它落定，由发起的那一方接着传） */
+export function uploadable(p: Pick<PendingFile, 'status' | 'planState'>): boolean {
+  return p.status === 'waiting' && p.planState !== 'planning'
+}
+
+/**
+ * 登记这几张（PR-N Codex 第 3 轮）：请求发出前标 planning（界面锁住这几行的改和删），成了标 planned，
+ * 不成标 failed（没开始传，点重试会重新登记；没收到明确答复的标 unknown，仍锁着）。update 改队列；返回成没成。
+ */
+export async function planItems(
+  todo: Pick<PendingFile, 'key' | 'attId' | 'file' | 'kind' | 'category' | 'amount' | 'amountSource'>[],
+  priced: boolean,
+  send: (items: PlannedAttachment[]) => Promise<unknown>,
+  update: (fn: (xs: PendingFile[]) => PendingFile[]) => void,
+): Promise<boolean> {
+  if (!todo.length) return true
+  const keys = new Set(todo.map((x) => x.key))
+  const payload = todo.map((x) => plannedOf(x, priced))
+  update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState: 'planning' } : x)))
+  try {
+    await send(payload)
+  } catch (e) {
+    const error = `${errorMessage(e)}，没开始传`
+    const planState = stateAfterPlanError(e)
+    update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState, status: 'failed', error, progress: 0 } : x)))
+    return false
+  }
+  update((xs) => xs.map((x) => (keys.has(x.key) ? { ...x, planState: 'planned' } : x)))
+  return true
 }
 
 /**
@@ -196,11 +258,16 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [update],
   )
 
-  const setKind = useCallback((key: string, kind: AttachmentKind) => patch(key, { kind }), [patch])
+  /** 只改还能在本机改的（editable）：登记请求在路上、已登记的不改本机这份（改了也到不了服务端） */
+  const patchEditable = useCallback(
+    (key: string, p: Partial<PendingFile>) => update((xs) => xs.map((x) => (x.key === key && editable(x) ? { ...x, ...p } : x))),
+    [update],
+  )
+  const setKind = useCallback((key: string, kind: AttachmentKind) => patchEditable(key, { kind }), [patchEditable])
   /** 改类别 / 金额（用户手改的来源一律 manual） */
   const setFields = useCallback(
-    (key: string, p: Partial<Pick<PendingFile, 'category' | 'amount' | 'amountSource'>>) => patch(key, p),
-    [patch],
+    (key: string, p: Partial<Pick<PendingFile, 'category' | 'amount' | 'amountSource'>>) => patchEditable(key, p),
+    [patchEditable],
   )
 
   /**
@@ -210,9 +277,9 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
   const discard = useCallback(
     async (key: string): Promise<boolean> => {
       const it = ref.current.find((x) => x.key === key)
-      if (!it || it.status === 'uploading') return false
+      if (!it || !removable(it)) return false
       // 登记过的（服务端有那一行）、或没传上但可能其实存上了的：按附件 id 删一次（同时记取消标记）
-      if (it.planned || (it.status === 'failed' && !it.fatal)) {
+      if (deleteOnServer(it)) {
         patch(key, { error: '正在删除…' })
         try {
           await deleteAttachment(it.attId)
@@ -228,37 +295,27 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [patch, remove, qc],
   )
 
-  /** 这几张已经随保存记账一起登记过了 */
-  const markPlanned = useCallback(
-    (keys: string[]) => update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, planned: true } : x))),
+  /** 保存记账（随记账一起登记）的请求发出前 / 落定后设这几行的登记状态（见 planState） */
+  const setPlanState = useCallback(
+    (keys: string[], planState: PendingFile['planState']) => update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, planState } : x))),
     [update],
   )
 
   /** 记账的附件：还没登记的（等着传的、上次登记失败的）先登记，登记不上就不传——不然只传上一部分时这一笔会按一部分进结算 */
   const planWaiting = useCallback(
     async (ownerId: string): Promise<boolean> => {
-      const todo = ref.current.filter((x) => x.status === 'waiting' && !x.planned)
-      if (!todo.length) return true
-      try {
-        await planAttachments(ownerId, todo.map((x) => plannedOf(x, priced)))
-      } catch (e) {
-        const keys = todo.map((x) => x.key)
-        const error = `${errorMessage(e)}，没开始传`
-        update((xs) => xs.map((x) => (keys.includes(x.key) ? { ...x, status: 'failed', error, progress: 0 } : x)))
-        return false
-      }
-      markPlanned(todo.map((x) => x.key))
-      return true
+      const todo = ref.current.filter((x) => x.status === 'waiting' && needsPlan(x))
+      return planItems(todo, priced, (items) => planAttachments(ownerId, items), update)
     },
-    [priced, update, markPlanned],
+    [priced, update],
   )
 
   /** 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试。
    *  记账的附件每张开始传之前都已登记（planWaiting），服务端那一行在文件传上来之前让这一笔保持待补。 */
   const drain = useCallback(
     async (ownerId: string): Promise<void> => {
-      for (let next = ref.current.find((x) => x.status === 'waiting'); next; next = ref.current.find((x) => x.status === 'waiting')) {
-        if (owner === 'entry' && !next.planned) {
+      for (let next = ref.current.find(uploadable); next; next = ref.current.find(uploadable)) {
+        if (owner === 'entry' && next.planState !== 'planned') {
           await planWaiting(ownerId)
           continue
         }
@@ -290,7 +347,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
   )
 
   /** 传完所有在等的，返回还没传上的张数。已经有一轮在跑时等它跑完再接着传（serialRunner）。drain 不会变，只建一次 */
-  const hasWaiting = useCallback(() => ref.current.some((x) => x.status === 'waiting'), [])
+  const hasWaiting = useCallback(() => ref.current.some(uploadable), [])
   const countFailed = useCallback(() => ref.current.filter((x) => x.status === 'failed').length, [])
   const runner = useRef<((ownerId: string) => Promise<number>) | null>(null)
   const run = useCallback(
@@ -307,7 +364,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [update],
   )
 
-  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, markPlanned }
+  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, setPlanState }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>

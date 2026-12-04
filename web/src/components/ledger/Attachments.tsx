@@ -28,7 +28,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
 import { parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, rowPatch, type PendingFile, type RowSync, type UploadQueue } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, editable, removable, rowPatch, type PendingFile, type RowSync, type UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 const KIND_LABEL: Record<AttachmentKind | 'nav', string> = { invoice: '发票', other: '凭证', nav: '导航截图' }
@@ -113,7 +113,7 @@ export function AttachmentPanel({
         src: p.preview,
         kind: a.kind,
         pending: p,
-        onRemove: p.status === 'uploading' ? undefined : () => removeQueued(p),
+        onRemove: removable(p) ? () => removeQueued(p) : undefined,
       }
     if (a.status === 'uploading')
       // 别的标签页正在传、或上次关掉页面没传完的：没有文件，只能删掉（或在那边传完）
@@ -191,7 +191,7 @@ export function AttachmentPanel({
               category={p.category}
               amount={p.amount}
               parsing={p.status === 'parsing'}
-              disabled={disabled || p.status === 'uploading' || !!p.planned}
+              disabled={disabled || !editable(p)}
               notes={notes?.(p.attId)}
               onCategory={(category) => queue.setFields(p.key, { category })}
               onAmount={(amount) => queue.setFields(p.key, { amount, amountSource: 'manual' })}
@@ -204,8 +204,8 @@ export function AttachmentPanel({
                 src={p.preview}
                 kind={p.kind}
                 pending={p}
-                onToggle={p.status === 'uploading' || p.planned ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-                onRemove={p.status === 'uploading' ? undefined : () => removeQueued(p)}
+                onToggle={editable(p) ? () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice') : undefined}
+                onRemove={removable(p) ? () => removeQueued(p) : undefined}
               />
             </AmountRow>
           ))}
@@ -231,8 +231,8 @@ export function AttachmentPanel({
               src={p.preview}
               kind={p.kind}
               pending={p}
-              onToggle={p.status === 'uploading' || p.planned ? undefined : () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice')}
-              onRemove={p.status === 'uploading' ? undefined : () => removeQueued(p)}
+              onToggle={editable(p) ? () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice') : undefined}
+              onRemove={removable(p) ? () => removeQueued(p) : undefined}
             />
           ))}
         </div>

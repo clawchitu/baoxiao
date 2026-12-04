@@ -239,3 +239,55 @@ test('金额填错（12.345）拦住保存；已传那张的改动存不上就�
   const t = (await (await page.request.get(`/api/trips/${trip.id}`)).json()) as { totals: { expense: string; pending_count: number; invoice_count: number } }
   expect([t.totals.expense, t.totals.pending_count, t.totals.invoice_count]).toEqual(['20.00', 1, 0])
 })
+
+test('保存被拒（422）明说：一次超过 50 张显示在附件下面；某一列加起来太大显示在金额下面（Opus 第 3 轮建议 1）', async ({ page }, info) => {
+  test.skip(info.project.name.startsWith('mobile'), '电脑视口一条就够')
+  await login(page, phone(info.project.name, 6))
+  await page.goto('/new?mode=local&date=2026-11-20')
+  await page.getByLabel('客户').fill('超量公司')
+  const files = Array.from({ length: 51 }, (_, i) => ({ name: `p${i}.png`, mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from(String(i))]) }))
+  await page.getByTestId('pick-desk').setInputFiles(files)
+  await expect(page.getByTestId('att-row')).toHaveCount(51)
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText('一次最多 50 张')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '记一笔' })).toBeVisible()
+  // 去掉一张，再让两张凭证的交通费加起来超过上限
+  await page.getByRole('button', { name: '删除 p50.png' }).click()
+  await expect(page.getByTestId('att-row')).toHaveCount(50)
+  await fillRow(page.getByTestId('att-row').nth(0), '交通费', '99999999')
+  await fillRow(page.getByTestId('att-row').nth(1), '交通费', '99999999')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText('这一笔的交通费加起来太大了')).toBeVisible()
+  // 两次都被拒、整个事务没做：这一笔没建出来，附件也没登记；表单还在，能接着改
+  expect(await localEntries(page, '超量公司')).toEqual([])
+  await expect(page.getByTestId('att-row').nth(1).getByLabel('金额', { exact: true })).toBeEnabled()
+})
+
+test('改一笔时选了文件、登记请求还在路上：这一行不能改金额类别、不能切换、不能删；登记回来后照常（Codex 第 3 轮）', async ({ page }, info) => {
+  test.skip(info.project.name.startsWith('mobile'), '电脑视口一条就够')
+  await login(page, phone(info.project.name, 7))
+  const W = { 'X-Requested-With': 'baoxiao' }
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '登记中公司', date: '2026-11-20', amount_mode: 'attachments' } })
+  const { id } = (await r.json()) as { id: string }
+  let release!: () => void
+  const held = new Promise<void>((res) => (release = res))
+  await page.route('**/planned-attachments', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.goto(`/entries/${id}`)
+  await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
+  await page.getByTestId('pick-desk').setInputFiles({ name: '凭证.png', mimeType: 'image/png', buffer: PNG })
+  const row = page.getByTestId('att-row')
+  await expect(row).toHaveCount(1)
+  await expect(row.getByLabel('金额', { exact: true })).toBeDisabled()
+  await expect(row.getByLabel('类别')).toBeDisabled()
+  await expect(row.getByRole('button', { name: /点一下改成发票/ })).toBeDisabled()
+  await expect(row.getByRole('button', { name: /^删除/ })).toHaveCount(0)
+  release()
+  await expect(page.getByTestId('thumb-pending')).toHaveCount(0) // 传上了
+  await fillRow(row, '招待费', '20')
+  await expect(page.getByTestId('sum-total')).toHaveText('¥20.00')
+  await expect.poll(async () => (await localEntries(page, '登记中公司'))[0]?.total).toBe('20.00')
+  await expect(row.getByRole('button', { name: /^删除/ })).toHaveCount(1)
+})

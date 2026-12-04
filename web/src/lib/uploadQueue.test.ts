@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
-import { plannedOf, rowPatch, serialRunner, uploadAmount, uploadFailure } from './uploadQueue'
+import { deleteOnServer, editable, needsPlan, plannedOf, planItems, removable, rowPatch, serialRunner, stateAfterPlanError, uploadable, uploadAmount, uploadFailure, type PendingFile } from './uploadQueue'
 
 const want = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780', amountSource: 'parsed' as const }
 
@@ -116,5 +116,67 @@ describe('uploadFailure：哪些没传上是重试也没用的', () => {
   it('格式不对、太大：fatal', () => {
     expect(uploadFailure(new ApiError(415, 'unsupported', 'x')).fatal).toBe(true)
     expect(uploadFailure(new ApiError(413, 'too_large', 'x')).fatal).toBe(true)
+  })
+})
+
+describe('登记请求在路上时（PR-N Codex 第 3 轮）：这几行不能改、不能删，落定后再说', () => {
+  const file = new File(['x'], '票.pdf', { type: 'application/pdf' })
+  const item = (key: string): PendingFile => ({
+    key,
+    attId: `att-${key}`,
+    file,
+    kind: 'invoice',
+    status: 'waiting',
+    category: 'amt_transport',
+    amount: '100',
+    amountSource: 'manual',
+    progress: 0,
+  })
+  /** 模拟队列：update 改数组 */
+  function queueOf(xs: PendingFile[]) {
+    const q = { xs }
+    return { q, update: (fn: (xs: PendingFile[]) => PendingFile[]) => (q.xs = fn(q.xs)) }
+  }
+  function deferred() {
+    let resolve!: () => void
+    let reject!: (e: unknown) => void
+    const promise = new Promise<void>((res, rej) => ((resolve = res), (reject = rej)))
+    return { promise, resolve, reject }
+  }
+
+  it('请求发出后、回来前：不能改（必须修 1）、不能删（必须修 2）、不会再发一次、也不开始传；成了才算登记，改走服务端那一行', async () => {
+    const { q, update } = queueOf([item('a'), item('b')])
+    const d = deferred()
+    const sent: unknown[] = []
+    const done = planItems([q.xs[0]], true, (items) => (sent.push(items), d.promise), update)
+    const a = () => q.xs.find((x) => x.key === 'a')!
+    expect(a().planState).toBe('planning')
+    expect([editable(a()), removable(a()), needsPlan(a()), uploadable(a())]).toEqual([false, false, false, false])
+    expect(sent).toEqual([[{ id: 'att-a', kind: 'invoice', orig_name: '票.pdf', category: 'amt_transport', amount: '100.00', amount_source: 'manual' }]])
+    // 没在登记的那张照常
+    expect([editable(q.xs[1]), removable(q.xs[1])]).toEqual([true, true])
+    d.resolve()
+    expect(await done).toBe(true)
+    expect(a().planState).toBe('planned')
+    // 登记了：本机不改（改走那一行的 PATCH），能删（按附件 id 在服务端删），能传
+    expect([editable(a()), removable(a()), deleteOnServer(a()), uploadable(a())]).toEqual([false, true, true, true])
+  })
+
+  it('明确被拒（4xx）：服务端没登记，解锁、照旧是本机的，重试会重新登记', async () => {
+    const { q, update } = queueOf([item('a')])
+    const ok = await planItems(q.xs, true, () => Promise.reject(new ApiError(422, 'invalid', '金额太大了')), update)
+    expect(ok).toBe(false)
+    expect([q.xs[0].planState, q.xs[0].status, editable(q.xs[0]), deleteOnServer({ ...q.xs[0], fatal: true })]).toEqual([undefined, 'failed', true, false])
+    expect(needsPlan(q.xs[0])).toBe(true)
+  })
+
+  it('没收到明确答复（断网、5xx）：服务端可能已经登记了——仍锁着不让改，删要按 id 在服务端删，下次登记再带上', async () => {
+    for (const err of [new Error('网络断了'), new ApiError(502, 'server', '服务器出错')]) {
+      const { q, update } = queueOf([item('a')])
+      expect(await planItems(q.xs, true, () => Promise.reject(err), update)).toBe(false)
+      const a = q.xs[0]
+      expect([a.planState, a.status, editable(a), removable(a), deleteOnServer({ ...a, fatal: true }), needsPlan(a)]).toEqual(['unknown', 'failed', false, true, true, true])
+    }
+    expect(stateAfterPlanError(new ApiError(409, 'id_conflict', 'x'))).toBeUndefined()
   })
 })
