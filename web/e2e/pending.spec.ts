@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { createAdmin } from './cli'
+import { fillRow } from './helpers'
 
 const PASSWORD = 'e2e-password-1'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64')
@@ -58,7 +59,8 @@ test('不填金额存为待补，结算页提示、确认后生成，补上金�
   await page.goto(`/settle/${month}`)
   await page.getByTestId('pending-note').getByRole('link', { name: /待补公司/ }).click()
   await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
-  await page.getByLabel('办公费').fill('20')
+  // 金额记在那张照片上（PR-N）：填了类别和金额就计入
+  await fillRow(page.getByTestId('att-row'), '办公费', '20')
   await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥20.00')
   await page.getByTestId('save-entry').click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
@@ -67,7 +69,7 @@ test('不填金额存为待补，结算页提示、确认后生成，补上金�
   await expect(page.getByTestId('pending-note')).toHaveCount(0)
 })
 
-test('选 PDF 电子发票自动填表；同一张再传提示「已经传过」', async ({ page }, info) => {
+test('选 PDF 电子发票：金额和类别写到这张发票上；同一张再传提示「已经传过」', async ({ page }, info) => {
   test.skip(!info.project.name.startsWith('mobile'), '手机视口一条就够')
   const link = createAdmin('13800001202', '测试员')
   await page.goto(link.replace(/^https?:\/\/[^/]+/, ''))
@@ -82,8 +84,9 @@ test('选 PDF 电子发票自动填表；同一张再传提示「已经传过」
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('发票测试公司')
   await page.getByTestId('pick-pdf').setInputFiles(pdf)
-  await expect(page.getByTestId('invoice-filled')).toContainText('住宿费 ¥285.15')
-  await expect(page.getByLabel('住宿费')).toHaveValue('285.15')
+  await expect(page.getByTestId('invoice-filled')).toContainText('住宿 ¥285.15')
+  await expect(page.getByTestId('sum-amt_lodging')).toHaveText('285.15')
+  await expect(page.getByTestId('att-row').getByLabel('类别')).toHaveValue('amt_lodging')
   await expect(page.locator('#entry-date')).toHaveValue('2026-11-23')
   await expect(page.getByTestId('invoice-mismatch')).toHaveCount(0)
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-invoice-autofill.png`, fullPage: true })

@@ -163,6 +163,7 @@ export function AttachmentPanel({
               category={p.category}
               amount={p.amount}
               parsing={p.status === 'parsing'}
+              disabled={disabled || p.status === 'uploading'}
               notes={notes?.(p.attId)}
               onCategory={(category) => queue.setFields(p.key, { category })}
               onAmount={(amount) => queue.setFields(p.key, { amount, amountSource: 'manual' })}
@@ -389,27 +390,32 @@ export function NavPanel({
 function SavedRow({ att, notes, disabled, children }: { att: Attachment; notes?: ReactNode; disabled: boolean; children: ReactNode }) {
   const patch = usePatchAttachment()
   const [amount, setAmount] = useState(att.amount ?? '')
-  const [shown, setShown] = useState(att.amount)
-  if (shown !== att.amount) {
-    setShown(att.amount)
+  const [category, setCategory] = useState<AmountField>(att.category ?? FALLBACK_CATEGORY)
+  const [shown, setShown] = useState({ amount: att.amount, category: att.category })
+  if (shown.amount !== att.amount || shown.category !== att.category) {
+    setShown({ amount: att.amount, category: att.category })
     setAmount(att.amount ?? '')
+    setCategory(att.category ?? FALLBACK_CATEGORY)
   }
   const kind = att.kind === 'nav' ? 'other' : att.kind
   const commit = () => {
     const v = amountValue(amount)
     if (!parseAmount(amount).ok || v === (att.amount ?? '')) return
-    patch.mutate({ id: att.id, amount: v, ...(v ? { category: att.category ?? FALLBACK_CATEGORY, amount_source: 'manual' as const } : {}) })
+    patch.mutate({ id: att.id, amount: v, ...(v ? { category, amount_source: 'manual' as const } : {}) })
   }
   return (
     <AmountRow
       kind={kind}
-      category={att.category ?? FALLBACK_CATEGORY}
+      category={category}
       amount={amount}
       saved={att.amount ?? ''}
       disabled={disabled || patch.isPending}
       error={patch.isError ? '没存上，请重试' : undefined}
       notes={notes}
-      onCategory={(category) => patch.mutate({ id: att.id, category })}
+      onCategory={(c) => {
+        setCategory(c)
+        patch.mutate({ id: att.id, category: c })
+      }}
       onAmount={setAmount}
       onCommit={commit}
     >

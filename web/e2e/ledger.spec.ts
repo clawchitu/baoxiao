@@ -5,6 +5,7 @@
  */
 import { expect, test, type Page } from '@playwright/test'
 import { createAdmin } from './cli'
+import { addVoucher, fillRow } from './helpers'
 
 const PASSWORD = 'e2e-password-1'
 
@@ -65,14 +66,7 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await expect(page.getByRole('heading', { name: '记一笔' })).toBeVisible()
   await expect(page.getByLabel('记到哪个行程')).toHaveValue(/.+/)
   await expect(page.getByLabel('日期')).toHaveValue(today)
-  await page.getByLabel('交通费').fill('128.5')
-  await page.getByLabel('住宿费').fill('３６０') // 全角也认
-  await page.getByLabel('摘要（可不填）').fill('售后')
-  await page.getByLabel('招待费').fill('1.005')
-  await page.getByTestId('save-entry').click()
-  await expect(page.getByText('招待费最多两位小数')).toBeVisible()
-  await page.getByLabel('招待费').fill('')
-  await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥488.50')
+  // 金额记在每张发票 / 凭证上，四个框只读 = 各类之和（PR-N）
   if (isMobile) {
     await page.getByTestId('pick-album').setInputFiles({ name: '出租车发票.png', mimeType: 'image/png', buffer: PNG })
     await page.getByTestId('pick-pdf').setInputFiles({ name: '电子发票.pdf', mimeType: 'application/pdf', buffer: PDF })
@@ -88,6 +82,24 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   const photo = page.getByTestId('thumb-pending').filter({ hasNotText: 'PDF' }).getByRole('button', { name: /凭证，点一下改成发票/ })
   await expect(photo).toHaveText('这是发票')
   await photo.click()
+  const rows = page.getByTestId('att-row')
+  const photoRow = rows.filter({ hasNotText: 'PDF' })
+  const pdfRow = rows.filter({ hasText: 'PDF' })
+  // 这个 PDF 认不出金额：标红，按钮「先存为待补」
+  await expect(pdfRow.getByTestId('att-no-amount')).toBeVisible()
+  await expect(photoRow.getByTestId('att-no-amount')).toBeVisible()
+  await expect(page.getByTestId('save-entry')).toHaveText('先存为待补')
+  await fillRow(photoRow, '交通费', '128.5')
+  await page.getByLabel('摘要（可不填）').fill('售后')
+  await pdfRow.getByLabel('类别').selectOption({ label: '住宿费' })
+  await pdfRow.getByLabel('金额', { exact: true }).fill('1.005')
+  await expect(pdfRow.getByText('金额最多两位小数')).toBeVisible()
+  await expect(page.getByTestId('save-entry')).toHaveText('先存为待补')
+  await pdfRow.getByLabel('金额', { exact: true }).fill('３６０') // 全角也认
+  await expect(page.getByTestId('att-no-amount')).toHaveCount(0)
+  await expect(page.getByTestId('sum-amt_transport')).toHaveText('128.50')
+  await expect(page.getByTestId('sum-amt_lodging')).toHaveText('360.00')
+  await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥488.50')
   await page.screenshot({ path: `${shots}-entry-new.png`, fullPage: true })
   await page.getByTestId('save-entry').click()
 
@@ -99,7 +111,7 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   // 3. 记第二笔（出发那天，招待）
   await page.getByRole('link', { name: '给这个行程记一笔' }).first().click()
   await page.getByLabel('日期').fill(start)
-  await page.getByLabel('招待费').fill('86')
+  await addVoucher(page, '招待费', '86')
   await page.getByLabel('摘要（可不填）').fill('客户餐')
   await page.getByTestId('save-entry').click()
   await expect(page.getByRole('heading', { name: '南京江宁' })).toBeVisible()
@@ -127,10 +139,10 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   // 5. 本地记一笔，带一张凭证；第一次上传断网（L6-11）：记账已存上，提示「1 张没传上」，点重试后只有一张
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('无锡测试公司')
-  await page.getByLabel('办公费').fill('12.3')
   const receipt = { name: '付款截图.png', mimeType: 'image/png', buffer: PNG }
   if (isMobile) await page.getByTestId('pick-camera').setInputFiles(receipt)
   else await page.getByTestId('pick-desk').setInputFiles(receipt)
+  await fillRow(page.getByTestId('att-row'), '办公费', '12.3')
   let failOnce = true
   // 第一次：请求到了服务端、文件其实存上了，但手机没收到响应（最难缠的断网时机）；重试用同一个附件 id，不会多一张
   await page.route('**/api/entries/*/attachments?*', async (route) => {

@@ -7,6 +7,7 @@
  */
 import { expect, test, type Page } from '@playwright/test'
 import { createAdmin } from './cli'
+import { addVoucher, fillRow } from './helpers'
 
 const PASSWORD = 'e2e-password-1'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==', 'base64')
@@ -33,12 +34,12 @@ async function signUp(page: Page, project: string, n: number) {
 async function saveWithLostUpload(page: Page, isMobile: boolean): Promise<string> {
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('探针公司')
-  await page.getByLabel('办公费').fill('12.30')
   const file = { name: 'fp.png', mimeType: 'image/png', buffer: PNG }
   if (isMobile) await page.getByTestId('pick-album').setInputFiles(file)
   else await page.getByTestId('pick-desk').setInputFiles(file)
-  // 图片默认算其他凭证；拍的是纸质发票，点「这是发票」
+  // 图片默认算其他凭证；拍的是纸质发票，点「这是发票」；金额记在这张上（PR-N）
   await page.getByTestId('thumb-pending').getByRole('button', { name: /凭证，点一下改成发票/ }).click()
+  await fillRow(page.getByTestId('att-row'), '办公费', '12.30')
   let failOnce = true
   let entryId = ''
   await page.route('**/api/entries/*/attachments?*', async (route) => {
@@ -64,7 +65,7 @@ test('没传上后切成凭证、改金额，再点重试：库里是凭证、�
   await signUp(page, info.project.name, 1)
   const id = await saveWithLostUpload(page, info.project.name.startsWith('mobile'))
   await page.getByTestId('thumb-pending').getByRole('button', { name: /发票，点一下改成凭证/ }).click()
-  await page.getByLabel('办公费').fill('99')
+  await fillRow(page.getByTestId('att-row'), '办公费', '99')
   await page.getByRole('button', { name: '重试上传' }).click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
   const e = await entry(page, id)
@@ -73,13 +74,14 @@ test('没传上后切成凭证、改金额，再点重试：库里是凭证、�
   expect(e.invoice_count).toBe(0)
 })
 
-test('没传上后改金额，点「先不传了」：改过的金额也存上', async ({ page }, info) => {
+test('没传上后改摘要，点「先不传了」：改过的内容也存上', async ({ page }, info) => {
   await signUp(page, info.project.name, 2)
   const id = await saveWithLostUpload(page, info.project.name.startsWith('mobile'))
-  await page.getByLabel('办公费').fill('45.6')
+  await page.getByLabel('摘要（可不填）').fill('改过的摘要')
   await page.getByRole('button', { name: '先不传了' }).click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
-  expect((await entry(page, id)).amt_office).toBe('45.60')
+  const e = (await (await page.request.get(`/api/entries/${id}`)).json()) as { description: string; amt_office: string }
+  expect([e.description, e.amt_office]).toEqual(['改过的摘要', '12.30'])
 })
 
 test('去掉「没传上」的那张：服务端其实存上的那张也删掉', async ({ page }, info) => {
@@ -136,7 +138,7 @@ test('重试上传进行中：表单锁住，改不了也就丢不了（PR #6 Co
   const h = await hold(page, '**/api/entries/*/attachments?*')
   await page.getByRole('button', { name: '重试上传' }).click()
   await h.arrived
-  await expect(page.getByLabel('办公费')).toBeDisabled()
+  await expect(page.getByTestId('att-row').getByLabel('金额', { exact: true })).toBeDisabled()
   await expect(page.getByLabel('客户')).toBeDisabled()
   await expect(page.getByRole('button', { name: '完成' })).toBeDisabled()
   h.release()
@@ -148,11 +150,11 @@ test('第一次保存的请求还没回来：表单锁住', async ({ page }, inf
   await signUp(page, info.project.name, 6)
   await page.goto('/new?mode=local')
   await page.getByLabel('客户').fill('探针公司')
-  await page.getByLabel('办公费').fill('12.30')
+  await addVoucher(page, '办公费', '12.30')
   const h = await hold(page, '**/api/entries', 'POST')
   await page.getByTestId('save-entry').click()
   await h.arrived
-  await expect(page.getByLabel('办公费')).toBeDisabled()
+  await expect(page.getByLabel('摘要（可不填）')).toBeDisabled()
   await expect(page.getByTestId('save-entry')).toBeDisabled()
   h.release()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
