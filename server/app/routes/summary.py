@@ -42,7 +42,8 @@ def summary(user: Me, month: str | None = None) -> dict:
                         e.c.trip_id,
                         sa.func.sum(e.c.amt_transport + e.c.amt_lodging + e.c.amt_entertain + e.c.amt_office),
                     )
-                    .where(e.c.user_id == user.id, e.c.trip_id.in_([x.id for x in ongoing]))
+                    # 和行程页、结算同一口径：待补的不算进「已记」
+                    .where(e.c.user_id == user.id, e.c.trip_id.in_([x.id for x in ongoing]), ledger.not_pending())
                     .group_by(e.c.trip_id)
                 ).all()
             )

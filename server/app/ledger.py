@@ -150,6 +150,11 @@ def entry_total(e) -> Decimal:
     return sum((getattr(e, f) for f in AMOUNT_FIELDS), ZERO)
 
 
+def is_pending(e) -> bool:
+    """这一笔是不是待补（和 not_pending 同一口径）：四项金额都是 0，或有发票没填金额。"""
+    return entry_total(e) == 0 or e.unpriced_count > 0
+
+
 def not_pending():
     """SQL 条件：不是「待补」——至少一项金额 > 0，并且没有缺金额的发票（PR-N：unpriced_count = 0）。
     待补的记账不进 build_rows（结算、导出、统计、首页合计），它的发票也就不计数、不打包；不会出现只算了一部分的记账。"""
@@ -256,7 +261,7 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
         "date": e.date.isoformat(),
         **{f: money_str(getattr(e, f)) for f in AMOUNT_FIELDS},
         "total": money_str(entry_total(e)),
-        "pending": entry_total(e) == 0 or e.unpriced_count > 0,
+        "pending": is_pending(e),
         "amount_mode": e.amount_mode,
         "unpriced_count": e.unpriced_count,
         "description": e.description,
@@ -269,10 +274,16 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
 
 
 def totals_json(entries: Iterable, counts: dict) -> dict:
-    """一组记账的四类小计、费用合计、发票和凭证张数（Decimal 累加）。"""
+    """一组记账的四类小计、费用合计、发票和凭证张数（Decimal 累加）。
+
+    和结算同一口径（PR-N）：待补的记账不算进金额和张数，只数笔数（pending_count），页面另外提示「另有 N 笔待补」。
+    不然有一张发票没填金额的那笔会按已填的部分算进合计，和结算出来的对不上。"""
     sums = dict.fromkeys(AMOUNT_FIELDS, ZERO)
-    inv = oth = 0
+    inv = oth = pending = 0
     for e in entries:
+        if is_pending(e):
+            pending += 1
+            continue
         for f in AMOUNT_FIELDS:
             sums[f] += getattr(e, f)
         c = counts.get(e.id, (0, 0))
@@ -283,6 +294,7 @@ def totals_json(entries: Iterable, counts: dict) -> dict:
         "expense": money_str(sum(sums.values(), ZERO)),
         "invoice_count": inv,
         "other_count": oth,
+        "pending_count": pending,
     }
 
 

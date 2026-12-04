@@ -3,6 +3,7 @@
  * 一次多选的发票全部进同一笔；每张发票自己的类别和金额，四个框 = 各类之和；认不出金额的标红、这一笔算待补。
  * 真票已脱敏（server/tests/fixtures/invoice_real_*.pdf）；其余是合成的（server/tests/invoice_fixtures.py，虚构数据）。
  */
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { createAdmin } from './cli'
@@ -190,4 +191,51 @@ test('一个 PDF 里多张票、识别失败：明说、标红，能自己填；
   await page.getByTestId('save-entry').click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
   expect(brief((await localEntries(page, '杂项公司'))[0])).toBe('0.00 285.15 0.00 0.00 285.15 1')
+})
+
+test('金额填错（12.345）拦住保存；已传那张的改动存不上就停在页面；行程页合计不算待补那笔、另提示', async ({ page }, info) => {
+  test.skip(info.project.name.startsWith('mobile'), '电脑视口一条就够')
+  await login(page, phone(info.project.name, 5))
+  const W = { 'X-Requested-With': 'baoxiao' }
+  const trip = (await (
+    await page.request.post('/api/trips', { headers: W, data: { id: randomUUID(), region: '核对地', start_date: '2026-11-02', end_date: '2026-11-03' } })
+  ).json()) as { id: string }
+
+  // 1. 待传的凭证金额填错：不能当成没填悄悄存掉
+  await page.goto(`/new?mode=trip&trip=${trip.id}&date=2026-11-02`)
+  const row = await addVoucher(page, '交通费', '12.345')
+  await expect(row).toContainText('金额最多两位小数')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText('有附件的金额填得不对（最多两位小数），改好再保存')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '记一笔' })).toBeVisible()
+  await fillRow(row, '交通费', '12.34')
+  await page.getByTestId('save-entry').click()
+  await expect(page).toHaveURL(new RegExp(`/trips/${trip.id}$`))
+
+  // 2. 改一笔：已传那张填错拦住；改动存不上（PATCH 失败）提示、留在页面，好了再点保存才存上
+  await page.getByRole('link', { name: /改这笔/ }).first().click()
+  await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
+  const saved = page.getByTestId('att-row')
+  await fillRow(saved, '交通费', '5.678')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText('有附件的金额填得不对（最多两位小数），改好再保存')).toBeVisible()
+  await page.route('**/api/attachments/*', (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, body: '' }) : route.continue()))
+  await saved.getByLabel('金额', { exact: true }).fill('20')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByText(/有 1 张的类别或金额没存上/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: '改一笔' })).toBeVisible()
+  await page.unroute('**/api/attachments/*')
+  await page.getByTestId('save-entry').click()
+  await expect(page).toHaveURL(new RegExp(`/trips/${trip.id}$`))
+
+  // 3. 再记一笔：一张凭证 50 + 一张认不出金额的发票 → 待补；行程页合计只算 20，另提示 1 笔待补
+  await page.goto(`/new?mode=trip&trip=${trip.id}&date=2026-11-03`)
+  await addVoucher(page, '住宿费', '50')
+  await page.getByTestId('pick-desk').setInputFiles(NO_AMOUNT)
+  await expect(page.getByTestId('att-no-amount')).toBeVisible()
+  await page.getByTestId('save-entry').click()
+  await expect(page).toHaveURL(new RegExp(`/trips/${trip.id}$`))
+  await expect(page.getByTestId('pending-count').first()).toHaveText('另有 1 笔待补（不算进合计）')
+  const t = (await (await page.request.get(`/api/trips/${trip.id}`)).json()) as { totals: { expense: string; pending_count: number; invoice_count: number } }
+  expect([t.totals.expense, t.totals.pending_count, t.totals.invoice_count]).toEqual(['20.00', 1, 0])
 })

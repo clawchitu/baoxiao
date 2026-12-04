@@ -47,7 +47,7 @@ import { FieldError, Input, Label } from '@/components/ui/input'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
 import { centsToString, formatMoney, parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, useUploadQueue, type PendingFile } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, useUploadQueue, type PendingFile, type RowSync } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 type Mode = 'trip' | 'local'
@@ -59,7 +59,7 @@ type Draft = {
   amounts: Record<AmountField, string>
   description: string
 }
-type Errors = Partial<Record<'trip_id' | 'client' | 'date' | 'description' | 'amounts' | AmountField, string>>
+type Errors = Partial<Record<'trip_id' | 'client' | 'date' | 'description' | 'amounts' | 'attachments' | AmountField, string>>
 
 const EMPTY_AMOUNTS: Record<AmountField, string> = { amt_transport: '', amt_lodging: '', amt_entertain: '', amt_office: '' }
 
@@ -145,6 +145,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [delOpen, setDelOpen] = useState(false)
   const save = useSaveEntry(entryId, saved)
   const queue = useUploadQueue('entry', priced)
+  // 已传的那几行（类别、金额框）：保存前查金额填得对不对、等它们的改动存完
+  const [rows] = useState<RowSync>(() => new Map())
   const readOnly = !!existing?.car_trip_id
   // 用户自己动过日期（点日子、改日期框）或已经按第一张发票填过：后面的发票不再改日期
   const dateTouched = useRef(false)
@@ -184,6 +186,9 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         if (!p.ok) errs[f] = `${AMOUNT_LABELS[f]}${p.error}`
       }
     if (draft.description.trim().length > 100) errs.description = '摘要最多 100 个字'
+    // 附件的金额填得不对（比如 12.345）：不能当成「没填」悄悄存掉，拦住让用户改
+    if (priced && (queue.items.some((p) => !parseAmount(p.amount).ok) || [...rows.values()].some((r) => r.invalid())))
+      errs.attachments = '有附件的金额填得不对（最多两位小数），改好再保存'
     setErrors(errs)
     if (Object.keys(errs).length) return null
     return {
@@ -195,6 +200,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       description: draft.description.trim(),
       amount_mode: priced ? 'attachments' : 'manual',
     }
+  }
+
+  /** 已传的那几行还没存完 / 没存上的改动：存掉。存不上提示、返回 false，停在页面上（不提示「已保存」） */
+  const flushRows = async (): Promise<boolean> => {
+    const results = await Promise.allSettled([...rows.values()].map((r) => r.flush()))
+    const bad = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (!bad.length) return true
+    toast.error(`有 ${bad.length} 张的类别或金额没存上（${errorMessage(bad[0].reason)}），请再点一次保存`)
+    return false
   }
 
   const parsing = queue.items.some((x) => x.status === 'parsing')
@@ -305,6 +319,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         setSaved(true)
         setSavedInput(input)
         setBaseline(JSON.stringify(snapshot))
+        if (!(await flushRows())) return setWorking(false)
         const failed = await queue.run(entry.id)
         if (failed === 0) return finish(snapshot)
         setAfterSave(destination(snapshot))
@@ -324,7 +339,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const persistEdits = async (): Promise<EntryInput | null> => {
     const input = validate()
     if (!input) return null
-    if (savedInput && sameInputs(input, savedInput)) return input
+    if (savedInput && sameInputs(input, savedInput)) return (await flushRows()) ? input : null
     try {
       await save.mutateAsync(input)
     } catch (e) {
@@ -333,11 +348,14 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     }
     setSavedInput(input)
     setBaseline(JSON.stringify(draftRef.current))
-    return input
+    return (await flushRows()) ? input : null
   }
 
+  // 没传上的里有发票、或填了金额的凭证：「先不传了」会让这一笔少算钱还照样进结算，只能重试或删掉那张（PR-N 自审建议 4）
+  const failedWithMoney = priced ? queue.items.filter((x) => x.status === 'failed' && (x.kind === 'invoice' || !!amountValue(x.amount))).length : 0
+
   const leaveAfterSave = async (retry: boolean) => {
-    if (busy) return
+    if (busy || (!retry && failedWithMoney)) return
     setWorking(true)
     const ok = await persistEdits()
     if (!ok) return setWorking(false)
@@ -442,7 +460,9 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           onRemoved={onRemoved}
           priced={priced}
           notes={(attId) => <InvoiceNotes p={parses[attId]} />}
+          rows={rows}
         />
+        <FieldError message={errors.attachments} />
         {notices.map((m, i) => (
           <p key={i} role="alert" className={cn('mt-2', WARN)} data-testid="invoice-dup-same">
             {m}
@@ -459,7 +479,16 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         {afterSave ? (
           <>
             <CardHint className="mb-2">记账已经存上了。这里改过的内容，点下面的按钮时会一起保存。</CardHint>
-            {queue.items.some((x) => x.status === 'failed') ? (
+            {failedWithMoney > 0 ? (
+              <>
+                <p role="alert" className={cn('mb-2', WARN)} data-testid="after-save-money">
+                  有 {failedWithMoney} 张发票（或带金额的凭证）没传上，不传这一笔会少算钱。请点重试；不要这张了就在上面把它删掉。
+                </p>
+                <Button block onClick={() => void leaveAfterSave(true)} disabled={busy} data-testid="after-save-retry">
+                  重试上传
+                </Button>
+              </>
+            ) : queue.items.some((x) => x.status === 'failed') ? (
               <div className="grid grid-cols-2 gap-2.5">
                 <Button variant="ghost" onClick={() => void leaveAfterSave(false)} disabled={busy} data-testid="after-save-skip">
                   先不传了

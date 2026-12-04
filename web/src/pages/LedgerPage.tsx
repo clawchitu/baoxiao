@@ -6,7 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useCarTrips } from '@/api/car'
 import { useEntries, useSummary, useTrips } from '@/api/ledger'
 import { Icon } from '@/components/Icons'
-import { AttachCounts, EntryLines, MonthPicker, Seg } from '@/components/ledger/Bits'
+import { AttachCounts, EntryLines, MonthPicker, PendingCount, Seg } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
 import { Badge } from '@/components/ui/badge'
@@ -86,6 +86,7 @@ function TripList() {
                     补贴 {formatMoney(t.subsidy)} · 计入 {monthShort(t.subsidy_month)}
                   </Badge>
                   <AttachCounts invoices={t.totals.invoice_count} others={t.totals.other_count} />
+                  <PendingCount n={t.totals.pending_count} />
                 </div>
               </Card>
             </Link>
@@ -132,6 +133,7 @@ function LocalList({ month, onMonth }: { month: string; onMonth: (m: string) => 
               <div className="flex items-center gap-2 border-t border-[#f3f4f6] px-4 pt-2.5 text-[13px] text-muted-foreground">
                 <Icon name="clip" size={18} />
                 <AttachCounts invoices={g.totals.invoice_count} others={g.totals.other_count} />
+                <PendingCount n={g.totals.pending_count} className="ml-auto" />
               </div>
             </Card>
           ))}

@@ -25,6 +25,9 @@ import { shrinkImage } from '@/lib/shrink'
 /** 发票类别认不出、凭证还没选类别时先放的那一栏（黄总 12/1：分类由财务核对，别让用户操心；点一下能改） */
 export const FALLBACK_CATEGORY: AmountField = 'amt_office'
 
+/** 服务端拒收、重试也没用的 409：同一笔里重复的发票、已经删掉的附件 id */
+const REFUSED = new Set(['duplicate_invoice', 'cancelled'])
+
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
 export interface PendingFile {
@@ -82,6 +85,23 @@ export function fieldsPatch(
   return Object.keys(p).length ? p : null
 }
 
+/** 页面保存前要查的、已传的每一行：金额填得对不对；把还没存完 / 没存上的改动存掉（失败抛错） */
+export type RowHandle = { invalid: () => boolean; flush: () => Promise<void> }
+export type RowSync = Map<string, RowHandle>
+
+/** 已传的那张框里的和服务端存下的不一样时要补的 PATCH；一样（或金额填得不对）返回 null */
+export function rowPatch(
+  amount: string,
+  category: AmountField,
+  att: Pick<Attachment, 'amount' | 'category'>,
+): AttachmentPatch | null {
+  if (!parseAmount(amount).ok) return null
+  const v = amountValue(amount)
+  if (v !== (att.amount ?? '')) return { amount: v, ...(v ? { category, amount_source: 'manual' as const } : {}) }
+  if (category !== (att.category ?? FALLBACK_CATEGORY)) return { category }
+  return null
+}
+
 /** 传完核对一次，不一样就 PATCH */
 export async function ensureFields(
   att: Pick<Attachment, 'id' | 'kind' | 'category' | 'amount'>,
@@ -91,6 +111,23 @@ export async function ensureFields(
 ): Promise<void> {
   const p = fieldsPatch(att, want, priced)
   if (p) await patch(att.id, p)
+}
+
+/**
+ * 一张没传上：提示什么、是不是重试也没用（fatal：只能删掉）。格式不对、太大，
+ * 还有服务端拒收的 409——这一笔里已经有同号的发票、这张已经删过——重试结果一样，不算「没传上、可以重试」。
+ */
+export function uploadFailure(e: unknown): { error: string; fatal: boolean } {
+  const refused = isApiError(e, 409) && REFUSED.has(e.code)
+  const fatal = (e as { fatal?: boolean }).fatal === true || isApiError(e, 415) || isApiError(e, 413) || refused
+  const error = isApiError(e, 415)
+    ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF、OFD；HEIC 请先转成 JPEG）'
+    : refused
+      ? `${errorMessage(e)}，请删掉这张`
+      : e instanceof Error && !isApiError(e)
+        ? e.message
+        : errorMessage(e)
+  return { error, fatal }
 }
 
 /**
@@ -225,13 +262,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
           remove(key)
           invalidateLedger(qc)
         } catch (e) {
-          const fatal = (e as { fatal?: boolean }).fatal === true || isApiError(e, 415) || isApiError(e, 413)
-          const message = isApiError(e, 415)
-            ? '这个格式传不了（只收 JPEG、PNG、WebP、PDF、OFD；HEIC 请先转成 JPEG）'
-            : e instanceof Error && !isApiError(e)
-              ? e.message
-              : errorMessage(e)
-          patch(key, { status: 'failed', error: message, fatal, progress: 0 })
+          patch(key, { status: 'failed', progress: 0, ...uploadFailure(e) })
         }
       }
     },

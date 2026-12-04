@@ -42,6 +42,8 @@ export interface Totals {
   expense: string
   invoice_count: number
   other_count: number
+  /** 待补的笔数：它们不算进上面的金额和张数（和结算同一口径） */
+  pending_count: number
 }
 
 export interface TripTotals extends Totals {

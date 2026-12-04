@@ -20,6 +20,7 @@ import {
   type AmountField,
   type Attachment,
   type AttachmentKind,
+  type AttachmentPatch,
 } from '@/api/ledger'
 import { Icon, type IconName } from '@/components/Icons'
 import { Button } from '@/components/ui/button'
@@ -27,7 +28,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
 import { parseAmount } from '@/lib/money'
-import { FALLBACK_CATEGORY, amountValue, type PendingFile, type UploadQueue } from '@/lib/uploadQueue'
+import { FALLBACK_CATEGORY, amountValue, rowPatch, type PendingFile, type RowSync, type UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
 
 const KIND_LABEL: Record<AttachmentKind | 'nav', string> = { invoice: '发票', other: '凭证', nav: '导航截图' }
@@ -44,7 +45,10 @@ export function AttachmentPanel({
   onRemoved,
   priced = false,
   notes,
+  rows,
 }: {
+  /** 已传的那几行登记在这里：页面保存前查有没有填错的金额、等还没存完的改动（PR-N 自审建议 1、2） */
+  rows?: RowSync
   /** 按附件汇总金额的记账：每张附件一行，带类别和金额 */
   priced?: boolean
   /** 这张附件（按附件 id）的识别提示 */
@@ -141,20 +145,23 @@ export function AttachmentPanel({
       {priced && (attachments.length > 0 || queue.items.length > 0) && (
         <div className="mt-3 space-y-2.5" data-testid="att-rows">
           {attachments.map((a) => (
-            <SavedRow key={a.id} att={a} notes={notes?.(a.id)} disabled={disabled}>
-              <Thumb
-                onOpen={setViewing}
-                name={a.orig_name}
-                pdf={isInvoiceDoc(a)}
-                ofd={isOfd(a)}
-                src={isInvoiceDoc(a) ? undefined : fileUrl(a.id)}
-                href={fileUrl(a.id)}
-                kind={a.kind}
-                busy={setKind.isPending && setKind.variables?.id === a.id}
-                onToggle={() => setKind.mutate({ id: a.id, kind: a.kind === 'invoice' ? 'other' : 'invoice' })}
-                onRemove={() => setToDelete(a)}
-              />
-            </SavedRow>
+            <SavedRow
+              key={a.id}
+              att={a}
+              notes={notes?.(a.id)}
+              disabled={disabled}
+              rows={rows}
+              thumb={{
+                onOpen: setViewing,
+                name: a.orig_name,
+                pdf: isInvoiceDoc(a),
+                ofd: isOfd(a),
+                src: isInvoiceDoc(a) ? undefined : fileUrl(a.id),
+                href: fileUrl(a.id),
+                kind: a.kind,
+                onRemove: () => setToDelete(a),
+              }}
+            />
           ))}
           {queue.items.map((p) => (
             <AmountRow
@@ -249,7 +256,7 @@ export function AttachmentPanel({
               </button>
             </>
           )}
-          {failed.some((x) => x.fatal) && <span className="block">格式不对或太大的传不了，请删掉换一张。</span>}
+          {failed.some((x) => x.fatal) && <span className="block">有的传不了（格式不对、太大，或这一笔里已经有这张发票），请删掉。</span>}
         </div>
       )}
 
@@ -386,8 +393,24 @@ export function NavPanel({
   )
 }
 
-/** 已传的那张：类别改了马上存；金额框离开（或回车）时存。服务端存下的值变了（别处改的、重算后），框里跟着换 */
-function SavedRow({ att, notes, disabled, children }: { att: Attachment; notes?: ReactNode; disabled: boolean; children: ReactNode }) {
+/**
+ * 已传的那张：类别、发票 / 凭证改了马上存；金额框离开（或回车）时存。服务端存下的值变了（别处改的、重算后），框里跟着换。
+ * 登记到 rows：页面点保存时先等这里还在路上的 PATCH，再把框里没存上的补存一次，存不上就停在页面上。
+ */
+function SavedRow({
+  att,
+  notes,
+  disabled,
+  rows,
+  thumb,
+}: {
+  att: Attachment
+  notes?: ReactNode
+  disabled: boolean
+  rows?: RowSync
+  /** 缩略图（发票 / 凭证切换由这一行自己存，和类别、金额走同一条 PATCH，保存时一起等） */
+  thumb: Omit<ThumbProps, 'busy' | 'onToggle'>
+}) {
   const patch = usePatchAttachment()
   const [amount, setAmount] = useState(att.amount ?? '')
   const [category, setCategory] = useState<AmountField>(att.category ?? FALLBACK_CATEGORY)
@@ -398,10 +421,49 @@ function SavedRow({ att, notes, disabled, children }: { att: Attachment; notes?:
     setCategory(att.category ?? FALLBACK_CATEGORY)
   }
   const kind = att.kind === 'nav' ? 'other' : att.kind
+
+  // 最新的框里内容和服务端那份（保存时从页面调 flush，读这里）；还在路上的 PATCH
+  const latest = useRef({ amount, category, att })
+  useEffect(() => {
+    latest.current = { amount, category, att }
+  })
+  const sending = useRef<Promise<unknown> | null>(null)
+  const send = (body: AttachmentPatch) => {
+    const p = patch.mutateAsync({ id: att.id, ...body })
+    sending.current = p
+    void p.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (sending.current === p) sending.current = null
+    })
+    return p
+  }
+  const sendRef = useRef(send)
+  useEffect(() => {
+    sendRef.current = send
+  })
+  useEffect(() => {
+    if (!rows) return
+    rows.set(att.id, {
+      invalid: () => !parseAmount(latest.current.amount).ok,
+      flush: async () => {
+        while (sending.current) await sending.current.catch(() => undefined)
+        const { amount: a, category: c, att: server } = latest.current
+        if (!parseAmount(a).ok) throw new Error('金额填得不对')
+        const body = rowPatch(a, c, server)
+        if (body) await sendRef.current(body)
+      },
+    })
+    return () => {
+      rows.delete(att.id)
+    }
+  }, [rows, att.id])
+
+  const toggle = () => void send({ kind: att.kind === 'invoice' ? 'other' : 'invoice' }).catch(() => undefined)
   const commit = () => {
-    const v = amountValue(amount)
-    if (!parseAmount(amount).ok || v === (att.amount ?? '')) return
-    patch.mutate({ id: att.id, amount: v, ...(v ? { category, amount_source: 'manual' as const } : {}) })
+    const body = rowPatch(amount, category, att)
+    if (body && body.amount !== undefined) void send(body).catch(() => undefined)
   }
   return (
     <AmountRow
@@ -414,12 +476,12 @@ function SavedRow({ att, notes, disabled, children }: { att: Attachment; notes?:
       notes={notes}
       onCategory={(c) => {
         setCategory(c)
-        patch.mutate({ id: att.id, category: c })
+        void send({ category: c }).catch(() => undefined)
       }}
       onAmount={setAmount}
       onCommit={commit}
     >
-      {children}
+      <Thumb {...thumb} busy={patch.isPending && patch.variables?.kind !== undefined} onToggle={toggle} />
     </AmountRow>
   )
 }
@@ -538,6 +600,20 @@ function PickButton({
   )
 }
 
+type ThumbProps = {
+  name: string
+  pdf: boolean
+  ofd?: boolean
+  src?: string
+  href?: string
+  kind: AttachmentKind | 'nav'
+  pending?: PendingFile
+  busy?: boolean
+  onToggle?: () => void
+  onRemove?: () => void
+  onOpen?: (s: ViewerSource) => void
+}
+
 function Thumb({
   name,
   pdf,
@@ -550,19 +626,7 @@ function Thumb({
   onToggle,
   onRemove,
   onOpen,
-}: {
-  name: string
-  pdf: boolean
-  ofd?: boolean
-  src?: string
-  href?: string
-  kind: AttachmentKind | 'nav'
-  pending?: PendingFile
-  busy?: boolean
-  onToggle?: () => void
-  onRemove?: () => void
-  onOpen?: (s: ViewerSource) => void
-}) {
+}: ThumbProps) {
   const ext = ofd ? 'OFD' : 'PDF'
   // 点缩略图全屏预览：已存好的用带登录的地址，刚选还没存的用本机文件（黄总 12/1）
   const source: ViewerSource | null = href ? { url: href, name, doc: pdf, ofd } : pending ? { file: pending.file, name, doc: pdf, ofd, unsaved: true } : null

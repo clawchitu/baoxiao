@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ensureFields, fieldsPatch, serialRunner, uploadAmount } from './uploadQueue'
+import { ApiError } from '@/api/client'
+import { ensureFields, fieldsPatch, rowPatch, serialRunner, uploadAmount, uploadFailure } from './uploadQueue'
 
 const want = { kind: 'invoice' as const, category: 'amt_transport' as const, amount: '780', amountSource: 'parsed' as const }
 
@@ -90,5 +91,38 @@ describe('serialRunner：一轮上传正在跑时，后来的 run 等它跑完�
     await tick()
     gates.shift()!()
     expect(await b).toBe(1)
+  })
+})
+
+describe('rowPatch：已传的那张框里改过的，保存前补存（PR-N 自审建议 1、2）', () => {
+  const att = { amount: '285.15', category: 'amt_lodging' as const }
+  it('一样就不发', () => {
+    expect(rowPatch('285.15', 'amt_lodging', att)).toBeNull()
+  })
+  it('金额改了：带上类别、来源 manual；清空只发金额', () => {
+    expect(rowPatch('300', 'amt_lodging', att)).toEqual({ amount: '300.00', category: 'amt_lodging', amount_source: 'manual' })
+    expect(rowPatch('', 'amt_lodging', att)).toEqual({ amount: '' })
+  })
+  it('只改了类别', () => {
+    expect(rowPatch('285.15', 'amt_office', att)).toEqual({ category: 'amt_office' })
+  })
+  it('金额填得不对（12.345）不发，由页面拦住', () => {
+    expect(rowPatch('12.345', 'amt_lodging', att)).toBeNull()
+  })
+})
+
+describe('uploadFailure：哪些没传上是重试也没用的', () => {
+  it('同一笔里重复的发票、已经删掉的那张：fatal，提示删掉', () => {
+    const dup = uploadFailure(new ApiError(409, 'duplicate_invoice', '这张发票这一笔里已经有了，不用再传'))
+    expect(dup).toEqual({ fatal: true, error: '这张发票这一笔里已经有了，不用再传，请删掉这张' })
+    expect(uploadFailure(new ApiError(409, 'cancelled', '这张已经删掉了')).fatal).toBe(true)
+  })
+  it('别的 409、网络错误可以重试', () => {
+    expect(uploadFailure(new ApiError(409, 'id_conflict', '冲突')).fatal).toBe(false)
+    expect(uploadFailure(new Error('网络断了'))).toEqual({ fatal: false, error: '网络断了' })
+  })
+  it('格式不对、太大：fatal', () => {
+    expect(uploadFailure(new ApiError(415, 'unsupported', 'x')).fatal).toBe(true)
+    expect(uploadFailure(new ApiError(413, 'too_large', 'x')).fatal).toBe(true)
   })
 })

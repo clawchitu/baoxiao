@@ -1,7 +1,7 @@
 /*
  * 弱网下的重试（PR #6 第 1 轮两路评审的复现，留作回归测试）：服务端其实存上了、手机没收到响应（route.fetch() 后 abort）。
  * 1. 附件没传上后：把缩略图从发票切成凭证、改了金额，再点「重试上传」→ 库里是凭证、金额是改后的。
- * 2. 同样情况点「先不传了」→ 改过的金额也存上。
+ * 2. 同样情况：发票（或带金额的凭证）没传上时不给「先不传了」（PR-N 自审建议 4）；改成不带金额的凭证后能先不传，改过的摘要也存上。
  * 3. 去掉那张「没传上」的缩略图 → 服务端那张也删掉（不再计入单据张数）。
  * 4. 新建行程的响应丢了，再点一次保存 → 只有一个行程。
  */
@@ -74,12 +74,19 @@ test('没传上后切成凭证、改金额，再点重试：库里是凭证、�
   expect(e.invoice_count).toBe(0)
 })
 
-test('没传上后改摘要，点「先不传了」：改过的内容也存上', async ({ page }, info) => {
+test('发票没传上：不给「先不传了」（会少算钱），只能重试或删掉；改成不带金额的凭证后才能先不传，改过的摘要也存上', async ({ page }, info) => {
   await signUp(page, info.project.name, 2)
   const id = await saveWithLostUpload(page, info.project.name.startsWith('mobile'))
+  await expect(page.getByTestId('after-save-money')).toContainText('有 1 张发票（或带金额的凭证）没传上')
+  await expect(page.getByRole('button', { name: '先不传了' })).toHaveCount(0)
+  await page.getByTestId('thumb-pending').getByRole('button', { name: /发票，点一下改成凭证/ }).click()
+  await expect(page.getByTestId('after-save-money')).toBeVisible() // 凭证还带着金额
+  await page.getByTestId('att-row').getByLabel('金额', { exact: true }).fill('')
+  await expect(page.getByTestId('after-save-money')).toHaveCount(0)
   await page.getByLabel('摘要（可不填）').fill('改过的摘要')
   await page.getByRole('button', { name: '先不传了' }).click()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  // 服务端其实存上了那张（响应丢了）：还是当初传上去的发票 12.30
   const e = (await (await page.request.get(`/api/entries/${id}`)).json()) as { description: string; amt_office: string }
   expect([e.description, e.amt_office]).toEqual(['改过的摘要', '12.30'])
 })

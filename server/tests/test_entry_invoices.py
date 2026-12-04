@@ -154,6 +154,29 @@ def test_invoice_without_amount_is_red_and_pending(user_a):
     assert js["pending"] is False and js["unpriced_count"] == 0 and js["total"] == "285.15"
 
 
+def test_totals_on_pages_skip_pending(user_a, fake_clock):
+    """行程页、记账列表、首页「已记」和结算同一口径：待补的那笔（有一张发票没金额）不算进金额和张数，只报笔数。"""
+    c = user_a.client
+    trip = new_trip(c, start="2026-11-28", end="2026-12-02")  # 今天 11/30 在行程里
+    done = new_entry(c, trip_id=trip["id"], date="2026-11-29")
+    put_ok(c, done["id"], img("a"), category="amt_lodging", amount="285.15")
+    half = new_entry(c, trip_id=trip["id"], date="2026-11-29")
+    put_ok(c, half["id"], img("b"), category="amt_transport", amount="780")
+    put_ok(c, half["id"], img("c"))  # 这张没金额：整笔待补
+
+    t = c.get(f"/api/trips/{trip['id']}").json()
+    assert (t["totals"]["expense"], t["totals"]["invoice_count"], t["totals"]["pending_count"]) == ("285.15", 1, 1)
+    assert [d["totals"]["expense"] for d in t["days"]] == ["285.15"]
+    assert {e["id"]: e["pending"] for e in t["days"][0]["entries"]} == {done["id"]: False, half["id"]: True}
+    (listed,) = [x for x in c.get("/api/trips").json()["trips"] if x["id"] == trip["id"]]
+    assert (listed["totals"]["expense"], listed["totals"]["pending_count"]) == ("285.15", 1)
+    led = c.get("/api/entries", params={"month": MONTH}).json()
+    assert (led["totals"]["expense"], led["totals"]["pending_count"]) == ("285.15", 1)
+    home = c.get("/api/summary", params={"month": MONTH}).json()
+    assert [x["expense_total"] for x in home["ongoing"]] == ["285.15"]
+    assert home["pending_count"] == 1
+
+
 def test_voucher_amount_optional(user_a):
     """凭证（照片、截图）：填了金额和类别就计入对应列；不填不计入、不标红。"""
     c = user_a.client
