@@ -11,6 +11,7 @@ import {
   invalidateLedger,
   newId,
   patchAttachment,
+  setUploadsOpen,
   uploadAttachment,
   type AmountField,
   type AmountSource,
@@ -85,11 +86,14 @@ export function fieldsPatch(
   return Object.keys(p).length ? p : null
 }
 
-/** 页面保存前要查的、已传的每一行：金额填得对不对；把还没存完 / 没存上的改动存掉（失败抛错） */
-export type RowHandle = { invalid: () => boolean; flush: () => Promise<void> }
+/** 页面保存前、离开前要查的、已传的每一行：金额填得对不对；有没有没存的改动（含还在路上的 PATCH）；把它们存掉（失败抛错） */
+export type RowHandle = { invalid: () => boolean; dirty: () => boolean; flush: () => Promise<void> }
 export type RowSync = Map<string, RowHandle>
 
-/** 已传的那张框里的和服务端存下的不一样时要补的 PATCH；一样（或金额填得不对）返回 null */
+/**
+ * 已传的那张框里的和服务端存下的不一样时要补的 PATCH，只带变了的字段（不会拿旧类别把刚改的类别改回去，PR-N Opus 建议 2）；
+ * 一样（或金额填得不对）返回 null。服务端这张还没有类别、又要记金额时，类别一起带上（有金额就得有类别）。
+ */
 export function rowPatch(
   amount: string,
   category: AmountField,
@@ -97,9 +101,13 @@ export function rowPatch(
 ): AttachmentPatch | null {
   if (!parseAmount(amount).ok) return null
   const v = amountValue(amount)
-  if (v !== (att.amount ?? '')) return { amount: v, ...(v ? { category, amount_source: 'manual' as const } : {}) }
-  if (category !== (att.category ?? FALLBACK_CATEGORY)) return { category }
-  return null
+  const p: AttachmentPatch = {}
+  if (v !== (att.amount ?? '')) {
+    p.amount = v
+    if (v) p.amount_source = 'manual'
+  }
+  if (category !== (att.category ?? FALLBACK_CATEGORY) || (p.amount && !att.category)) p.category = category
+  return Object.keys(p).length ? p : null
 }
 
 /** 传完核对一次，不一样就 PATCH */
@@ -172,6 +180,13 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [],
   )
 
+  /** 这一笔的 id（传过一次之后知道）：放弃一张时向服务端报剩下几张 */
+  const ownerRef = useRef<string | null>(null)
+  /** 向服务端报这一笔还有几张附件没传完 = 队列里还在的（等着的、在传的、没传上的、还在识别的） */
+  const declare = useCallback(async (ownerId: string) => {
+    await setUploadsOpen(ownerId, ref.current.length)
+  }, [])
+
   const patch = useCallback(
     (key: string, p: Partial<PendingFile>) => update((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x))),
     [update],
@@ -233,14 +248,27 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
         }
       }
       remove(key)
+      // 记账那边「还没传完」跟着少（放弃了这张）；报不上去也不要紧：这一笔照旧是待补（安全的那边），下次传或放弃时再报
+      if (owner === 'entry' && ownerRef.current) void declare(ownerRef.current).catch(() => undefined)
       return true
     },
-    [patch, remove, qc],
+    [patch, remove, qc, owner, declare],
   )
 
-  /** 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试 */
+  /** 逐个传当前还在等的（传的过程中又选了新文件，也一起传掉）；失败的挂着，等用户点重试。
+   *  记账的附件：开始前先向服务端报「还有几张没传完」，报不上就不传（不然只传上一部分时这一笔会按一部分进结算）；传完再报剩下的。 */
   const drain = useCallback(
     async (ownerId: string): Promise<void> => {
+      if (owner === 'entry') {
+        ownerRef.current = ownerId
+        try {
+          await declare(ownerId)
+        } catch (e) {
+          const error = `${errorMessage(e)}，没开始传`
+          update((xs) => xs.map((x) => (x.status === 'waiting' ? { ...x, status: 'failed', error, progress: 0 } : x)))
+          return
+        }
+      }
       for (let next = ref.current.find((x) => x.status === 'waiting'); next; next = ref.current.find((x) => x.status === 'waiting')) {
         const key = next.key
         patch(key, { status: 'uploading', progress: 0, error: undefined })
@@ -265,8 +293,10 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
           patch(key, { status: 'failed', progress: 0, ...uploadFailure(e) })
         }
       }
+      // 全传上了报 0（服务端每插入一张已经减过，这里是兜底）；有没传上的就报剩下几张，这一笔保持待补
+      if (owner === 'entry') await declare(ownerId).catch(() => undefined)
     },
-    [patch, remove, qc, owner, priced],
+    [patch, remove, qc, owner, priced, declare, update],
   )
 
   /** 传完所有在等的，返回还没传上的张数。已经有一轮在跑时等它跑完再接着传（serialRunner）。drain 不会变，只建一次 */
@@ -287,7 +317,7 @@ export function useUploadQueue(owner: AttachmentOwner = 'entry', priced = false)
     [update],
   )
 
-  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed }
+  return { items, add, patch, remove, discard, setKind, setFields, run, requeueFailed, declare }
 }
 
 export type UploadQueue = ReturnType<typeof useUploadQueue>

@@ -301,21 +301,23 @@ def test_stale_part_files_cleaned(tmp_path):
 def test_retry_same_att_id_with_new_kind(user_a, fake_clock):
     """上次其实存上了（响应丢了），用户在「没传上」的缩略图上把发票切成凭证再重试。
 
-    类型以这次为准（PR #6 两路必须修）。"""
+    重传只返回存着的那条、不改它（PR-N Codex 第 1 轮必须修 2：迟到的上传不能盖掉之后 PATCH 的改动）；
+    客户端拿返回的和自己最后选的比，不一样再 PATCH（PR #6 两路必须修的要求由 uploadQueue.ensureFields 保证）。"""
     c = user_a.client
     e = local_entry(c, date="2026-11-05")
     aid = str(uuid.uuid4())
     assert upload(c, e["id"], JPEG, kind="invoice", att_id=aid).status_code == 201
     r2 = upload(c, e["id"], JPEG, kind="other", att_id=aid)
-    assert r2.status_code == 200 and r2.json()["kind"] == "other"
+    assert r2.status_code == 200 and r2.json()["kind"] == "invoice"
+    assert c.patch(f"/api/attachments/{aid}", json={"kind": "other"}).status_code == 200
     got = c.get(f"/api/entries/{e['id']}").json()
     assert (got["invoice_count"], got["other_count"]) == (0, 1)
     assert c.get("/api/summary", params={"month": "2026-11"}).json()["invoice_count"] == 0
     assert count(db.attachments) == 1
 
 
-def test_concurrent_duplicate_upload_takes_latest_kind(user_a, files_dir, monkeypatch):
-    """同一个附件 id 的两次上传都过了预检、在写库时撞上：后到的也按自己的类型改，并删掉自己那份文件。"""
+def test_concurrent_duplicate_upload_keeps_first(user_a, files_dir, monkeypatch):
+    """同一个附件 id 的两次上传都过了预检、在写库时撞上：留先到的那份（类型不改），后到的删掉自己那份文件。"""
     from app.routes import attachments as mod
 
     c = user_a.client
@@ -324,7 +326,7 @@ def test_concurrent_duplicate_upload_takes_latest_kind(user_a, files_dir, monkey
     monkeypatch.setattr(mod, "_precheck", lambda *a, **k: (None, dict(mod.NO_AMOUNT)))  # 两次都在对方写库前过了预检
     assert upload(c, e["id"], JPEG, kind="invoice", att_id=aid).status_code == 201
     r = upload(c, e["id"], PNG, kind="other", att_id=aid)
-    assert r.status_code == 200 and r.json()["kind"] == "other" and r.json()["mime"] == "image/jpeg"
+    assert r.status_code == 200 and r.json()["kind"] == "invoice" and r.json()["mime"] == "image/jpeg"
     assert count(db.attachments) == 1 and len(stored_files(files_dir)) == 1
 
 

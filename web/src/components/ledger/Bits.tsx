@@ -96,7 +96,7 @@ export function EntryLines({ entry, className }: { entry: Entry; className?: str
             <PendingTag />
             <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
           </span>
-          <b className="flex-none text-[#b45309]">{entry.unpriced_count > 0 ? `${entry.unpriced_count} 张发票没金额` : '待补金额'}</b>
+          <b className="flex-none text-[#b45309]">{entry.pending_reason === 'uploading' ? '附件没传完' : entry.unpriced_count > 0 ? `${entry.unpriced_count} 张发票没金额` : '待补金额'}</b>
         </div>
       )}
       {cats.map((f) => (

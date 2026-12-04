@@ -81,6 +81,10 @@ export interface Entry {
   amount_mode: AmountMode
   /** 没填金额的发票张数（> 0 即待补） */
   unpriced_count: number
+  /** 客户端声明还没传完的附件张数：> 0 即待补「附件没传完」（PR-N Codex 第 1 轮必须修 1） */
+  uploads_open: number
+  /** 待补的原因（不是待补为 null） */
+  pending_reason: PendingReason | null
   description: string
   car_trip_id: string | null
   invoice_count: number
@@ -204,8 +208,11 @@ export const keys = {
 }
 
 /** 记账、行程、车补、附件有变化后，首页、账本、明细全部重新拉（发票张数、合计、过路费都跟着变） */
-export function invalidateLedger(qc: QueryClient) {
-  for (const k of ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip', 'stats-year', 'stats-month']) void qc.invalidateQueries({ queryKey: [k] })
+/** 刷新账本相关的数据；返回的 promise 在正在显示的那些重新取完后才完成（改附件那一行要锁到新数据到了，PR-N Opus 必须修 1） */
+export function invalidateLedger(qc: QueryClient): Promise<unknown> {
+  return Promise.all(
+    ['summary', 'trips', 'trip', 'entries', 'entry', 'car-trips', 'car-trip', 'stats-year', 'stats-month'].map((k) => qc.invalidateQueries({ queryKey: [k] })),
+  )
 }
 
 export function useSummary(month?: string) {
@@ -375,11 +382,25 @@ export function patchAttachment(id: string, body: AttachmentPatch): Promise<Atta
   return api<Attachment>(`/attachments/${encodeURIComponent(id)}`, { method: 'PATCH', body })
 }
 
+/** 声明这一笔还有几张附件没传完（设定值，重试结果一样）：开始传之前报要传的张数，传完或放弃后报剩下的（0） */
+export function setUploadsOpen(entryId: string, count: number): Promise<Entry> {
+  return api<Entry>(`/entries/${encodeURIComponent(entryId)}/uploads-open`, { method: 'PUT', body: { count } })
+}
+
+export type PendingReason = 'uploading' | 'unpriced' | 'no_amount'
+/** 待补原因的说法 */
+export function pendingReasonText(reason: PendingReason | null | undefined, unpriced = 0): string {
+  if (reason === 'uploading') return '附件没传完'
+  if (reason === 'unpriced') return unpriced > 0 ? `${unpriced} 张发票没金额` : '有发票没金额'
+  return '没填金额'
+}
+
 /** 改附件的类型、类别、金额（服务端在同一个事务里重算这笔的四项金额） */
 export function usePatchAttachment() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, ...body }: AttachmentPatch & { id: string }) => patchAttachment(id, body),
+    // 返回刷新的 promise：这一行一直锁到新数据到了，不会在旧数据回来之前又让人输入
     onSuccess: () => invalidateLedger(qc),
   })
 }

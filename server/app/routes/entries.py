@@ -208,6 +208,30 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
         return _one_json(conn, user.id, row)
 
 
+class UploadsOpen(BaseModel):
+    count: int
+
+
+UPLOADS_OPEN_MAX = 200
+
+
+@router.put("/{entry_id}/uploads-open")
+def set_uploads_open(entry_id: str, body: UploadsOpen, user: Me) -> dict:
+    """客户端声明这一笔还有几张附件没传完（PR-N Codex 第 1 轮必须修 1）：> 0 时这一笔算待补「附件没传完」，
+    结算、首页和行程页合计都不算它，不会只按传上的一部分进报销单。开始传之前声明要传的张数，每真插入一张服务端减 1；
+    传完、或用户确认放弃没传上的那几张（先删掉）之后清 0。是设定值不是增减：重试同一个请求结果一样。
+    关掉页面没传完的，就一直是待补，点进去能看到、补传或删掉。过路费记账也能加附件，一样用。"""
+    eid = ledger.parse_id(entry_id)
+    if not 0 <= body.count <= UPLOADS_OPEN_MAX:
+        raise ApiError(422, "invalid", "附件张数不对", fields=["count"])
+    with db.tx() as conn:
+        _get(conn, user.id, eid, lock=True)
+        row = conn.execute(
+            sa.update(e).where(e.c.user_id == user.id, e.c.id == eid).values(uploads_open=body.count).returning(e)
+        ).one()
+        return _one_json(conn, user.id, row)
+
+
 @router.delete("/{entry_id}", status_code=204)
 def delete_entry(entry_id: str, user: Me) -> None:
     """连同附件一起删（外键级联）；提交之后再删附件文件。

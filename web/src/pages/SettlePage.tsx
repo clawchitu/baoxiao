@@ -12,7 +12,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
-import { newId } from '@/api/ledger'
+import { newId, pendingReasonText } from '@/api/ledger'
 import { usePreview, useGenerate, type PendingEntry, type Preview, type SettleRow } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { MonthPicker } from '@/components/ledger/Bits'
@@ -479,6 +479,7 @@ function PendingNote({ pending }: { pending: PendingEntry[] }) {
               <span className="min-w-0 truncate">
                 {shortDate(x.date)} {x.client ?? x.region ?? ''}
                 {x.attachment_count ? ` · 附件 ${x.attachment_count} 张` : ''}
+                {x.reason && x.reason !== 'no_amount' ? ` · ${pendingReasonText(x.reason)}` : ''}
               </span>
               <b className="flex-none text-primary">去补 ›</b>
             </Link>

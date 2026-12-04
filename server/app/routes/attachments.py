@@ -122,24 +122,21 @@ def _lock_parent(conn: sa.Connection, user_id: uuid.UUID, owner: str, owner_id: 
     return row
 
 
-def _take_existing(conn: sa.Connection, existing, owner: str, owner_id: uuid.UUID, kind: str, fields: dict):
-    """同一个附件 id 重传（上次其实存上了、只是没收到响应）：挂的记账（或车补）必须一样；类型、类别、金额以这次请求为准
-    （用户可能在「没传上」的缩略图上改过，不能悄悄留着旧的）。调用方已锁记账，改完由调用方重算。"""
+def _take_existing(existing, owner: str, owner_id: uuid.UUID):
+    """同一个附件 id 重传（上次其实存上了、只是没收到响应；或两次上传同时到）：挂的记账（或车补）必须一样，
+    其余照存着的那份返回，不改（PR-N Codex 第 1 轮必须修 2）。迟到的上传带的是旧的类型、类别、金额，
+    用户之后用 PATCH 改过的不能被它盖掉；客户端拿到返回的那条再和自己最后选的比，
+    不一样才 PATCH（uploadQueue.ensureFields）。"""
     if _owner_of(existing, owner) != owner_id:
         raise ApiError(409, "id_conflict", "附件编号冲突，请重新选择文件")
-    want = {"kind": kind, **fields}
-    if any(getattr(existing, k) != v for k, v in want.items()):
-        existing = conn.execute(
-            sa.update(a).where(a.c.user_id == existing.user_id, a.c.id == existing.id).values(**want).returning(a)
-        ).one()
     return existing
 
 
 def _precheck(
-    user_id: uuid.UUID, owner: str, owner_id: uuid.UUID, att_id: uuid.UUID, kind: str, raw: tuple
+    user_id: uuid.UUID, owner: str, owner_id: uuid.UUID, att_id: uuid.UUID, raw: tuple
 ) -> tuple[dict | None, dict]:
     """收文件之前：记账 / 车补必须是自己的（否则 404），金额参数要对（否则 422），这个 id 没删过（否则 409）。
-    同一个附件 id 已经传过就直接返回那条（不再收文件，类型、金额按这次的）。返回 (已有那条, 附件的金额字段)。"""
+    同一个附件 id 已经传过就直接返回那条（不再收文件，也不改它）。返回 (已有那条, 附件的金额字段)。"""
     with db.tx() as conn:
         parent = _lock_parent(conn, user_id, owner, owner_id)
         fields = _amount_fields(parent.amount_mode if owner == "entry" else None, *raw)
@@ -148,7 +145,7 @@ def _precheck(
         if existing is None:
             _cancelled(conn, user_id, att_id)
             return None, fields
-        row = _take_existing(conn, existing, owner, owner_id, kind, fields)
+        row = _take_existing(existing, owner, owner_id)
         if owner == "entry":
             ledger.recompute_amounts(conn, user_id, owner_id)
         return ledger.attachment_json(row), fields
@@ -221,10 +218,16 @@ def _insert(values: dict) -> tuple[sa.Row | None, bool]:
                     # 主键被别人的附件占着：由调用方报 409
                     return None, False
                 created = True
+                if owner == "entry":
+                    # 真插入了一张：「还没传完」少一张（重传、同时到的第二次不算，不会减两次）
+                    conn.execute(
+                        sa.update(e)
+                        .where(e.c.user_id == user_id, e.c.id == owner_id, e.c.uploads_open > 0)
+                        .values(uploads_open=e.c.uploads_open - 1)
+                    )
             else:
-                # 同一个 id 的两次上传同时到了：留先到的那份
-                fields = {k: values[k] for k in NO_AMOUNT}
-                row, created = _take_existing(conn, mine, owner, owner_id, values["kind"], fields), False
+                # 同一个 id 的两次上传同时到了：留先到的那份，不改
+                row, created = _take_existing(mine, owner, owner_id), False
             if owner == "entry":
                 ledger.recompute_amounts(conn, user_id, owner_id)
             return row, created
@@ -357,7 +360,7 @@ async def _upload(
         raise too_large()
     if any(x is not None and "\x00" in x for x in raw):
         raise ApiError(422, "invalid", "填写的内容不对")
-    existing, fields = await run_in_threadpool(_precheck, user.id, owner, owner_id, att_id, kind, raw)
+    existing, fields = await run_in_threadpool(_precheck, user.id, owner, owner_id, att_id, raw)
     if existing is not None:
         response.status_code = 200
         return existing

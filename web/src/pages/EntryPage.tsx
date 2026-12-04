@@ -14,6 +14,7 @@
  *   过路费只能看、加附件，改和删回车补页。
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { errorMessage, isApiError } from '@/api/client'
@@ -21,6 +22,7 @@ import {
   AMOUNT_FIELDS,
   AMOUNT_LABELS,
   CATEGORY_SHORT,
+  invalidateLedger,
   newId,
   parseInvoiceQueued,
   sameInputs,
@@ -124,6 +126,7 @@ type Parsed = { r?: InvoiceParse; error?: string }
 
 function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripListItem[]; existing?: EntryDetail }) {
   const nav = useNavigate()
+  const qc = useQueryClient()
   const [entryId] = useState(() => existing?.id ?? newId())
   const [saved, setSaved] = useState(!!existing)
   // 新记的都按附件汇总；改一笔按它自己的（旧的手填记账、过路费是 manual）
@@ -285,18 +288,27 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     setSettled(true)
     nav(to, { replace: true })
   }
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && dirty && !settledRef.current)
+  // 已传那几行有没存的类别 / 金额、或 PATCH 还在路上：离开也要拦（PR-N Opus 建议 1）。只在事件里读
+  const rowsDirty = () => [...rows.values()].some((r) => r.dirty())
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) => currentLocation.pathname !== nextLocation.pathname && !settledRef.current && (dirty || rowsDirty()),
+  )
   const stay = () => {
     settledRef.current = false
     setSettled(false)
     blocker.reset?.()
   }
+  const dirtyRef = useRef(dirty)
   useEffect(() => {
-    if (!dirty) return
-    const warn = (ev: BeforeUnloadEvent) => ev.preventDefault()
+    dirtyRef.current = dirty
+  }, [dirty])
+  useEffect(() => {
+    const warn = (ev: BeforeUnloadEvent) => {
+      if (dirtyRef.current || [...rows.values()].some((r) => r.dirty())) ev.preventDefault()
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  }, [rows])
 
   // 表单在存的过程中是锁住的，存进去的就是现在看到的
   const savedMessage = () => (unpriced > 0 ? `已存为待补：有 ${unpriced} 张发票没填金额，记得补` : totalCents === 0 ? '已存为待补，记得补金额' : '已保存')
@@ -351,11 +363,14 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     return (await flushRows()) ? input : null
   }
 
-  // 没传上的里有发票、或填了金额的凭证：「先不传了」会让这一笔少算钱还照样进结算，只能重试或删掉那张（PR-N 自审建议 4）
-  const failedWithMoney = priced ? queue.items.filter((x) => x.status === 'failed' && (x.kind === 'invoice' || !!amountValue(x.amount))).length : 0
+  // 「先不传了」要确认：没传上的那几张从这一笔里去掉（服务端其实存上的也删），这一笔按已传上的算（PR-N Codex 第 1 轮必须修 1）
+  const failedItems = queue.items.filter((x) => x.status === 'failed')
+  const failedWithMoney = priced ? failedItems.filter((x) => x.kind === 'invoice' || !!amountValue(x.amount)).length : 0
+  const [abandonOpen, setAbandonOpen] = useState(false)
 
   const leaveAfterSave = async (retry: boolean) => {
-    if (busy || (!retry && failedWithMoney)) return
+    if (busy) return
+    setAbandonOpen(false)
     setWorking(true)
     const ok = await persistEdits()
     if (!ok) return setWorking(false)
@@ -365,11 +380,37 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       finish(draftRef.current)
       return setWorking(false)
     }
-    const failed = queue.items.filter((x) => x.status === 'failed').length
-    if (failed) toast.warning(`记账已保存，${failed} 张附件没传上，可以进这一笔再补传`)
-    else toast.success(savedMessage())
+    // 放弃没传上的：逐张去掉，再告诉服务端「没有没传完的了」。哪一步不成都留在页面上（这一笔照旧是待补，不会少算钱进结算）
+    for (const it of queue.items.filter((x) => x.status === 'failed')) {
+      if (!(await queue.discard(it.key))) {
+        toast.error('没传上的那几张去不掉，请检查网络后再试')
+        return setWorking(false)
+      }
+    }
+    try {
+      await queue.declare(entryId)
+    } catch (e) {
+      toast.error(`${errorMessage(e)}，请再点一次`)
+      return setWorking(false)
+    }
+    toast.success(savedMessage())
     leave(afterSave ?? destination(draft))
     setWorking(false)
+  }
+
+  // 上次有附件没传完（关了页面、网断了）：服务端还记着，这一笔是待补。能重新选文件传，或确认不传了
+  const staleOpen = !afterSave && !busy && queue.items.length === 0 ? (server?.uploads_open ?? 0) : 0
+  const [clearing, setClearing] = useState(false)
+  const clearStale = async () => {
+    setClearing(true)
+    try {
+      await queue.declare(entryId)
+      await invalidateLedger(qc)
+    } catch (e) {
+      toast.error(errorMessage(e))
+    } finally {
+      setClearing(false)
+    }
   }
 
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
@@ -463,6 +504,14 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           rows={rows}
         />
         <FieldError message={errors.attachments} />
+        {staleOpen > 0 && (
+          <div role="alert" className={cn('mt-2', WARN)} data-testid="uploads-stale">
+            上次有 {staleOpen} 张附件没传完，这一笔先算待补。重新选文件传上；不传了就点
+            <Button variant="ghost" size="sm" className="ml-1 underline" disabled={clearing} onClick={() => void clearStale()} data-testid="uploads-stale-clear">
+              不传了，按已传上的算
+            </Button>
+          </div>
+        )}
         {notices.map((m, i) => (
           <p key={i} role="alert" className={cn('mt-2', WARN)} data-testid="invoice-dup-same">
             {m}
@@ -479,18 +528,9 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         {afterSave ? (
           <>
             <CardHint className="mb-2">记账已经存上了。这里改过的内容，点下面的按钮时会一起保存。</CardHint>
-            {failedWithMoney > 0 ? (
-              <>
-                <p role="alert" className={cn('mb-2', WARN)} data-testid="after-save-money">
-                  有 {failedWithMoney} 张发票（或带金额的凭证）没传上，不传这一笔会少算钱。请点重试；不要这张了就在上面把它删掉。
-                </p>
-                <Button block onClick={() => void leaveAfterSave(true)} disabled={busy} data-testid="after-save-retry">
-                  重试上传
-                </Button>
-              </>
-            ) : queue.items.some((x) => x.status === 'failed') ? (
+            {failedItems.length > 0 ? (
               <div className="grid grid-cols-2 gap-2.5">
-                <Button variant="ghost" onClick={() => void leaveAfterSave(false)} disabled={busy} data-testid="after-save-skip">
+                <Button variant="ghost" onClick={() => setAbandonOpen(true)} disabled={busy} data-testid="after-save-skip">
                   先不传了
                 </Button>
                 <Button onClick={() => void leaveAfterSave(true)} disabled={busy} data-testid="after-save-retry">
@@ -517,10 +557,30 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         )}
       </form>
       {existing && <DeleteEntryDialog entry={existing} open={delOpen} onOpenChange={setDelOpen} onDeleted={() => leave(destination(initial))} />}
+      <Dialog open={abandonOpen} onOpenChange={setAbandonOpen}>
+        <DialogContent>
+          <DialogTitle>没传上的 {failedItems.length} 张不要了？</DialogTitle>
+          <DialogDescription data-testid="abandon-text">
+            {failedWithMoney > 0
+              ? `这几张会从这一笔里去掉，金额也不算了（其中 ${failedWithMoney} 张是发票或带金额的凭证）。还要报的话点「取消」再重试上传。`
+              : '这几张会从这一笔里去掉。'}
+          </DialogDescription>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="ghost" size="sm">
+                取消
+              </Button>
+            </DialogClose>
+            <Button variant="destructive" size="sm" onClick={() => void leaveAfterSave(false)} data-testid="abandon-confirm">
+              不要了
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={blocker.state === 'blocked'} onOpenChange={(o) => !o && stay()}>
         <DialogContent>
           <DialogTitle>这一笔还没保存</DialogTitle>
-          <DialogDescription>{dirty && !settled ? '填的内容和选的附件还没保存，离开就没了。' : ''}</DialogDescription>
+          <DialogDescription>{!settled ? '填的内容、选的附件或改过的金额还没保存，离开就没了。' : ''}</DialogDescription>
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={() => blocker.proceed?.()} data-testid="leave-anyway">
               不保存，离开

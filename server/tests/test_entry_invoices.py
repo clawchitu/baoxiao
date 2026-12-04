@@ -115,10 +115,10 @@ def test_uploading_in_several_rounds_gives_same_result(user_a):
     r = put(c, ent["id"], pdf("airline"), **again, category="amt_transport", amount="780")
     assert r.status_code == 200
     assert amounts(c, ent["id"]) == ("1557.00", "285.15", "0.00", "0.00", "1842.15")
-    # 重传时用户改过金额 / 类别：以这次为准
+    # 重传带的类别 / 金额不一样：不改存着的（用户的改动只走 PATCH，Codex 第 1 轮必须修 2）
     r = put(c, ent["id"], pdf("airline"), **again, category="amt_office", amount="10")
-    assert r.status_code == 200 and r.json()["category"] == "amt_office"
-    assert amounts(c, ent["id"]) == ("777.00", "285.15", "0.00", "10.00", "1072.15")
+    assert r.status_code == 200 and (r.json()["category"], r.json()["amount"]) == ("amt_transport", "780.00")
+    assert amounts(c, ent["id"]) == ("1557.00", "285.15", "0.00", "0.00", "1842.15")
     assert count(db.attachments) == 3
 
 
@@ -393,3 +393,81 @@ def test_unparsable_pdf_still_uploads_without_amount(user_a, data):
     att = put_ok(c, ent["id"], data, name="x.pdf", ctype="application/pdf")
     assert att["invoice_no"] is None and att["amount"] is None
     assert c.get(f"/api/entries/{ent['id']}").json()["unpriced_count"] == 1
+
+
+def test_late_same_id_upload_does_not_undo_patch(user_a, monkeypatch):
+    """Codex 第 1 轮必须修 2 的复现：同一个 id 的两次上传都带交通 100，慢的那次过了预检还没写库；
+    快的那次存上，用户再 PATCH 成住宿 200；最后放行慢的 → 还是住宿 200（快速重传那条路也一样）。"""
+    from app.routes import attachments as mod
+
+    c = user_a.client
+    ent = new_entry(c)
+    aid = str(uuid.uuid4())
+    old = {"att_id": aid, "category": "amt_transport", "amount": "100"}
+    put_ok(c, ent["id"], img("a"), **old)
+    r = c.patch(f"/api/attachments/{aid}", json={"category": "amt_lodging", "amount": "200"})
+    assert r.status_code == 200
+    real = mod._precheck
+    # 慢的那次：预检时这个 id 还没有（返回「没有」），写库时撞上快的那条
+    monkeypatch.setattr(mod, "_precheck", lambda *a, **k: (None, {**real(*a, **k)[1]}))
+    r = put(c, ent["id"], img("a"), **old)
+    assert r.status_code == 200 and (r.json()["category"], r.json()["amount"]) == ("amt_lodging", "200.00")
+    monkeypatch.setattr(mod, "_precheck", real)
+    r = put(c, ent["id"], img("a"), **old, kind="other")  # 快速重传（预检就查到了）
+    assert r.status_code == 200 and (r.json()["kind"], r.json()["amount"]) == ("invoice", "200.00")
+    assert amounts(c, ent["id"]) == ("0.00", "200.00", "0.00", "0.00", "200.00")
+    assert count(db.attachments) == 1
+
+
+def test_uploads_open_keeps_entry_pending(user_a, fake_clock):
+    """Codex 第 1 轮必须修 1：客户端声明要传 2 张，只传上 1 张时这一笔是待补「附件没传完」，
+    结算（预览、生成 409）、首页、行程页都不按传上的那一部分算；重传同一张不多减；传完（或明确放弃后清 0）才算。"""
+    c = user_a.client
+    assert (
+        c.put("/api/me/header", json={"name": "张三", "dept": "销售部", "title": "", "phone_display": ""}).status_code
+        == 200
+    )
+    trip = new_trip(c, start="2026-11-28", end="2026-12-02")
+    ent = new_entry(c, trip_id=trip["id"], date="2026-11-29")
+    r = c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 2})
+    assert r.status_code == 200 and r.json()["uploads_open"] == 2
+    one = put_ok(c, ent["id"], img("a"), category="amt_transport", amount="100")
+    again = put(c, ent["id"], img("a"), att_id=one["id"], category="amt_transport", amount="100")
+    assert again.status_code == 200  # 重传：不多减
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert (js["uploads_open"], js["pending"], js["pending_reason"], js["total"]) == (1, True, "uploading", "100.00")
+
+    p = c.get(f"/api/settle/{MONTH}/preview").json()
+    assert [(x["id"], x["reason"]) for x in p["pending_entries"]] == [(ent["id"], "uploading")]
+    assert p["totals"]["invoice_count"] == 0
+    r = c.post(f"/api/settle/{MONTH}/generate", json={"id": str(uuid.uuid4()), "remark": ""})
+    assert r.status_code == 409 and r.json()["error"] == "pending_entries"
+    t = c.get(f"/api/trips/{trip['id']}").json()["totals"]
+    assert (t["expense"], t["pending_count"]) == ("0.00", 1)
+    home = c.get("/api/summary", params={"month": MONTH}).json()
+    assert (home["pending_count"], [x["expense_total"] for x in home["ongoing"]]) == (1, ["0.00"])
+
+    # 第二张传上：清零、不再待补
+    put_ok(c, ent["id"], img("b"), category="amt_transport", amount="200")
+    js = c.get(f"/api/entries/{ent['id']}").json()
+    assert (js["uploads_open"], js["pending"], js["total"]) == (0, False, "300.00")
+    # 再声明 1 张、用户放弃（没传上的删掉后清 0）：按已传上的算
+    c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 1})
+    assert c.get(f"/api/entries/{ent['id']}").json()["pending_reason"] == "uploading"
+    c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": 0})
+    assert c.get(f"/api/settle/{MONTH}/preview").json()["pending_entries"] == []
+
+
+def test_uploads_open_validation_and_isolation(user_a, user_b):
+    c = user_a.client
+    ent = new_entry(c)
+    for bad in (-1, 201):
+        r = c.put(f"/api/entries/{ent['id']}/uploads-open", json={"count": bad})
+        assert r.status_code == 422, bad
+    assert_cross_user_404(user_b.client, "PUT", f"/api/entries/{ent['id']}/uploads-open", json={"count": 3})
+    assert c.get(f"/api/entries/{ent['id']}").json()["uploads_open"] == 0
+    # 手填的记账（旧记账、过路费）也能用：附件没传完一样算待补
+    man = new_entry(c, mode="manual", amt_office="10")
+    assert c.get(f"/api/entries/{man['id']}").json()["pending"] is False
+    c.put(f"/api/entries/{man['id']}/uploads-open", json={"count": 1})
+    assert c.get(f"/api/entries/{man['id']}").json()["pending_reason"] == "uploading"

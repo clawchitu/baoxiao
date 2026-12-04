@@ -394,8 +394,13 @@ export function NavPanel({
 }
 
 /**
- * 已传的那张：类别、发票 / 凭证改了马上存；金额框离开（或回车）时存。服务端存下的值变了（别处改的、重算后），框里跟着换。
- * 登记到 rows：页面点保存时先等这里还在路上的 PATCH，再把框里没存上的补存一次，存不上就停在页面上。
+ * 已传的那张：类别、发票 / 凭证改了马上存；金额框离开（或回车）时存。
+ * - 同一行的 PATCH 排队发（先改类别、再存金额不会到服务端时倒过来），每条只带变了的字段（PR-N Opus 建议 2）；
+ *   每条都等刷新回来才算完（这一行锁到新数据到了）。
+ * - 服务端的值变了（重算后、别处改的）才跟着换框里的：只改了类别就只换类别；金额框正在输入、或有没存的改动时不动它
+ *   （PR-N Opus 必须修 1：之前一刷新就把刚输入的金额清掉）。
+ * - 登记到 rows：页面保存前查金额填得对不对、等排队的 PATCH 发完再把没存上的补存一次（存不上就停在页面上）；
+ *   离开前看有没有没存的改动。
  */
 function SavedRow({
   att,
@@ -408,35 +413,46 @@ function SavedRow({
   notes?: ReactNode
   disabled: boolean
   rows?: RowSync
-  /** 缩略图（发票 / 凭证切换由这一行自己存，和类别、金额走同一条 PATCH，保存时一起等） */
+  /** 缩略图（发票 / 凭证切换由这一行自己存，和类别、金额走同一条队列，保存时一起等） */
   thumb: Omit<ThumbProps, 'busy' | 'onToggle'>
 }) {
   const patch = usePatchAttachment()
   const [amount, setAmount] = useState(att.amount ?? '')
   const [category, setCategory] = useState<AmountField>(att.category ?? FALLBACK_CATEGORY)
+  const [focused, setFocused] = useState(false)
+  // 排队中 / 在路上的 PATCH 条数：render 用 state，保存和离开时（事件里）读 ref
+  const [sendingN, setSendingN] = useState(0)
+  const inflight = useRef(0)
   const [shown, setShown] = useState({ amount: att.amount, category: att.category })
   if (shown.amount !== att.amount || shown.category !== att.category) {
     setShown({ amount: att.amount, category: att.category })
-    setAmount(att.amount ?? '')
-    setCategory(att.category ?? FALLBACK_CATEGORY)
+    // 类别：还有排队的 PATCH 时以本地（最新选的）为准，等它们都发完再跟服务端
+    if (shown.category !== att.category && sendingN === 0) setCategory(att.category ?? FALLBACK_CATEGORY)
+    // 金额：只在框没在输入、也没有没存的改动（框里的就是上次服务端的、或已经和这次的一样）时跟着换
+    const untouched = amount === (shown.amount ?? '') || amountValue(amount) === (att.amount ?? '')
+    if (shown.amount !== att.amount && !focused && untouched) setAmount(att.amount ?? '')
   }
   const kind = att.kind === 'nav' ? 'other' : att.kind
 
-  // 最新的框里内容和服务端那份（保存时从页面调 flush，读这里）；还在路上的 PATCH
+  // 最新的框里内容和服务端那份（保存、离开时从页面调，读这里）
   const latest = useRef({ amount, category, att })
   useEffect(() => {
     latest.current = { amount, category, att }
   })
-  const sending = useRef<Promise<unknown> | null>(null)
-  const send = (body: AttachmentPatch) => {
-    const p = patch.mutateAsync({ id: att.id, ...body })
-    sending.current = p
-    void p.then(
-      () => undefined,
-      () => undefined,
-    ).finally(() => {
-      if (sending.current === p) sending.current = null
-    })
+  const chain = useRef<Promise<unknown>>(Promise.resolve())
+  const send = (body: AttachmentPatch): Promise<unknown> => {
+    inflight.current += 1
+    setSendingN((n) => n + 1)
+    const p = chain.current.then(
+      () => patch.mutateAsync({ id: att.id, ...body }),
+      () => patch.mutateAsync({ id: att.id, ...body }),
+    )
+    chain.current = p
+    const done = () => {
+      inflight.current -= 1
+      setSendingN((n) => n - 1)
+    }
+    p.then(done, done)
     return p
   }
   const sendRef = useRef(send)
@@ -447,8 +463,12 @@ function SavedRow({
     if (!rows) return
     rows.set(att.id, {
       invalid: () => !parseAmount(latest.current.amount).ok,
+      dirty: () => {
+        const { amount: a, category: c, att: server } = latest.current
+        return inflight.current > 0 || !parseAmount(a).ok || rowPatch(a, c, server) !== null
+      },
       flush: async () => {
-        while (sending.current) await sending.current.catch(() => undefined)
+        while (inflight.current > 0) await chain.current.catch(() => undefined)
         const { amount: a, category: c, att: server } = latest.current
         if (!parseAmount(a).ok) throw new Error('金额填得不对')
         const body = rowPatch(a, c, server)
@@ -462,8 +482,9 @@ function SavedRow({
 
   const toggle = () => void send({ kind: att.kind === 'invoice' ? 'other' : 'invoice' }).catch(() => undefined)
   const commit = () => {
+    setFocused(false)
     const body = rowPatch(amount, category, att)
-    if (body && body.amount !== undefined) void send(body).catch(() => undefined)
+    if (body?.amount !== undefined) void send(body).catch(() => undefined)
   }
   return (
     <AmountRow
@@ -471,7 +492,7 @@ function SavedRow({
       category={category}
       amount={amount}
       saved={att.amount ?? ''}
-      disabled={disabled || patch.isPending}
+      disabled={disabled || sendingN > 0}
       error={patch.isError ? '没存上，请重试' : undefined}
       notes={notes}
       onCategory={(c) => {
@@ -479,9 +500,10 @@ function SavedRow({
         void send({ category: c }).catch(() => undefined)
       }}
       onAmount={setAmount}
+      onFocus={() => setFocused(true)}
       onCommit={commit}
     >
-      <Thumb {...thumb} busy={patch.isPending && patch.variables?.kind !== undefined} onToggle={toggle} />
+      <Thumb {...thumb} busy={sendingN > 0} onToggle={toggle} />
     </AmountRow>
   )
 }
@@ -501,6 +523,7 @@ function AmountRow({
   notes,
   onCategory,
   onAmount,
+  onFocus,
   onCommit,
   children,
 }: {
@@ -514,6 +537,7 @@ function AmountRow({
   notes?: ReactNode
   onCategory: (c: AmountField) => void
   onAmount: (v: string) => void
+  onFocus?: () => void
   onCommit?: () => void
   children: ReactNode
 }) {
@@ -549,6 +573,7 @@ function AmountRow({
           placeholder={parsing ? '正在识别…' : kind === 'invoice' ? '请填金额' : '不填不计入'}
           aria-invalid={!parsed.ok}
           onChange={(ev) => onAmount(ev.target.value)}
+          onFocus={onFocus}
           onBlur={onCommit}
           onKeyDown={(ev) => {
             // 在表单里：回车别提交整笔，只存这一张

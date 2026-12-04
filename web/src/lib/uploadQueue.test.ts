@@ -99,9 +99,12 @@ describe('rowPatch：已传的那张框里改过的，保存前补存（PR-N 自
   it('一样就不发', () => {
     expect(rowPatch('285.15', 'amt_lodging', att)).toBeNull()
   })
-  it('金额改了：带上类别、来源 manual；清空只发金额', () => {
-    expect(rowPatch('300', 'amt_lodging', att)).toEqual({ amount: '300.00', category: 'amt_lodging', amount_source: 'manual' })
+  it('只改了金额：只发金额和来源 manual（不带类别，免得拿旧类别把刚改的类别改回去，Opus 建议 2）；清空只发金额', () => {
+    expect(rowPatch('300', 'amt_lodging', att)).toEqual({ amount: '300.00', amount_source: 'manual' })
     expect(rowPatch('', 'amt_lodging', att)).toEqual({ amount: '' })
+  })
+  it('服务端这张还没类别、要记金额：类别一起带上（有金额就得有类别）', () => {
+    expect(rowPatch('20', 'amt_office', { amount: null, category: null })).toEqual({ amount: '20.00', amount_source: 'manual', category: 'amt_office' })
   })
   it('只改了类别', () => {
     expect(rowPatch('285.15', 'amt_office', att)).toEqual({ category: 'amt_office' })

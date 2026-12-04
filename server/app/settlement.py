@@ -257,7 +257,9 @@ def data_hash(data: MonthData, header: Header) -> str:
     """行程、记账、附件（id / kind / sha256）、车补、表头、标准。备注不算（它是生成时填的，不是「数据」）。
     车补标准、职务、电话只在本月有车补时才算进去：改标准不该让没有车补的月份都变成「有改动」。"""
     doc: dict = {
-        "v": 1,
+        # v2（PR-N）：行按录入先后、工作表名是结算月、zip 带文件夹条目、附件编号跟着行走——同样的数据生成的文件变了，
+        # 旧存档一律显示「有改动」，用户能重新生成一版
+        "v": 2,
         "month": data.month,
         "header": {"name": header.name, "dept": header.dept},
         "trips": sorted(

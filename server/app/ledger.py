@@ -151,23 +151,35 @@ def entry_total(e) -> Decimal:
 
 
 def is_pending(e) -> bool:
-    """这一笔是不是待补（和 not_pending 同一口径）：四项金额都是 0，或有发票没填金额。"""
-    return entry_total(e) == 0 or e.unpriced_count > 0
+    """这一笔是不是待补（和 not_pending 同一口径）：四项金额都是 0、有发票没填金额，或附件没传完。"""
+    return entry_total(e) == 0 or e.unpriced_count > 0 or e.uploads_open > 0
+
+
+def pending_reason(e) -> str | None:
+    """待补的原因，不是待补返回 None：uploading 附件没传完（优先，传完了金额才全）/ unpriced 有发票没金额 /
+    no_amount 没填金额。"""
+    if e.uploads_open > 0:
+        return "uploading"
+    if e.unpriced_count > 0:
+        return "unpriced"
+    return "no_amount" if entry_total(e) == 0 else None
 
 
 def not_pending():
-    """SQL 条件：不是「待补」——至少一项金额 > 0，并且没有缺金额的发票（PR-N：unpriced_count = 0）。
+    """SQL 条件：不是「待补」——至少一项金额 > 0，没有缺金额的发票（PR-N：unpriced_count = 0），
+    附件都传完了（uploads_open = 0）。
     待补的记账不进 build_rows（结算、导出、统计、首页合计），它的发票也就不计数、不打包；不会出现只算了一部分的记账。"""
     e = db.entries
-    return sa.and_(sa.or_(*(e.c[f] != 0 for f in AMOUNT_FIELDS)), e.c.unpriced_count == 0)
+    return sa.and_(sa.or_(*(e.c[f] != 0 for f in AMOUNT_FIELDS)), e.c.unpriced_count == 0, e.c.uploads_open == 0)
 
 
 def month_pending(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[dict]:
-    """结算月里待补的记账（四项金额都是 0，或有发票没填金额），按日期排：结算页逐条列出，点进去补。"""
+    """结算月里待补的记账（四项金额都是 0、有发票没填金额，或附件没传完），按日期排：
+    结算页逐条列出（带原因），点进去补。"""
     start, end = month_bounds(month)
     e, t = db.entries, db.trips
     rows = conn.execute(
-        sa.select(e.c.id, e.c.date, e.c.client, t.c.region)
+        sa.select(e, t.c.region)
         .select_from(e.outerjoin(t, sa.and_(t.c.id == e.c.trip_id, t.c.user_id == user_id)))
         .where(e.c.user_id == user_id, e.c.date >= start, e.c.date < end, sa.not_(not_pending()))
         .order_by(e.c.date, e.c.created_at, e.c.id)
@@ -180,6 +192,7 @@ def month_pending(conn: sa.Connection, user_id: uuid.UUID, month: str) -> list[d
             "client": x.client,
             "region": x.region,
             "attachment_count": sum(counts.get(x.id, (0, 0))),
+            "reason": pending_reason(x),
         }
         for x in rows
     ]
@@ -262,8 +275,10 @@ def entry_json(e, counts: tuple[int, int] = (0, 0), trip=None) -> dict:
         **{f: money_str(getattr(e, f)) for f in AMOUNT_FIELDS},
         "total": money_str(entry_total(e)),
         "pending": is_pending(e),
+        "pending_reason": pending_reason(e),
         "amount_mode": e.amount_mode,
         "unpriced_count": e.unpriced_count,
+        "uploads_open": e.uploads_open,
         "description": e.description,
         "car_trip_id": str(e.car_trip_id) if e.car_trip_id else None,
         "invoice_count": counts[0],

@@ -172,9 +172,13 @@ entries = sa.Table(
     # （ledger.recompute_amounts，附件每次变动在同一个事务里重算）。unpriced_count：没金额的发票张数，> 0 即待补
     sa.Column("amount_mode", sa.Text, nullable=False, server_default="manual"),
     sa.Column("unpriced_count", sa.Integer, nullable=False, server_default="0"),
+    # 客户端声明的还没传完的附件张数（PR-N Codex 第 1 轮必须修 1）：> 0 即待补「附件没传完」，不会只按传上的一部分结算。
+    # 每真插入一张减 1；传完、或用户明确放弃没传上的那几张时客户端清 0（PUT /api/entries/{id}/uploads-open）
+    sa.Column("uploads_open", sa.Integer, nullable=False, server_default="0"),
     sa.CheckConstraint("mode IN ('trip', 'local')", name="entries_mode"),
     sa.CheckConstraint("amount_mode IN ('manual', 'attachments')", name="entries_amount_mode"),
     sa.CheckConstraint("unpriced_count >= 0", name="entries_unpriced_count"),
+    sa.CheckConstraint("uploads_open >= 0", name="entries_uploads_open"),
     sa.CheckConstraint(
         "(mode = 'trip' AND trip_id IS NOT NULL) OR "
         "(mode = 'local' AND trip_id IS NULL AND client IS NOT NULL AND btrim(client) <> '')",

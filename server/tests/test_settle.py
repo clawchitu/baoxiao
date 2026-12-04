@@ -819,7 +819,14 @@ def test_pending_entries_excluded_and_need_ack(user_a, user_b):
 
     p = c.get(f"/api/settle/{MONTH}/preview").json()
     assert p["pending_entries"] == [
-        {"id": pend["id"], "date": "2026-11-06", "client": "待补公司", "region": None, "attachment_count": 1}
+        {
+            "id": pend["id"],
+            "date": "2026-11-06",
+            "client": "待补公司",
+            "region": None,
+            "attachment_count": 1,
+            "reason": "no_amount",
+        }
     ]
     assert len(p["rows"]) == 1 and p["totals"]["invoice_count"] == 0
     summary = c.get("/api/summary", params={"month": MONTH}).json()
