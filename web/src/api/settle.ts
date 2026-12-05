@@ -166,6 +166,19 @@ export const settleKeys = {
   history: ['settlements'] as const,
   versions: (month: string) => ['settle-versions', month] as const,
   one: (id: string) => ['settlement', id] as const,
+  officeLabel: (month: string) => ['office-label', month] as const,
+}
+
+/** 「办公费」那一列这个月的名字（PR-Q：记一笔页、账本、账目明细按月显示）；没取到之前当「办公费」 */
+export function useOfficeLabelOf(month: string | null | undefined): string {
+  const q = useQuery({
+    queryKey: settleKeys.officeLabel(month ?? ''),
+    queryFn: ({ signal }) => api<{ month: string; office_label: string }>(`/settle/${month}/office-label`, { signal }),
+    enabled: !!month,
+    staleTime: 60_000,
+    meta: { inline: true },
+  })
+  return q.data?.office_label ?? '办公费'
 }
 
 export function usePreview(month: string) {
@@ -218,7 +231,8 @@ export function useOfficeLabel(month: string) {
   return useMutation({
     mutationFn: (label: string) => api<{ month: string; office_label: string }>(`/settle/${month}/office-label`, { method: 'PUT', body: { label } }),
     meta: { inline: true },
-    onSuccess: () => {
+    onSuccess: (r) => {
+      qc.setQueryData(settleKeys.officeLabel(month), r)
       for (const k of [settleKeys.preview(month), settleKeys.versions(month), settleKeys.history]) void qc.invalidateQueries({ queryKey: k })
     },
   })
