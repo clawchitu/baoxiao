@@ -285,7 +285,7 @@ def _race_once(user_a) -> list[int]:
     calls = [
         (clients[0].delete, f"/api/trips/{trip['id']}", {}),
         (clients[1].post, "/api/entries", {"json": {**body, "id": str(uuid.uuid4())}}),
-        (clients[2].put, f"/api/entries/{e['id']}", {"json": body}),
+        (clients[2].put, f"/api/entries/{e['id']}", {"json": {**body, "amount_mode": "manual"}}),
     ]
     results: list[int] = []
     barrier = threading.Barrier(len(calls))
