@@ -205,4 +205,19 @@ test('结算：「办公费」那一列按月改名，预览列头跟着变；�
   await field.blur()
   await expect(head).toHaveText(isMobile ? '办公' : '办公费')
   await expect(page.getByTestId('office-label')).toHaveValue('办公费')
+
+  // 填了不合规的名字直接点生成：存不上就不生成，提示留着（PR #19 Codex 第 1 轮）
+  await field.fill('交通费')
+  await page.getByTestId('generate').click()
+  await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
+  await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
+
+  // 输入后直接点生成（失焦的保存和生成挨着发）：先等名字存好再生成，存档里用的是新名字
+  await field.fill('运费')
+  await page.getByTestId('generate').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('运费')
+  expect(detail.changed).toBe(false)
 })

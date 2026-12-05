@@ -57,7 +57,21 @@ def test_put_defaults_trims_and_only_this_month(user_a):
 
 @pytest.mark.parametrize(
     "label",
-    ["一二三四五六七八九", "快递\n费", "快递\t费", "快​递", "交通费", "住宿费", "招待费", "出差补助"],
+    [
+        "一二三四五六七八九",
+        "快递\n费",
+        "快递\t费",
+        "快​递",
+        "交通费",
+        "住宿费",
+        "招待费",
+        "出差补助",
+        "小计",
+        "合计",
+        "摘要",
+        "地区",
+        "日期",
+    ],
 )
 def test_put_rejects_bad_labels(user_a, label):
     c = user_a.client

@@ -11,7 +11,7 @@
  * - 有待补（没填金额）的记账：生成按钮上方黄色提示逐条列出、点进去补；点生成先弹确认框，确认后才带
  *   include_pending_ack 发（服务端不带就 409，不会悄悄漏掉）。
  */
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
 import { newId, pendingReasonText } from '@/api/ledger'
@@ -360,20 +360,46 @@ function CarCard({ p }: { p: Preview }) {
 
 /**
  * 「办公费」那一列这个月的名字（PR-O）：失焦或回车保存；清空 = 回到「办公费」。只改这个月，别的月份不受影响。
- * 在生成的表单里：回车只保存名字，不提交生成。
+ * 状态放在生成卡片里：点「生成报销包」先等名字存好（存不上就不生成，PR #19 Codex 第 1 轮）。
+ * 保存期间输入框锁住，后面的编辑不会丢；预览刷新也不会重置正在填的值。
  */
-function OfficeLabelField({ p, disabled }: { p: Preview; disabled: boolean }) {
+function useOfficeLabelDraft(p: Preview) {
   const [value, setValue] = useState(p.office_label)
   const save = useOfficeLabel(p.month)
-  const commit = () => {
+  const saved = useRef(p.office_label)
+  const inflight = useRef<Promise<boolean> | null>(null)
+  /** 存好（或本来就一样）返回 true；存不上返回 false，错误提示留在框下面 */
+  const commit = (): Promise<boolean> => {
+    if (inflight.current) return inflight.current // 保存期间框是锁着的：值就是正在存的那个
     const v = value.trim() || OFFICE_DEFAULT
-    if (v === p.office_label || save.isPending) return
-    save.mutate(v === OFFICE_DEFAULT ? '' : v)
+    if (v === saved.current) return Promise.resolve(true)
+    const pr = save
+      .mutateAsync(v === OFFICE_DEFAULT ? '' : v)
+      .then(
+        () => {
+          saved.current = v
+          setValue(v)
+          return true
+        },
+        () => false,
+      )
+      .finally(() => {
+        inflight.current = null
+      })
+    inflight.current = pr
+    return pr
   }
+  return { value, setValue, save, commit }
+}
+
+function OfficeLabelField({ draft, disabled }: { draft: ReturnType<typeof useOfficeLabelDraft>; disabled: boolean }) {
+  const { value, setValue, save, commit } = draft
+  const onBlur = () => void commit()
+  // 在生成的表单里：回车只保存名字，不提交生成
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return
     e.preventDefault()
-    commit()
+    void commit()
   }
   return (
     <>
@@ -382,9 +408,9 @@ function OfficeLabelField({ p, disabled }: { p: Preview; disabled: boolean }) {
         id="office-label"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        onBlur={commit}
+        onBlur={onBlur}
         onKeyDown={onKeyDown}
-        disabled={disabled}
+        disabled={disabled || save.isPending}
         maxLength={OFFICE_LABEL_MAX + 4}
         placeholder={OFFICE_DEFAULT}
         aria-invalid={save.isError || undefined}
@@ -407,6 +433,7 @@ function GenerateCard({ p }: { p: Preview }) {
   const tooLong = remark.trim().length > REMARK_MAX
   const pending = p.pending_entries
   const [askPending, setAskPending] = useState(false)
+  const label = useOfficeLabelDraft(p)
   const run = (ack: boolean) => {
     setAskPending(false)
     gen.mutate(
@@ -419,9 +446,11 @@ function GenerateCard({ p }: { p: Preview }) {
       },
     )
   }
-  const onSubmit = (ev: FormEvent) => {
+  const onSubmit = async (ev: FormEvent) => {
     ev.preventDefault()
     if (busy || tooLong || !p.can_generate) return
+    // 列名改了还没存（或正在存，比如失焦刚触发）：先等它存好，导出的表头才是新名字；存不上就不生成
+    if (!(await label.commit())) return
     if (pending.length) setAskPending(true)
     else run(false)
   }
@@ -450,7 +479,7 @@ function GenerateCard({ p }: { p: Preview }) {
                 本月备注最多 {REMARK_MAX} 个字（现在 {remark.trim().length} 个）
               </p>
             )}
-            <OfficeLabelField key={p.office_label} p={p} disabled={busy} />
+            <OfficeLabelField draft={label} disabled={busy} />
           </>
         )}
         <CardHint className="mt-1.5">

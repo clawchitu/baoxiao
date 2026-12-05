@@ -145,8 +145,8 @@ def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData
 # 「办公费」那一列按结算月改名（PR-O，黄总 12/5）：只是显示名，类别（amt_office）、金额、识别默认值都不动
 
 OFFICE_LABEL_MAX = 8
-# 不能和别的列表头重名（导出的表头会重复）
-OTHER_HEADERS = ("交通费", "住宿费", "招待费", "出差补助")
+# 不能和表上别的固定文字重名（导出的表头会重复；PR #19 Opus 第 1 轮补上小计、合计、摘要、地区、日期）
+OTHER_HEADERS = ("交通费", "住宿费", "招待费", "出差补助", "小计", "合计", "摘要", "地区", "日期")
 
 
 def office_label(conn: sa.Connection, user_id: uuid.UUID, month: str) -> str:
