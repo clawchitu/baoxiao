@@ -2,6 +2,8 @@
 
 PDF：手写的最小 PDF。文字用不嵌字形的 Type0 字体 + ToUnicode（pdftotext 只看 ToUnicode，不需要字形），
 排版仿照全电发票；第 1 页放一张二维码图（segno 生成，8 位灰度，FlateDecode）。
+gb1=True：照 12306 铁路电子客票的字体（PR-R）——中文字体不嵌入、没有 ToUnicode、编码 UniGB-UCS2-H（Adobe-GB1），
+pdftotext 要靠 poppler-data 里的 CMap 才认得出中文；没装 poppler-data 中文全丢（「Missing language pack」）。
 OFD：ZIP 包，OFD.xml + Doc_0/Pages/Page_0/Content.xml 的 TextCode。
 `python -m tests.invoice_fixtures out.pdf` 写出一份给镜像自检用（tests/fixtures/invoice_synthetic.pdf）。
 """
@@ -134,8 +136,11 @@ def itinerary_lines(
     return rows
 
 
-def rail_lines(*, no: str, fare: str, ride_date: str, issue_date: str) -> list[tuple[int, int, str]]:
-    """仿铁路电子客票（虚构）：金额是票价，日期取乘车日期。"""
+def rail_lines(
+    *, no: str, fare: str, ride_date: str, issue_date: str, extra: tuple[str, ...] = ()
+) -> list[tuple[int, int, str]]:
+    """仿铁路电子客票（虚构）：金额是票价，日期取乘车日期。
+    extra：票面下方多出的几行（「电子客票号… 始发改签」、退票费等）。"""
     return [
         (180, 800, "电子发票（铁路电子客票）"),
         (380, 800, f"发票号码:{no}"),
@@ -149,7 +154,20 @@ def rail_lines(*, no: str, fare: str, ride_date: str, issue_date: str) -> list[t
         (300, 700, "二等座"),
         (60, 680, "0000000000****0000 测试旅客"),
         (60, 650, "购买方名称:测试购买方有限公司"),
+        *((60, 630 - 15 * i, t) for i, t in enumerate(extra)),
     ]
+
+
+RAIL_NO = "44444444444444444444"
+# 二维码按真票的结构合成（01,51,,20 位号码,金额,开票日 YYYYMMDD,,4 位校验码），内容全虚构
+RAIL_QR = f"01,51,,{RAIL_NO},502.00,20261031,,AB12"
+RAIL_GB1 = rail_lines(
+    no=RAIL_NO,
+    fare="502.00",
+    ride_date="2026年10月30日",
+    issue_date="2026年10月31日",
+    extra=("电子客票号:0000000000000000000000000   始发改签",),
+)
 
 
 def _qr_image(text: str, scale: int = 4) -> tuple[bytes, int]:
@@ -180,8 +198,10 @@ def make_pdf(
     qr: str | None = QR_OK,
     lines: list[tuple[int, int, str]] | None = None,
     pages: list[tuple[list[tuple[int, int, str]], object]] | None = None,
+    gb1: bool = False,
 ) -> bytes:
-    """一页普通发票（默认）；lines 换成别的版式（行程单、客票）；pages 每页一张票（多张票合在一个 PDF 里）。"""
+    """一页普通发票（默认）；lines 换成别的版式（行程单、客票）；pages 每页一张票（多张票合在一个 PDF 里）。
+    gb1：字体换成不嵌入、没有 ToUnicode 的 UniGB-UCS2-H（见文件开头）。"""
     if pages is None:
         pages = [(lines if lines is not None else _lines(no, date, item, subtotal, tax, total, daxie), qr)]
     chars = sorted({c for rows, _ in pages for _, _, t in rows for c in t})
@@ -194,7 +214,8 @@ def make_pdf(
         nxt += 2
         content = []
         for x, y, t in rows:
-            hexs = "".join(f"{cid[c]:04X}" for c in t)
+            # UniGB-UCS2-H：字符码就是 UCS-2（这里的字都在基本平面）
+            hexs = "".join(f"{ord(c) if gb1 else cid[c]:04X}" for c in t)
             content.append(f"BT /F1 10 Tf {x} {y} Td <{hexs}> Tj ET")
         # 一页的二维码：None、一段文字，或几张（文字, 每模块像素）——第 2 张起放在别的位置
         codes = [] if code is None else code if isinstance(code, list) else [code]
@@ -229,16 +250,29 @@ def make_pdf(
         f"{len(chars)} beginbfchar\n{bf}\nendbfchar\n"
         "endcmap CMapName currentdict /CMap defineresource pop end end"
     ).encode()
-    objs.update(
-        {
-            1: b"<< /Type /Catalog /Pages 2 0 R >>",
-            2: f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode(),
+    if gb1:
+        font = {
+            5: b"<< /Type /Font /Subtype /Type0 /BaseFont /TestSong /Encoding /UniGB-UCS2-H "
+            b"/DescendantFonts [6 0 R] >>",
+            6: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestSong "
+            b"/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 9 0 R /DW 1000 "
+            # 半角的字（数字、字母、标点：Adobe-GB1 的 CID 1-95、814-939）半个字宽，不然一行太长、出了页面
+            b"/W [1 95 500 814 939 500] >>",
+        }
+    else:
+        font = {
             5: b"<< /Type /Font /Subtype /Type0 /BaseFont /TestSong /Encoding /Identity-H "
             b"/DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
             6: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestSong "
             b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
             b"/FontDescriptor 9 0 R /DW 600 >>",
             7: f"<< /Length {len(cmap)} >>\nstream\n".encode() + cmap + b"\nendstream",
+        }
+    objs.update(
+        {
+            1: b"<< /Type /Catalog /Pages 2 0 R >>",
+            2: f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode(),
+            **font,
             9: b"<< /Type /FontDescriptor /FontName /TestSong /Flags 4 /FontBBox [0 -200 1000 900] "
             b"/ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>",
         }
@@ -298,6 +332,8 @@ def e2e_fixtures() -> dict[str, bytes]:
         "invoice_synth_transport.pdf": make_pdf(**transport),
         # 只有小写、没有大写、没有二维码：只有一个金额来源，不填
         "invoice_synth_noamount.pdf": make_pdf(no="33333333333333333333", daxie=None, qr=None),
+        # 铁路电子客票（PR-R）：中文字体不嵌入、没有 ToUnicode（Adobe-GB1），镜像里要有 poppler-data 才读得出
+        "invoice_synth_rail_gb1.pdf": make_pdf(lines=RAIL_GB1, qr=RAIL_QR, gb1=True),
         "invoice_synth_multi.pdf": make_pdf(
             pages=[
                 (_lines(NO, "2026年11月23日", "*生产生活服务*住宿费", "269.01", "16.14", "285.15"), QR_OK),
