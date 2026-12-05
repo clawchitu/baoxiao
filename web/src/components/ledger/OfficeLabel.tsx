@@ -4,49 +4,26 @@
  *   里面的 useAmountLabels / useCategoryShort 拿到换过名字的类别叫法。没有 Provider 就是「办公费」。
  * - OfficePencil：名字旁边的小铅笔，点开一个小框改名，存走 PUT /api/settle/{月}/office-label，各处一起变。
  */
-import { createContext, useContext, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { errorMessage } from '@/api/client'
-import { AMOUNT_LABELS, CATEGORY_SHORT, type AmountField } from '@/api/ledger'
 import { useOfficeLabel, useOfficeLabelOf } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { FieldError, Input } from '@/components/ui/input'
 import { monthLabel } from '@/lib/dates'
+import { OFFICE_DEFAULT, OfficeLabelContext, useOfficeLabelCtx } from '@/lib/officeLabel'
 
-export const OFFICE_DEFAULT = '办公费'
 const OFFICE_LABEL_MAX = 8
-
-const Ctx = createContext<{ month: string | null; label: string }>({ month: null, label: OFFICE_DEFAULT })
 
 export function OfficeLabelProvider({ month, children }: { month: string | null; children: React.ReactNode }) {
   const label = useOfficeLabelOf(month)
-  return <Ctx.Provider value={{ month, label }}>{children}</Ctx.Provider>
-}
-
-export function useOfficeLabelCtx() {
-  return useContext(Ctx)
-}
-
-/** 四类的全称（下拉、金额框的标签） */
-export function useAmountLabels(): Record<AmountField, string> {
-  const { label } = useContext(Ctx)
-  return { ...AMOUNT_LABELS, amt_office: label }
-}
-
-/** 窄地方用的两个字的叫法：没改名还是「办公」，改了名就照写 */
-export function officeShort(label: string): string {
-  return label === OFFICE_DEFAULT ? CATEGORY_SHORT.amt_office : label
-}
-
-export function useCategoryShort(): Record<AmountField, string> {
-  const { label } = useContext(Ctx)
-  return { ...CATEGORY_SHORT, amt_office: officeShort(label) }
+  return <OfficeLabelContext.Provider value={{ month, label }}>{children}</OfficeLabelContext.Provider>
 }
 
 /** 名字旁边的小铅笔：点开改这个月的名字。month 不给就用 Provider 的 */
 export function OfficePencil({ month: given, label: shown, disabled }: { month?: string; label?: string; disabled?: boolean }) {
-  const ctx = useContext(Ctx)
+  const ctx = useOfficeLabelCtx()
   const month = given ?? ctx.month
   const label = shown ?? ctx.label
   const [open, setOpen] = useState(false)
@@ -61,7 +38,9 @@ export function OfficePencil({ month: given, label: shown, disabled }: { month?:
           ev.stopPropagation()
           setOpen(true)
         }}
-        aria-label={`改「${label}」这一列的名字`}
+        // 不把名字写进 aria-label：页面上按「办公费」找金额框（getByLabel）时不会连铅笔一起找到
+        aria-label="改这一列的名字"
+        title={`改「${label}」这一列的名字`}
         className="ml-1 inline-flex size-6 flex-none items-center justify-center rounded-md align-middle text-primary hover:bg-primary/10 disabled:opacity-50"
         data-testid="office-pencil"
       >

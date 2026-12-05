@@ -13,7 +13,6 @@
 import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type ReactNode, type Ref } from 'react'
 import {
   AMOUNT_FIELDS,
-  AMOUNT_LABELS,
   fileUrl,
   useDeleteAttachment,
   usePatchAttachment,
@@ -27,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
+import { useAmountLabels } from '@/lib/officeLabel'
 import { parseAmount } from '@/lib/money'
 import { FALLBACK_CATEGORY, amountValue, editable, removable, rowPatch, type PendingFile, type RowSync, type UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
@@ -582,6 +582,8 @@ function AmountRow({
   children: ReactNode
 }) {
   const parsed = parseAmount(amount)
+  // 「办公费」按这一笔的结算月显示改过的名字（PR-Q）
+  const labels = useAmountLabels()
   const missing = kind === 'invoice' && !parsing && !amountValue(saved ?? amount)
   return (
     <div
@@ -600,7 +602,7 @@ function AmountRow({
         >
           {AMOUNT_FIELDS.map((f) => (
             <option key={f} value={f}>
-              {AMOUNT_LABELS[f]}
+              {labels[f]}
             </option>
           ))}
         </select>

@@ -4,7 +4,8 @@
  *   本地填客户（带用过的客户名联想）。摘要。
  * - 一笔（报销单上的一行）挂多张发票，金额按发票汇总（PR-N，黄总 12/1 15:06 / 15:18）：新记的一笔都是
  *   amount_mode=attachments。每张附件自己带类别和金额：选了 PDF / OFD 电子发票马上识别（/api/invoices/parse），
- *   识别出的金额和类别写到这张附件上（类别认不出先放办公费，点一下能改）；照片 / 其他凭证自己填金额、选类别，不填不计入。
+ *   识别出的金额和类别写到这张附件上（类别认不出先放办公费，点一下能改）；「办公费」按这一笔的结算月显示改过的名字，
+ *   旁边的铅笔随时改名（PR-Q，黄总 12/5）；照片 / 其他凭证自己填金额、选类别，不填不计入。
  *   四个金额框只读 = 各类之和（存过之后显示服务端重算的 amt_*，加上还没传的预览，整数分相加）。
  *   一次多选的发票全部进这一笔，不再拆成多笔、不再问「单独记一笔」。
  * - 认不出金额的发票整行标红「请填金额」，这一笔存成「待补」（不进结算和统计，结算前提示），补上金额后才算。
@@ -23,7 +24,6 @@ import { errorMessage, isApiError } from '@/api/client'
 import {
   AMOUNT_FIELDS,
   AMOUNT_LABELS,
-  CATEGORY_SHORT,
   abandonUploads,
   invalidateLedger,
   keys,
@@ -52,6 +52,9 @@ import { Card, CardHint } from '@/components/ui/card'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { FieldError, Input, Label } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { OfficeLabelProvider, OfficePencil } from '@/components/ledger/OfficeLabel'
+import { useAmountLabels, useCategoryShort, useOfficeLabelCtx } from '@/lib/officeLabel'
+import { useOfficeLabelOf } from '@/api/settle'
 import { BACK_TO_AUTO, MANUAL_NOTE, attachmentSums, manualFromSums, type Sums } from '@/lib/amountMode'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
@@ -178,6 +181,10 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     setDraft((d) => ({ ...d, ...p }))
   }
   const trip = trips.find((t) => t.id === draft.tripId)
+  // 「办公费」那一列按这一笔的结算月叫（PR-Q：记账按日期所在的月结算，和 rules.month_of 一样）
+  const labelMonth = isDate(draft.date) ? monthOf(draft.date) : null
+  const officeLabel = useOfficeLabelOf(labelMonth)
+  const labels = { ...AMOUNT_LABELS, amt_office: officeLabel }
 
   // 手填记账的四个框
   const parsed = useMemo(() => Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parseAmount(draft.amounts[f])])) as Record<AmountField, ReturnType<typeof parseAmount>>, [draft.amounts])
@@ -249,7 +256,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     if (!priced)
       for (const f of AMOUNT_FIELDS) {
         const p = parsed[f]
-        if (!p.ok) errs[f] = `${AMOUNT_LABELS[f]}${p.error}`
+        if (!p.ok) errs[f] = `${labels[f]}${p.error}`
       }
     if (draft.description.trim().length > 100) errs.description = '摘要最多 100 个字'
     // 附件的金额填得不对（比如 12.345）：不能当成「没填」悄悄存掉，拦住让用户改
@@ -496,7 +503,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
   const totalText = formatMoney(centsToString(totalCents))
   return (
-    <>
+    <OfficeLabelProvider month={labelMonth}>
       <PageHeader title={title} back={existing ? destination(initial) : '/'} />
       <form onSubmit={onSubmit} noValidate className="lg:max-w-[640px]">
         {readOnly && (
@@ -543,8 +550,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
                     key={f}
                     className={cn('h-[76px] rounded-[10px] border border-border bg-muted/40 px-3 py-2.5', sums[f] > 0 && 'border-primary bg-[#f2faf7]')}
                   >
-                    <span className="block text-sm font-semibold text-muted-foreground">{AMOUNT_LABELS[f]}</span>
-                    <output aria-label={AMOUNT_LABELS[f]} data-testid={`sum-${f}`} className="mt-0.5 block text-[22px] font-bold tabular-nums">
+                    <span className="flex items-center text-sm font-semibold text-muted-foreground">
+                      {labels[f]}
+                      {f === 'amt_office' && <OfficePencil disabled={busy} />}
+                    </span>
+                    <output aria-label={labels[f]} data-testid={`sum-${f}`} className="mt-0.5 block text-[22px] font-bold tabular-nums">
                       {centsToString(sums[f])}
                     </output>
                   </div>
@@ -563,7 +573,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
               )}
             </>
           ) : (
-            <ManualAmounts draft={draft} parsed={parsed} errors={errors} set={set} />
+            <ManualAmounts draft={draft} parsed={parsed} errors={errors} set={set} pencil={!readOnly} />
           )}
           <FieldError message={errors.amounts} />
 
@@ -708,12 +718,13 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </OfficeLabelProvider>
   )
 }
 
 /** 手填金额的记账（「自动计算」关着、旧记账、过路费）：四个框照旧能填 */
 function ManualAmounts({
+  pencil = true,
   draft,
   parsed,
   errors,
@@ -723,7 +734,10 @@ function ManualAmounts({
   parsed: Record<AmountField, ReturnType<typeof parseAmount>>
   errors: Errors
   set: (p: Partial<Draft>) => void
+  /** 名字旁边带改名的铅笔（过路费不带） */
+  pencil?: boolean
 }) {
+  const labels = useAmountLabels()
   return (
     <>
       <Label>金额（花了哪项填哪项，其余留空）</Label>
@@ -731,7 +745,8 @@ function ManualAmounts({
         {AMOUNT_FIELDS.map((f) => {
           const filled = parsed[f].ok && (parsed[f] as { cents: number }).cents > 0
           return (
-            <label
+            // 不用 <label> 包：里面有改名的铅笔按钮，<label> 会把它当成被标注的那个（金额框自己有 aria-label）
+            <div
               key={f}
               className={cn(
                 'block h-[76px] rounded-[10px] border border-border bg-card px-3 py-2.5 focus-within:border-primary focus-within:ring-[3px] focus-within:ring-primary/20',
@@ -739,24 +754,27 @@ function ManualAmounts({
                 errors[f] && 'border-destructive',
               )}
             >
-              <span className="block text-sm font-semibold text-muted-foreground">{AMOUNT_LABELS[f]}</span>
+              <span className="flex items-center text-sm font-semibold text-muted-foreground">
+                {labels[f]}
+                {f === 'amt_office' && pencil && <OfficePencil />}
+              </span>
               <input
                 inputMode="decimal"
                 autoComplete="off"
-                aria-label={AMOUNT_LABELS[f]}
+                aria-label={labels[f]}
                 aria-invalid={!!errors[f]}
                 placeholder="0.00"
                 value={draft.amounts[f]}
                 onChange={(ev) => set({ amounts: { ...draft.amounts, [f]: ev.target.value } })}
                 className="mt-0.5 w-full bg-transparent text-[22px] font-bold tabular-nums outline-none placeholder:font-medium placeholder:text-[#d1d5db]"
               />
-            </label>
+            </div>
           )
         })}
       </div>
       {AMOUNT_FIELDS.map((f) => {
         const p = parsed[f]
-        const msg = errors[f] ?? (p.ok ? undefined : `${AMOUNT_LABELS[f]}${p.error}`)
+        const msg = errors[f] ?? (p.ok ? undefined : `${labels[f]}${p.error}`)
         return msg ? <FieldError key={f} message={msg} /> : null
       })}
     </>
@@ -874,6 +892,8 @@ const WARN = 'rounded-lg bg-[#fef3c7] px-3 py-2 font-semibold text-[#78350f]'
 
 /** 一张电子发票的识别提示（写在这张附件那一行里）：识别出的、没填的原因、对不上的、重复的（都不拦保存） */
 function InvoiceNotes({ p }: { p?: Parsed }): ReactNode {
+  const short = useCategoryShort()
+  const office = useOfficeLabelCtx().label
   if (!p) return null
   if (p.error)
     return (
@@ -886,9 +906,14 @@ function InvoiceNotes({ p }: { p?: Parsed }): ReactNode {
     <div className="space-y-1 text-[13.5px] leading-snug" data-testid="invoice-notes">
       {r.amount && (
         <p className="text-primary-dark" data-testid="invoice-filled">
-          识别出：{CATEGORY_SHORT[r.category ?? FALLBACK_CATEGORY]} ¥{r.amount}
+          识别出：{short[r.category ?? FALLBACK_CATEGORY]} ¥{r.amount}
           {r.date ? ` · ${monthDay(r.date)}` : ''}
-          {!r.category ? '（类别没认出，先放办公费，可以改）' : ''}
+          {!r.category && (
+            <>
+              （类别没认出，先放{office}，可以改）
+              <OfficePencil />
+            </>
+          )}
         </p>
       )}
       {r.multi && (
