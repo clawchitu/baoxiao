@@ -503,7 +503,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
   const totalText = formatMoney(centsToString(totalCents))
   return (
-    <OfficeLabelProvider month={labelMonth}>
+    // 正在保存、上传、切换「自动计算」时，页面上所有铅笔（汇总框、手填框、识别提示、附件类别旁）都不能点
+    <OfficeLabelProvider month={labelMonth} disabled={busy || readOnly}>
       <PageHeader title={title} back={existing ? destination(initial) : '/'} />
       <form onSubmit={onSubmit} noValidate className="lg:max-w-[640px]">
         {readOnly && (
@@ -552,7 +553,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
                   >
                     <span className="flex items-center text-sm font-semibold text-muted-foreground">
                       {labels[f]}
-                      {f === 'amt_office' && <OfficePencil disabled={busy} />}
+                      {f === 'amt_office' && <OfficePencil />}
                     </span>
                     <output aria-label={labels[f]} data-testid={`sum-${f}`} className="mt-0.5 block text-[22px] font-bold tabular-nums">
                       {centsToString(sums[f])}

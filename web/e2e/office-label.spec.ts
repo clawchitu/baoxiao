@@ -48,8 +48,20 @@ test('记一笔页点「办公费」旁边的铅笔改名：下拉、账本、�
   await expect(page.getByLabel('快递费', { exact: true })).toBeVisible() // 汇总框
   await expect(row.getByLabel('类别').locator('option', { hasText: '办公费' })).toHaveCount(0)
   await fillRow(row, '快递费', '23')
+  // 选了这一类：类别下拉旁边也有铅笔
+  await expect(row.getByTestId('office-pencil')).toBeVisible()
   await expect(page.getByTestId('sum-amt_office')).toHaveText('23.00')
+  // 保存还没回来时：页面上的铅笔都不能点
+  let releaseSave!: () => void
+  const held = new Promise<void>((r) => (releaseSave = r))
+  await page.route('**/api/entries', async (route) => {
+    if (route.request().method() === 'POST') await held
+    await route.continue()
+  })
   await page.getByTestId('save-entry').click()
+  await expect(page.getByTestId('save-entry')).toBeDisabled()
+  for (const pencil of await page.getByTestId('office-pencil').all()) await expect(pencil).toBeDisabled()
+  releaseSave()
   await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
 
   // 账本那一行、账目明细的表头、首页最近记的那一笔：都是新名字（只显示，不放铅笔）

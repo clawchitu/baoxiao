@@ -220,6 +220,8 @@ export function useGenerate(month: string) {
     },
     onSuccess: (s) => {
       qc.setQueryData(settleKeys.one(s.id), s)
+      // 生成的事务里存下了这次的名字：各页按月显示的名字跟上
+      if (s.header.office_label !== undefined) qc.setQueryData(settleKeys.officeLabel(month), { month, office_label: s.header.office_label })
       for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month), ['stats-month', month]]) void qc.invalidateQueries({ queryKey: k })
     },
   })
@@ -233,6 +235,8 @@ export function useOfficeLabel(month: string) {
     meta: { inline: true },
     onSuccess: (r) => {
       qc.setQueryData(settleKeys.officeLabel(month), r)
+      // 预览里的名字马上换成存好的（PR-Q Codex 建议 1）：不等预览刷新，小框一关立刻点生成，带的也是新名字
+      qc.setQueryData<Preview>(settleKeys.preview(month), (p) => (p ? { ...p, office_label: r.office_label } : p))
       for (const k of [settleKeys.preview(month), settleKeys.versions(month), settleKeys.history]) void qc.invalidateQueries({ queryKey: k })
     },
   })

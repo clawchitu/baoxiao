@@ -215,10 +215,17 @@ test('结算：「办公费」那一列点铅笔按月改名，预览列头跟�
   await expect(head).toHaveText(isMobile ? '办公' : '办公费')
   await expect(shown).toHaveText('办公费')
 
-  // 改名后点生成：存档用的是页面上的名字，和现在的数据一致
+  // 改名后马上点生成（预览还没刷新回来）：页面上和生成带的都已经是新名字，不会把旧名字写回去（PR-Q Codex 建议 1）
+  let releasePreview!: () => void
+  const held = new Promise<void>((r) => (releasePreview = r))
+  await page.route('**/api/settle/*/preview', async (route) => {
+    await held
+    await route.continue()
+  })
   await rename(page, '运费')
   await expect(shown).toHaveText('运费')
   await page.getByTestId('generate').click()
+  releasePreview()
   await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
   const sid = page.url().split('/').at(-1)!
   const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()

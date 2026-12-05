@@ -7,7 +7,8 @@ import { AMOUNT_LABELS, CATEGORY_SHORT, type AmountField } from '@/api/ledger'
 
 export const OFFICE_DEFAULT = '办公费'
 
-export const OfficeLabelContext = createContext<{ month: string | null; label: string }>({ month: null, label: OFFICE_DEFAULT })
+/** disabled：这一块正在保存、上传等，里面的铅笔都不能点 */
+export const OfficeLabelContext = createContext<{ month: string | null; label: string; disabled?: boolean }>({ month: null, label: OFFICE_DEFAULT })
 
 export function useOfficeLabelCtx() {
   return useContext(OfficeLabelContext)

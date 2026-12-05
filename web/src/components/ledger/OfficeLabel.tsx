@@ -16,14 +16,15 @@ import { OFFICE_DEFAULT, OfficeLabelContext, useOfficeLabelCtx } from '@/lib/off
 
 const OFFICE_LABEL_MAX = 8
 
-export function OfficeLabelProvider({ month, children }: { month: string | null; children: React.ReactNode }) {
+export function OfficeLabelProvider({ month, disabled, children }: { month: string | null; disabled?: boolean; children: React.ReactNode }) {
   const label = useOfficeLabelOf(month)
-  return <OfficeLabelContext.Provider value={{ month, label }}>{children}</OfficeLabelContext.Provider>
+  return <OfficeLabelContext.Provider value={{ month, label, disabled }}>{children}</OfficeLabelContext.Provider>
 }
 
-/** 名字旁边的小铅笔：点开改这个月的名字。month 不给就用 Provider 的 */
-export function OfficePencil({ month: given, label: shown, disabled }: { month?: string; label?: string; disabled?: boolean }) {
+/** 名字旁边的小铅笔：点开改这个月的名字。month、disabled 不给就用 Provider 的 */
+export function OfficePencil({ month: given, label: shown, disabled: off }: { month?: string; label?: string; disabled?: boolean }) {
   const ctx = useOfficeLabelCtx()
+  const disabled = off ?? ctx.disabled
   const month = given ?? ctx.month
   const label = shown ?? ctx.label
   const [open, setOpen] = useState(false)
