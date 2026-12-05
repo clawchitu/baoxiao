@@ -13,7 +13,7 @@ import zipfile
 import pytest
 from alembic import command
 
-from app import db
+from app import db, settlement
 from app.cli import alembic_config
 from app.export import templates
 from app.export.xlsx import fill_xlsx
@@ -193,3 +193,27 @@ def test_generate_with_bad_label_422_and_nothing_generated(user_a):
         assert r.status_code == 422 and r.json()["fields"] == ["label"], r.text
     assert c.get("/api/settlements").json()["months"] == []
     assert preview_label(c) == "运费"
+
+
+def test_generate_label_write_conflict_retries(user_a, monkeypatch):
+    """输入后直接点生成：失焦的 PUT 常和 generate 同时到。PUT 在生成的快照之后提交，生成写列名撞上
+    serialization failure——还没产出文件，整轮重来，存档仍是生成请求里的名字（不回 409）。"""
+    c = user_a.client
+    set_header(c)
+    local_entry(c, amt_office="12.00")
+    real = settlement.set_office_label
+    calls = []
+
+    def racing(conn, user_id, month, label):
+        calls.append(label)
+        if len(calls) == 1:  # 快照已经拿了（生成锁那一句）：别的请求这时提交了改名
+            with db.tx() as other:
+                real(other, user_id, month, "运费")
+        return real(conn, user_id, month, label)
+
+    monkeypatch.setattr(settlement, "set_office_label", racing)
+    r = gen_with(c, "快递费")
+    assert r.status_code == 201, r.text
+    assert r.json()["header"]["office_label"] == "快递费" and len(calls) == 2
+    assert preview_label(c) == "快递费"
+    assert len(c.get("/api/settlements").json()["months"]) == 1

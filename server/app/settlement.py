@@ -702,6 +702,13 @@ def _put_bytes(st: storage.DiskStorage, key: str, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+class _LabelConflict(Exception):
+    """可重复读的快照之后，这个月的列名被别的请求（比如同时发出的失焦保存）改过：这一轮写不进去，整轮重来。"""
+
+
+LABEL_RETRIES = 3
+
+
 def generate(
     user_id: uuid.UUID,
     month: str,
@@ -715,9 +722,28 @@ def generate(
 
     office_label（已按 clean_office_label 校验过）：带上时在同一个事务里（拿到生成锁之后、读数据之前）先存成这个月的
     「办公费」列名，再用它生成——点生成时输入框里是什么，存档就是什么，中间别处改名也插不进来（PR #19 Codex 第 3 轮）。
+    写列名时撞上别的请求刚改过同一行（可重复读的 serialization failure，输入后直接点生成时失焦保存常和它同时到），
+    还没产出任何文件，整轮重来（新快照看得到那次改动，覆盖它就行），几次都撞上才回 409。
 
     不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy；
     这个月有待补的记账而没带 pending_ack 时抛 409 pending_entries（不能悄悄漏掉）。"""
+    for _ in range(LABEL_RETRIES):
+        try:
+            return _generate(user_id, month, settlement_id, remark, pending_ack, office_label)
+        except _LabelConflict:
+            continue
+    raise ApiError(409, "label_conflict", "这个月的列名刚在别处改过，请再点一次生成")
+
+
+def _generate(
+    user_id: uuid.UUID,
+    month: str,
+    settlement_id: uuid.UUID,
+    remark: str,
+    pending_ack: bool,
+    office_label: str | None,
+) -> tuple[sa.Row, bool]:
+    """generate 的一轮（见 generate）。"""
     st = storage.storage()
     stored: list[str] = []
     try:
@@ -737,7 +763,7 @@ def generate(
                     # 可重复读：快照之后别处刚改了这个月的列名，这里写不了（serialization failure）
                     if getattr(e.orig, "sqlstate", None) != "40001":
                         raise
-                    raise ApiError(409, "busy", "这个月的列名刚在别处改过，请再点一次生成") from None
+                    raise _LabelConflict from None
             if not pending_ack:
                 pend = ledger.month_pending(conn, user_id, month)
                 if pend:
