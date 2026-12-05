@@ -135,6 +135,39 @@ def test_rail_ticket_fare_and_ride_date(tmp_path):
     assert (p.amount, p.date, p.category, p.check, p.mismatch) == ("265.00", "2026-11-04", "amt_transport", "ok", [])
 
 
+def test_rail_ticket_gb1_font_needs_poppler_data(tmp_path):
+    """PR-R：12306 的电子客票中文字体不嵌入、没有 ToUnicode（UniGB-UCS2-H / Adobe-GB1）。
+    pdftotext 要有 poppler-data 才读得出中文；没有的话只剩二维码，金额、类别都空，日期变成开票日。"""
+    path = FIXTURES / "invoice_synth_rail_gb1.pdf"
+    text, _ = invoice.pdf_text(path, tmp_path)
+    assert "铁路电子客票" in text and "票价" in text, "pdftotext 读不出中文：装 poppler-data（Dockerfile、server.yml）"
+    p = invoice.parse_file(path, "pdf", tmp_path)
+    got = (p.invoice_no, p.amount, p.date, p.category, p.check, p.mismatch)
+    assert got == ("44444444444444444444", "502.00", "2026-10-30", "amt_transport", "ok", [])
+
+
+@pytest.mark.parametrize(
+    ("extra", "fare", "qr_amount", "check"),
+    [
+        (("退票费:￥25.50",), None, "25.50", "ok"),  # 只有退票费：只有二维码一个来源，不填
+        (("退票费:￥25.50",), "502.00", "25.50", "mismatch"),  # 票面上还有票价：和二维码对不上，不填
+        (("原票价:￥502.00", "退票费:￥25.50"), None, "25.50", "mismatch"),
+        (("改签费:￥10.00",), "502.00", "10.00", "mismatch"),
+        (("退票费:￥25.50",), "502.00", None, "none"),  # 没读到二维码：只有票价一个来源，不填
+    ],
+)
+def test_rail_refund_or_change_fee_never_takes_fare(tmp_path, extra, fare, qr_amount, check):
+    """PR-R：退票费、改签费的票不能把票价当金额。金额要两处对得上，二维码是这张票实际的金额（手续费），
+    所以票面上的票价填不进去；最多是不填、标红让人自己填。"""
+    no = "55555555555555555555"
+    rows = rail_lines(no=no, fare=fare or "0.00", ride_date="2026年10月30日", issue_date="2026年10月31日", extra=extra)
+    if fare is None:
+        rows = [r for r in rows if not r[2].startswith("票价")]
+    qr = f"01,51,,{no},{qr_amount},20261031,,AB12" if qr_amount else None
+    p = _pdf(tmp_path, make_pdf(lines=rows, qr=qr, gb1=True))
+    assert (p.amount, p.category, p.check) == (None, "amt_transport", check)
+
+
 def test_only_one_source_not_filled(tmp_path):
     """只有一个金额来源 → 不填：只读到二维码（没文字层）；只有小写（没大写、没二维码）。"""
     p = _pdf(tmp_path, make_pdf(lines=[]))

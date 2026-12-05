@@ -75,6 +75,12 @@ jobs:
             jq -e --arg a "$amt" --arg d "$day" --arg c "$cat" \
               '.amount == $a and .date == $d and .category == $c and .check == "ok" and .multi == false' "/tmp/$name.json"
           done
+          # 铁路电子客票（合成，PR-R）：中文字体不嵌入、没有 ToUnicode（Adobe-GB1），镜像里要有 poppler-data 才读得出中文
+          docker cp server/tests/fixtures/invoice_synth_rail_gb1.pdf bxi:/tmp/rail.pdf
+          docker exec bxi pdftotext -layout /tmp/rail.pdf - | grep -q '铁路电子客票'
+          docker exec bxi python -m app.invoice /tmp/rail.pdf | tee /tmp/rail.json
+          jq -e '.amount == "502.00" and .date == "2026-10-30" and .category == "amt_transport" and .check == "ok"
+                 and .multi == false' /tmp/rail.json
           peak=$(docker exec bxi cat /sys/fs/cgroup/memory.peak)
           echo "memory.peak: $((peak / 1024 / 1024)) MB"
           test "$peak" -lt $((200 * 1024 * 1024))
