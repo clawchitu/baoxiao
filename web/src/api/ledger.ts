@@ -342,6 +342,8 @@ export function sameInputs(a: EntryInput, b: EntryInput): boolean {
     date: x.date,
     ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x.amount_mode === 'attachments' || x[f] === '' ? '0.00' : x[f]])),
     description: x.description.trim(),
+    // 「自动计算」开关（PR-P）也算改过
+    amount_mode: x.amount_mode ?? 'manual',
   })
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
@@ -356,6 +358,8 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
     e.date === body.date &&
     // 按附件汇总的记账：金额由附件来，请求体里的金额服务端不看
     (body.amount_mode === 'attachments' || AMOUNT_FIELDS.every((f) => e[f] === amt(body[f]))) &&
+    // 上次其实存上了、之后又切了「自动计算」开关（PR-P）：要再 PUT 一次
+    e.amount_mode === (body.amount_mode ?? 'manual') &&
     e.description === body.description.trim()
   )
 }

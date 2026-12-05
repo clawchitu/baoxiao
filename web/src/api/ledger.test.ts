@@ -70,6 +70,16 @@ describe('sameInputs：保存后表单又改过没有', () => {
   })
 })
 
+describe('「自动计算」开关（PR-P）：切了开关算改过', () => {
+  it('手填 ⇄ 按票汇总', () => {
+    const auto = { ...input, amount_mode: 'attachments' as const }
+    expect(sameInputs(input, auto)).toBe(false)
+    expect(sameInputs(input, { ...input, amount_mode: 'manual' })).toBe(true)
+    expect(sameAsInput(entry, auto)).toBe(false)
+    expect(sameAsInput({ ...entry, amount_mode: 'attachments' }, { ...input, amount_mode: 'manual' })).toBe(false)
+  })
+})
+
 describe('sameTrip：POST 拿回的是不是这次要存的行程', () => {
   const t = { region: '南京', start_date: '2026-11-10', end_date: '2026-11-10' }
   it('返回日留空等于出发日、地点去空格', () => {
