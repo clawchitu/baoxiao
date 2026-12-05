@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import uuid
 import zipfile
 
 import pytest
@@ -152,3 +153,43 @@ def test_0005_downgrade_and_upgrade(user_a):
         assert "month_labels" in set(conn.dialect.get_table_names(conn))
         assert conn.execute(db.month_labels.select()).all() == []
     truncate_all()
+
+
+def gen_with(c, label, sid=None):
+    body = {"id": sid or str(uuid.uuid4()), "remark": "", "office_label": label}
+    return c.post(f"/api/settle/{MONTH}/generate", json=body)
+
+
+def test_generate_with_label_saves_and_uses_it_in_same_tx(user_a, user_b):
+    """PR #19 Codex 第 3 轮：生成请求带上输入框里的名字，在生成的事务里存下并用它，别处先改的名字不算数。"""
+    c = user_a.client
+    set_header(c)
+    local_entry(c, amt_office="12.00")
+    assert put(c, "运费").status_code == 200  # 别的页面先改了名
+    assert put(user_b.client, "杂费").status_code == 200
+    r = gen_with(c, " 快递费 ")
+    assert r.status_code == 201, r.text
+    s = r.json()
+    assert s["header"]["office_label"] == "快递费" and s["changed"] is False
+    h = h3(download(c, s["id"], "xlsx").content)
+    assert "快递费" in h or "&#24555;&#36882;&#36153;" in h
+    assert preview_label(c) == "快递费"  # month_labels 也更新了
+    assert preview_label(user_b.client) == "杂费"  # 别人的不受影响
+    # 带空的 = 回到默认（同一个事务里删掉那一行）
+    s2 = gen_with(c, "").json()
+    assert s2["header"]["office_label"] == "办公费" and preview_label(c) == "办公费"
+    # 不带：用已存的，行为不变
+    assert put(c, "运费").status_code == 200
+    assert generated(c)["header"]["office_label"] == "运费"
+
+
+def test_generate_with_bad_label_422_and_nothing_generated(user_a):
+    c = user_a.client
+    set_header(c)
+    local_entry(c, amt_office="12.00")
+    assert put(c, "运费").status_code == 200
+    for bad in ("交通费", "一二三四五六七八九", "快\n递"):
+        r = gen_with(c, bad)
+        assert r.status_code == 422 and r.json()["fields"] == ["label"], r.text
+    assert c.get("/api/settlements").json()["months"] == []
+    assert preview_label(c) == "运费"

@@ -72,14 +72,17 @@ class GenerateIn(BaseModel):
     remark: Str(500) = ""
     # 这个月有待补的记账时必须带 true（用户已确认先不算它们），否则 409 pending_entries
     include_pending_ack: bool = False
+    # 「办公费」那一列的名字（PR-O）：带上时和生成在同一个事务里存下并用它生成；不带 = 用已存的
+    office_label: Str(100) | None = None
 
 
 @router.post("/api/settle/{month}/generate", status_code=201)
 async def generate(month: str, body: GenerateIn, user: Me, response: Response) -> dict:
     m = _month(month)
     remark = settlement.clean_remark(body.remark)
+    label = None if body.office_label is None else settlement.clean_office_label(body.office_label)
     row, created = await run_in_threadpool(
-        settlement.generate, user.id, m, body.id, remark, pending_ack=body.include_pending_ack
+        settlement.generate, user.id, m, body.id, remark, pending_ack=body.include_pending_ack, office_label=label
     )
     if not created:
         response.status_code = 200

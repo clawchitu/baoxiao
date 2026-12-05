@@ -255,3 +255,31 @@ test('结算：改名的响应丢了（服务端其实存上了），改回原�
   expect(detail.header.office_label).toBe('办公费')
   expect(detail.changed).toBe(false)
 })
+
+test('结算：待补确认框开着时别处改了名，确认生成后存档用的仍是输入框里的名字（PR #19 Codex 第 3 轮）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000955' : '13800001055')
+  const today = shanghaiToday()
+  const month = today.slice(0, 7)
+  for (const amt of [{ amt_office: '23' }, {}]) {
+    // 第二笔没填金额：待补，点生成会先弹确认框
+    const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, ...amt } })
+    expect(r.status()).toBe(201)
+  }
+  await page.goto('/settle')
+  const field = page.getByTestId('office-label')
+  await field.fill('快递费')
+  await page.getByTestId('generate').click()
+  await expect(page.getByTestId('pending-confirm')).toBeVisible()
+  // 确认框开着时，别的页面把这个月的名字改了
+  const put = await page.request.put(`/api/settle/${month}/office-label`, { headers: W, data: { label: '杂费' } })
+  expect(put.status()).toBe(200)
+  await page.getByTestId('pending-confirm').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('快递费')
+  expect(detail.changed).toBe(false)
+  const preview = await (await page.request.get(`/api/settle/${month}/preview`)).json()
+  expect(preview.office_label).toBe('快递费')
+})

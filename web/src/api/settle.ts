@@ -197,8 +197,9 @@ export function useGenerate(month: string) {
   const qc = useQueryClient()
   return useMutation({
     /** ack：用户已确认先不算待补的记账（有待补时服务端要它，不带返回 409 pending_entries） */
-    mutationFn: ({ id, remark, ack = false }: { id: string; remark: string; ack?: boolean }) =>
-      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark, include_pending_ack: ack } }),
+    /** officeLabel：「办公费」那一列的名字（输入框里的值），服务端在生成的事务里存下并用它；不带 = 用已存的 */
+    mutationFn: ({ id, remark, ack = false, officeLabel }: { id: string; remark: string; ack?: boolean; officeLabel?: string }) =>
+      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark, include_pending_ack: ack, office_label: officeLabel } }),
     meta: { inline: true },
     onError: (e) => {
       // 待补的笔数变了（别处新记了一笔）：刷新预览，让提示跟上
