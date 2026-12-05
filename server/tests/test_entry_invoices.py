@@ -232,12 +232,13 @@ def test_duplicate_invoice_in_same_entry_blocked(user_a):
 
 
 def test_create_and_update_ignore_amounts_in_attachments_mode(user_a):
-    """按附件汇总的记账：建和改时请求体里的金额一律不看（只由附件来）；不能改成手填。"""
+    """按附件汇总的记账：建和改时请求体里的金额一律不看（只由附件来）；改的时候不带 amount_mode 就不换模式
+    （切换见 test_amount_toggle.py，PR-P）。"""
     c = user_a.client
     ent = new_entry(c, amt_office="99")
     assert ent["amt_office"] == "0.00" and ent["pending"] is True
     put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="100")
-    body = {"mode": "local", "client": "乙公司", "date": "2026-11-06", "amt_office": "5", "amount_mode": "manual"}
+    body = {"mode": "local", "client": "乙公司", "date": "2026-11-06", "amt_office": "5"}
     r = c.put(f"/api/entries/{ent['id']}", json=body)
     assert r.status_code == 200
     js = r.json()
@@ -249,19 +250,21 @@ def test_create_and_update_ignore_amounts_in_attachments_mode(user_a):
 
 
 def test_manual_entries_unchanged(user_a):
-    """手填金额的记账（旧前端、旧数据）：照旧手填，附件不记金额、传附件不改金额。"""
+    """手填金额的记账（旧数据、「自动计算」关着的）：照旧手填，传附件、改附件的金额都不改这一笔的金额。
+    附件自己的类别和金额照记（PR-P：切回自动时按它们重算），只是不计入。"""
     c = user_a.client
     ent = local_entry(c, amt_entertain="50.00")
     assert ent["amount_mode"] == "manual"
     att = put_ok(c, ent["id"], img("a"), category="amt_office", amount="10")
-    assert att["amount"] is None and att["category"] is None
+    assert (att["amount"], att["category"]) == ("10.00", "amt_office")
     put_ok(c, ent["id"], img("b"))  # 没金额的发票：手填记账不算待补
     js = c.get(f"/api/entries/{ent['id']}").json()
     assert (js["amt_entertain"], js["total"], js["pending"], js["unpriced_count"]) == ("50.00", "50.00", False, 0)
-    r = c.patch(f"/api/attachments/{att['id']}", json={"amount": "10", "category": "amt_office"})
-    assert r.status_code == 409 and r.json()["error"] == "manual_entry"
+    r = c.patch(f"/api/attachments/{att['id']}", json={"amount": "12", "category": "amt_office"})
+    assert r.status_code == 200 and r.json()["amount"] == "12.00"
+    assert amounts(c, ent["id"])[4] == "50.00"
     assert c.patch(f"/api/attachments/{att['id']}", json={"kind": "other"}).status_code == 200
-    body = {"mode": "local", "client": "甲", "date": "2026-11-05", "amt_office": "7"}
+    body = {"mode": "local", "client": "甲", "date": "2026-11-05", "amt_office": "7", "amount_mode": "manual"}
     r = c.put(f"/api/entries/{ent['id']}", json=body)
     assert r.json()["total"] == "7.00"
     assert c.delete(f"/api/attachments/{att['id']}").status_code == 204
@@ -581,10 +584,10 @@ def test_planned_validation_and_isolation(user_a, user_b):
         == 409
     )
     assert amounts(c, ent["id"])[3] == "10.00"
-    # 手填的记账也能登记（金额不记在附件上），一样待补到传完
+    # 手填的记账也能登记（附件上记着金额但不计入，PR-P），一样待补到传完
     man = new_entry(c, mode="manual", amt_office="10", planned_attachments=[plan_item()])
     js = c.get(f"/api/entries/{man['id']}").json()
-    assert (js["pending_reason"], js["amt_office"], js["attachments"][0]["amount"]) == ("uploading", "10.00", None)
+    assert (js["pending_reason"], js["amt_office"], js["attachments"][0]["amount"]) == ("uploading", "10.00", "100.00")
 
 
 def test_plan_upload_abandon_concurrently_stay_consistent(user_a):

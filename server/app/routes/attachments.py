@@ -85,12 +85,16 @@ def _owner_of(row, owner: str) -> uuid.UUID | None:
     return row.entry_id if owner == "entry" else row.car_trip_id
 
 
-def _amount_fields(
-    amount_mode: str | None, category: str | None, amount: str | None, amount_source: str | None
-) -> dict:
-    """附件的类别、金额、来源。手填金额的记账（旧记账、过路费）和车补的导航截图一律不记（NULL）。
+def keeps_amounts(entry) -> bool:
+    """这笔记账的附件记不记类别和金额：过路费（带 car_trip_id）不记；别的都记。
+    手填模式（「自动计算」关着，PR-P）的也照记：只是不按票汇总，切回自动时按这些重算（黄总 12/5）。"""
+    return entry.car_trip_id is None
+
+
+def _amount_fields(priced: bool, category: str | None, amount: str | None, amount_source: str | None) -> dict:
+    """附件的类别、金额、来源。过路费记账和车补的导航截图一律不记（NULL）。
     金额空或 0 = 没有金额；有金额必须有类别；来源只认 parsed（识别值原样），其余一律算 manual。"""
-    if amount_mode != "attachments":
+    if not priced:
         return dict(NO_AMOUNT)
     if category is not None and category not in ledger.AMOUNT_FIELDS:
         raise ApiError(422, "invalid", "类别不对", fields=["category"])
@@ -143,7 +147,7 @@ def _precheck(
     同一个附件 id 已经传过就直接返回那条（不再收文件，也不改它）。返回 (已有那条, 附件的金额字段)。"""
     with db.tx() as conn:
         parent = _lock_parent(conn, user_id, owner, owner_id)
-        fields = _amount_fields(parent.amount_mode if owner == "entry" else None, *raw)
+        fields = _amount_fields(owner == "entry" and keeps_amounts(parent), *raw)
         # 判重按 (user_id, id)：别人的附件 id 在这里查不到，落到写库时的主键冲突上返回 409
         existing = conn.execute(sa.select(a).where(a.c.user_id == user_id, a.c.id == att_id).with_for_update()).first()
         if existing is None:
@@ -193,7 +197,7 @@ def plan(conn: sa.Connection, user_id: uuid.UUID, entry, items: list[Planned]) -
     for i, it in enumerate(items):
         if conn.execute(sa.select(tomb.c.id).where(tomb.c.user_id == user_id, tomb.c.id == it.id)).first():
             continue
-        fields = _amount_fields(entry.amount_mode, it.category, it.amount, it.amount_source)
+        fields = _amount_fields(keeps_amounts(entry), it.category, it.amount, it.amount_source)
         row = conn.execute(
             insert(a)
             .values(
@@ -544,8 +548,8 @@ def patch_attachment(att_id: str, body: AttachmentPatch, user: Me) -> dict:
         if "kind" in given and body.kind is not None:
             values["kind"] = body.kind
         if given & {"category", "amount", "amount_source"}:
-            if entry.amount_mode != "attachments":
-                raise ApiError(409, "manual_entry", "这一笔是手填金额的，附件不单独记金额")
+            if not keeps_amounts(entry):
+                raise ApiError(409, "manual_entry", "这笔是车补的过路费，附件不单独记金额")
             category = body.category if "category" in given else row.category
             if "amount" in given:
                 amount = body.amount or ""
@@ -553,7 +557,7 @@ def patch_attachment(att_id: str, body: AttachmentPatch, user: Me) -> dict:
             else:
                 amount = ledger.money_str(row.amount) if row.amount is not None else ""
                 source = body.amount_source if "amount_source" in given else row.amount_source
-            values.update(_amount_fields(entry.amount_mode, category, amount, source))
+            values.update(_amount_fields(True, category, amount, source))
         if values:
             row = conn.execute(
                 sa.update(a).where(a.c.user_id == user.id, a.c.id == aid).values(**values).returning(a)

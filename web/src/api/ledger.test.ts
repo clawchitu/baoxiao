@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { statesAfterPlanError } from '@/lib/uploadQueue'
+import { saveEntry, sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
 
 const entry: Entry = {
   id: 'e1',
@@ -70,10 +71,58 @@ describe('sameInputs：保存后表单又改过没有', () => {
   })
 })
 
+describe('「自动计算」开关（PR-P）：切了开关算改过', () => {
+  it('手填 ⇄ 按票汇总', () => {
+    const auto = { ...input, amount_mode: 'attachments' as const }
+    expect(sameInputs(input, auto)).toBe(false)
+    expect(sameInputs(input, { ...input, amount_mode: 'manual' })).toBe(true)
+    expect(sameAsInput(entry, auto)).toBe(false)
+    expect(sameAsInput({ ...entry, amount_mode: 'attachments' }, { ...input, amount_mode: 'manual' })).toBe(false)
+  })
+})
+
 describe('sameTrip：POST 拿回的是不是这次要存的行程', () => {
   const t = { region: '南京', start_date: '2026-11-10', end_date: '2026-11-10' }
   it('返回日留空等于出发日、地点去空格', () => {
     expect(sameTrip(t, { region: ' 南京 ', start_date: '2026-11-10', end_date: null })).toBe(true)
     expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: '2026-11-11' })).toBe(false)
+  })
+})
+
+describe('saveEntry 带 base_mode（PR #20 Codex 第 2 轮）', () => {
+  const calls: { method: string; url: string; body: unknown }[] = []
+  const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+  const stub = (answers: Response[]) => {
+    calls.length = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ method: init.method ?? 'GET', url, body: init.body ? JSON.parse(init.body as string) : undefined })
+        return answers.shift()!
+      }),
+    )
+  }
+  afterEach(() => vi.unstubAllGlobals())
+  const conflict = { error: 'mode_changed', message: '这一笔刚在别处改过，请刷新后再改' }
+  const manual = { ...input, amount_mode: 'manual' as const, base_mode: 'attachments' as const }
+  const saved = { ...entry, description: '售后' }
+
+  it('409 mode_changed 照常报错，不当成存好了（PR #20 Codex 第 3 轮）；带着的新附件不会被标成已登记', async () => {
+    // 服务端 409 时什么都没写；就算库里这一笔恰好和要存的一样，也不能当成功——这次带的附件服务端没登记
+    stub([reply(409, conflict), reply(200, saved)])
+    const body = { ...manual, planned_attachments: [{ id: 'a1', kind: 'invoice' as const, orig_name: '发票.jpg' }] }
+    const err = await saveEntry('e1', true, body).catch((e: unknown) => e)
+    expect(err).toMatchObject({ status: 409, code: 'mode_changed' })
+    expect(calls.map((c) => c.method)).toEqual(['PUT'])
+    expect(calls[0].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments', planned_attachments: [{ id: 'a1' }] })
+    // 页面按这个错误更新那几张（queue.failPlan）：回到本机、没登记（不是 planned，也不是结果不明）
+    expect([...statesAfterPlanError(new Map([['k1', undefined]]), err)]).toEqual([['k1', undefined]])
+  })
+
+  it('POST 拿回的是已有的那一笔：按它的模式 PUT', async () => {
+    stub([reply(200, { ...saved, amount_mode: 'attachments', description: '旧的' }), reply(200, saved)])
+    await saveEntry('e1', false, { ...input, amount_mode: 'manual' })
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'PUT'])
+    expect(calls[1].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments' })
   })
 })

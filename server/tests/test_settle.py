@@ -313,6 +313,7 @@ def test_edit_marks_changed_old_version_unchanged_regenerate_v2(user_a, admin):
         "amt_lodging": "",
         "amt_entertain": "999",
         "amt_office": "",
+        "amount_mode": "manual",
     }
     assert c.put(f"/api/entries/{e['id']}", json=body).status_code == 200, e
     h = c.get("/api/settlements").json()["months"]
@@ -855,7 +856,13 @@ def test_pending_entries_excluded_and_need_ack(user_a, user_b):
     # 补上金额：不再待补，下一版包含它，发票计数
     r = c.put(
         f"/api/entries/{pend['id']}",
-        json={"mode": "local", "client": "待补公司", "date": "2026-11-06", "amt_office": "8.8"},
+        json={
+            "mode": "local",
+            "client": "待补公司",
+            "date": "2026-11-06",
+            "amt_office": "8.8",
+            "amount_mode": "manual",
+        },
     )
     assert r.status_code == 200 and r.json()["pending"] is False
     p = c.get(f"/api/settle/{MONTH}/preview").json()

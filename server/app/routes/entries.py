@@ -6,7 +6,14 @@
   可以全空（先记后补，黄总 12/1 反馈）：四项都是 0 的一笔是「待补」（`pending`），不进结算和统计。
 - 带 car_trip_id 的是车补生成的过路费记账（PR9）：这里只读，改和删返回 409「请回车补页修改」。附件照常能加（L4）。
 - 金额模式（PR-N，黄总 12/1）：新前端建记账带 amount_mode=attachments，四项金额由服务端按附件汇总
-  （ledger.recompute_amounts），请求体里的 amt_* 一律忽略；不带（旧前端、过路费）是 manual，照旧手填。建好后不能改模式。
+  （ledger.recompute_amounts），请求体里的 amt_* 一律忽略；不带（旧前端、过路费）是 manual，照旧手填。
+- 「自动计算」开关（PR-P，黄总 12/5）：PUT 带 amount_mode 可以切换（过路费不能切）。切到 manual 按请求体里的四项存
+  （前端先填上按票汇总的数），票照样计张数、查重、打包，没金额的票不让这一笔待补；切回 attachments 在同一个事务里
+  按每张票重算。附件的类别和金额两种模式下都留着。
+  PUT 还要带 base_mode = 页面打开（或上次存好）时看到的模式（PR #20 Codex 第 2 轮）：锁住之后和库里的不一样，
+  说明这一笔刚在别处切过，返回 409、什么都不写（不然别处刚手填的四项会被这边的空框清零）。四项金额只在请求明确是
+  manual、而且 base 对得上时才写。旧前端不带 base_mode，带的 amount_mode 就是它打开时看到的模式，当 base 用；
+  两个都不带（更老的客户端、脚本）：库里是手填的返回 409，不按空框清零。
 """
 
 from __future__ import annotations
@@ -36,6 +43,10 @@ def car_toll_locked() -> ApiError:
     return ApiError(409, "car_toll", "这笔是车补的过路费，请回车补页修改")
 
 
+def mode_changed() -> ApiError:
+    return ApiError(409, "mode_changed", "这一笔刚在别处改过，请刷新后再改")
+
+
 class EntryFields(BaseModel):
     mode: Literal["trip", "local"]
     trip_id: Str(64) | None = None
@@ -48,6 +59,10 @@ class EntryFields(BaseModel):
     description: Str(500) = ""
     # 这次要传的附件（PR-N Codex 第 2 轮）：和记账同一个事务登记成 uploading 行，文件传上来之前这一笔是待补
     planned_attachments: list[atts.Planned] = []
+    # 改一笔时：不带 = 不变；带了就切换（「自动计算」开关，PR-P）
+    amount_mode: Literal["manual", "attachments"] | None = None
+    # 改一笔时：这个页面打开（或上次存好）时看到的模式，和锁住后库里的不一样就 409（PR #20 Codex 第 2 轮）
+    base_mode: Literal["manual", "attachments"] | None = None
 
 
 class EntryCreate(EntryFields):
@@ -70,11 +85,15 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields, amount_mo
         )
     # 按附件汇总的记账：金额只由附件来（建的时候还没有附件，就是 0），请求体里的金额不看
     if amount_mode == "manual":
-        values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
+        values.update(_manual_amounts(body))
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )
     return values
+
+
+def _manual_amounts(body: EntryFields) -> dict:
+    return {f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS}
 
 
 def _one_json(conn: sa.Connection, user_id: uuid.UUID, row) -> dict:
@@ -206,19 +225,36 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
         current = _get(conn, user.id, eid)
         if current.car_trip_id is not None:
             raise car_toll_locked()
-        values = _clean(conn, user.id, body, current.amount_mode)
-        if _get(conn, user.id, eid, lock=True).car_trip_id is not None:
+        # 行程、客户、日期、摘要先校验（行程的锁在记账之前拿：加锁顺序 行程 → 记账）
+        values = _clean(conn, user.id, body, "attachments")
+        locked = _get(conn, user.id, eid, lock=True)
+        if locked.car_trip_id is not None:
             raise car_toll_locked()
+        # 模式按锁住之后的这一行定（PR #20 Codex 第 1、2 轮）：请求是按哪个模式填的（base），
+        # 和库里的对不上就什么都不写。不然别处刚切成手填、填好的四项，会被这边按自动模式发来的空框清零
+        base = body.base_mode or body.amount_mode
+        if base is None and locked.amount_mode == "manual":
+            # 不知道是按什么填的：手填的金额不能拿空框覆盖
+            raise mode_changed()
+        if base is not None and base != locked.amount_mode:
+            raise mode_changed()
+        mode = body.amount_mode or locked.amount_mode
+        if mode == "manual" and body.amount_mode == "manual":
+            values.update(_manual_amounts(body))
+            # 手填：待补只看四个框（和没传完的附件），没金额的票不算（PR-P）
+            values["unpriced_count"] = 0
         row = conn.execute(
             sa.update(e)
             .where(e.c.user_id == user.id, e.c.id == eid)
-            .values(updated_at=clock.now(), **values)
+            .values(updated_at=clock.now(), amount_mode=mode, **values)
             .returning(e)
         ).one()
         if body.planned_attachments:
             atts.plan(conn, user.id, row, body.planned_attachments)
-            row = _get(conn, user.id, eid)
-        return _one_json(conn, user.id, row)
+        elif mode == "attachments" and locked.amount_mode != mode:
+            # 手填 → 自动：同一个事务里按每张票重算（记账已锁着，加锁顺序 entries → attachments 不变）
+            ledger.recompute_amounts(conn, user.id, eid)
+        return _one_json(conn, user.id, _get(conn, user.id, eid))
 
 
 class PlanBody(BaseModel):

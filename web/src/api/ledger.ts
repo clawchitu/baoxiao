@@ -199,8 +199,13 @@ export interface EntryInput {
   amt_entertain: string
   amt_office: string
   description: string
-  /** 只在新建时有用（建好后不能改）；不带是 manual */
+  /** 新建时不带是 manual；改的时候带了就切换（「自动计算」开关，PR-P） */
   amount_mode?: AmountMode
+  /**
+   * 改的时候：这个页面打开（或上次存好）时看到的模式（PR #20 Codex 第 2 轮）。
+   * 服务端锁住后和库里的不一样就 409 mode_changed、什么都不写：别处刚切成手填的金额不会被这边的空框清零
+   */
+  base_mode?: AmountMode
   /** 这次要传的附件：和记账同一个事务登记（PR-N Codex 第 2 轮） */
   planned_attachments?: PlannedAttachment[]
 }
@@ -342,6 +347,8 @@ export function sameInputs(a: EntryInput, b: EntryInput): boolean {
     date: x.date,
     ...Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, x.amount_mode === 'attachments' || x[f] === '' ? '0.00' : x[f]])),
     description: x.description.trim(),
+    // 「自动计算」开关（PR-P）也算改过
+    amount_mode: x.amount_mode ?? 'manual',
   })
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
@@ -356,6 +363,8 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
     e.date === body.date &&
     // 按附件汇总的记账：金额由附件来，请求体里的金额服务端不看
     (body.amount_mode === 'attachments' || AMOUNT_FIELDS.every((f) => e[f] === amt(body[f]))) &&
+    // 上次其实存上了、之后又切了「自动计算」开关（PR-P）：要再 PUT 一次
+    e.amount_mode === (body.amount_mode ?? 'manual') &&
     e.description === body.description.trim()
   )
 }
@@ -365,10 +374,12 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
  * 上一次其实存上了（只是没收到响应）、用户又改了内容再点保存时，POST 会返回旧的那条：这时再 PUT 一次，存成现在的内容。
  */
 export async function saveEntry(id: string, existing: boolean, body: EntryInput): Promise<Entry> {
-  const put = () => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body })
-  if (existing) return put()
+  // 409 mode_changed（别处刚切过「自动计算」）照常往上报、提示刷新：服务端什么都没写，这次带的附件也没登记
+  const put = (b: EntryInput) => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: b })
+  if (existing) return put(body)
   const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
-  return sameAsInput(created, body) ? created : put()
+  // 已经有这一笔（上次其实存上了）：按刚拿到的那份的模式改
+  return sameAsInput(created, body) ? created : put({ ...body, base_mode: created.amount_mode })
 }
 
 export function useSaveEntry(id: string, existing: boolean) {

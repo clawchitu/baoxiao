@@ -10,8 +10,10 @@
  * - 认不出金额的发票整行标红「请填金额」，这一笔存成「待补」（不进结算和统计，结算前提示），补上金额后才算。
  * - 同一笔里同号的发票不让加第二张（服务端也拦）；别的记账里有同号的只提示「这张发票已经传过」。
  * - 新记一笔用客户端 id：保存失败可以重试，不会记两笔。先存记账，再逐个传附件，没传上的「点重试」。
- * - 车补生成的过路费记账（带 car_trip_id）和旧的手填记账（amount_mode=manual）：四个框照旧手填，附件不记金额；
- *   过路费只能看、加附件，改和删回车补页。
+ * - 「自动计算」开关（PR-P，黄总 12/5）：默认开（按票汇总）。关掉 = 四个框手填（amount_mode=manual，和旧的手填记账一样），
+ *   先填上当前按票加总的数；票只当附件（照样计张数、查重、打包），每张的类别、金额不显示（数据留着），没金额的票不标红、
+ *   不让这一笔待补。切回自动要确认一句，服务端在同一个事务里按每张票重算。开关随保存一起存。
+ * - 车补生成的过路费记账（带 car_trip_id）：四个框照旧手填，附件不记金额，没有开关；只能看、加附件，改和删回车补页。
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -24,6 +26,7 @@ import {
   CATEGORY_SHORT,
   abandonUploads,
   invalidateLedger,
+  keys,
   newId,
   parseInvoiceQueued,
   sameInputs,
@@ -33,6 +36,7 @@ import {
   useSuggest,
   useTrips,
   type AmountField,
+  type AmountMode,
   type EntryDetail,
   type EntryInput,
   type InvoiceParse,
@@ -47,6 +51,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardHint } from '@/components/ui/card'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { FieldError, Input, Label } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { BACK_TO_AUTO, MANUAL_NOTE, attachmentSums, manualFromSums, type Sums } from '@/lib/amountMode'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
 import { duplicateInEntry, monthDay, reasonText } from '@/lib/invoiceParse'
 import { centsToString, formatMoney, parseAmount } from '@/lib/money'
@@ -61,6 +67,8 @@ type Draft = {
   date: string
   amounts: Record<AmountField, string>
   description: string
+  /** 「自动计算」开关（PR-P）：开 = 按票汇总（attachments），关 = 手填（manual） */
+  auto: boolean
 }
 type Errors = Partial<Record<'trip_id' | 'client' | 'date' | 'description' | 'amounts' | 'attachments' | AmountField, string>>
 
@@ -75,12 +83,6 @@ function errorField(fields: string[], priced: boolean): keyof Errors {
   if (fields.some((f) => f === 'planned_attachments' || f === 'category' || f === 'amount')) return 'attachments'
   if (fields.length > 1 || (priced && fields.some((f) => f.startsWith('amt_')))) return 'amounts'
   return fields[0] as keyof Errors
-}
-
-/** 金额字符串 → 整数分（服务端给的 "1557.00"、用户填的都走 parseAmount，不用浮点） */
-function cents(v: string | null | undefined): number {
-  const p = parseAmount(v ?? '')
-  return p.ok ? p.cents : 0
 }
 
 export function NewEntryPage() {
@@ -101,6 +103,7 @@ export function NewEntryPage() {
     date: date && isDate(date) ? date : today,
     amounts: { ...EMPTY_AMOUNTS },
     description: '',
+    auto: true,
   }
   return <EntryForm initial={initial} trips={list} />
 }
@@ -110,7 +113,8 @@ export function EditEntryPage() {
   const entry = useEntry(id)
   const trips = useTrips()
   if (entry.isPending || trips.isPending) return <Loading />
-  if (entry.isError || trips.isError)
+  // 已经有数据、只是刷新失败（比如关「自动计算」前拿最新的那份）：表单留着，不能把正在改的内容换成出错页
+  if (!entry.data || !trips.data)
     return (
       <>
         <PageHeader title="改一笔" back="/ledger" />
@@ -129,6 +133,7 @@ export function EditEntryPage() {
         ? { ...EMPTY_AMOUNTS }
         : (Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, /^0+(\.0+)?$/.test(e[f]) ? '' : e[f]])) as Record<AmountField, string>),
     description: e.description,
+    auto: e.amount_mode === 'attachments',
   }
   return <EntryForm key={e.id} initial={initial} trips={trips.data.trips} existing={e} />
 }
@@ -141,8 +146,6 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const qc = useQueryClient()
   const [entryId] = useState(() => existing?.id ?? newId())
   const [saved, setSaved] = useState(!!existing)
-  // 新记的都按附件汇总；改一笔按它自己的（旧的手填记账、过路费是 manual）
-  const priced = (existing?.amount_mode ?? 'attachments') === 'attachments'
   // 新记一笔存过之后：服务端那份（已传的附件、重算后的金额）
   const live = useEntry(!existing && saved ? entryId : undefined)
   const server: EntryDetail | undefined = existing ?? live.data
@@ -159,10 +162,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [working, setWorking] = useState(false)
   const [delOpen, setDelOpen] = useState(false)
   const save = useSaveEntry(entryId, saved)
-  const queue = useUploadQueue('entry', priced)
+  const readOnly = !!existing?.car_trip_id
+  // 这个页面打开（或上次存好）时这一笔的模式：PUT 带上，服务端和库里的对一下，别处刚切过就 409（PR #20 Codex 第 2 轮）
+  const baseMode = useRef<AmountMode | undefined>(existing?.amount_mode)
+  // 按票汇总（「自动计算」开着）；过路费总是手填。
+  const priced = draft.auto && !readOnly
+  // 附件的类别和金额：开关关着也照记（不计入，切回自动时按它们算），过路费不记
+  const queue = useUploadQueue('entry', !readOnly)
   // 已传的那几行（类别、金额框）：保存前查金额填得对不对、等它们的改动存完
   const [rows] = useState<RowSync>(() => new Map())
-  const readOnly = !!existing?.car_trip_id
   // 用户自己动过日期（点日子、改日期框）或已经按第一张发票填过：后面的发票不再改日期
   const dateTouched = useRef(false)
   const set = (p: Partial<Draft>) => {
@@ -179,12 +187,49 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     return queue.items.filter((p) => !onServer.has(p.attId))
   }, [server, queue.items])
   // 按附件汇总：服务端重算的 amt_*（存过的）+ 还没传上的那几张（预览），整数分相加
-  const sums = useMemo(() => {
-    const out = Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, priced ? cents(server?.[f]) : parsed[f].ok ? (parsed[f] as { cents: number }).cents : 0])) as Record<AmountField, number>
-    // 已登记到服务端的（含没传完的 uploading 行）服务端已经算进 amt_* 了；只加还在本机、没登记的
-    if (priced) for (const p of localItems) out[p.category] += cents(amountValue(p.amount))
-    return out
-  }, [priced, server, parsed, localItems])
+  // 已登记到服务端的（含没传完的 uploading 行）服务端已经算进 amt_* 了；只加还在本机、没登记的
+  const autoSums = useMemo(() => attachmentSums(server, localItems), [server, localItems])
+  const sums = useMemo(
+    () => (priced ? autoSums : (Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parsed[f].ok ? (parsed[f] as { cents: number }).cents : 0])) as Sums)),
+    [priced, autoSums, parsed],
+  )
+  // 关掉「自动计算」：四个框先填上当前按票加总的数；切回自动先确认
+  const [askAuto, setAskAuto] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const onAuto = async (on: boolean) => {
+    if (on) return setAskAuto(true)
+    // 关之前先把每张票上的改动存完（PR #20 Codex 必须修 1）：关掉后那几行就不显示了，在途、没存上的改动不能跟着丢，
+    // 四个框也要按存好之后的数填。填错的、存不上的：不让关，提示
+    if (queue.items.some((p) => !parseAmount(p.amount).ok) || [...rows.values()].some((r) => r.invalid())) {
+      setErrors((x) => ({ ...x, attachments: '有附件的金额填得不对（最多两位小数），改好再关「自动计算」' }))
+      return
+    }
+    setSwitching(true)
+    try {
+      const bad = (await Promise.allSettled([...rows.values()].map((r) => r.flush()))).filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      if (bad.length) {
+        toast.error(`有 ${bad.length} 张的类别或金额没存上（${errorMessage(bad[0].reason)}），存好再关「自动计算」`)
+        return
+      }
+      // 按存好之后服务端的那份算（rows 的改动刚存上，页面上的 server 可能还是旧的）
+      let fresh = server
+      if (saved) {
+        // 拿不到最新的那份就不关：按旧的数填四个框会填错（PR #20 Opus 建议）
+        try {
+          await qc.refetchQueries({ queryKey: keys.entry(entryId) }, { throwOnError: true })
+        } catch (e) {
+          toast.error(`没拿到最新的金额（${errorMessage(e)}），请再关一次「自动计算」`)
+          return
+        }
+        fresh = qc.getQueryData<EntryDetail>(keys.entry(entryId)) ?? server
+      }
+      const onServer = new Set((fresh?.attachments ?? []).map((a) => a.id))
+      setErrors((x) => ({ ...x, attachments: undefined }))
+      set({ auto: false, amounts: manualFromSums(attachmentSums(fresh, queue.items.filter((p) => !onServer.has(p.attId)))) })
+    } finally {
+      setSwitching(false)
+    }
+  }
   const totalCents = AMOUNT_FIELDS.reduce((s, f) => s + sums[f], 0)
   // 没金额的发票（标红的）：已传的按服务端，待传的按框里的
   const unpriced = priced
@@ -220,6 +265,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       ...(Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, priced ? '' : (parsed[f] as { value: string }).value])) as Record<AmountField, string>),
       description: draft.description.trim(),
       amount_mode: priced ? 'attachments' : 'manual',
+      base_mode: baseMode.current,
     }
   }
 
@@ -233,7 +279,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   }
 
   const parsing = queue.items.some((x) => x.status === 'parsing')
-  const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
+  // 正在关「自动计算」（等每张票的改动存完、拿最新的数）也算：表单、附件面板、保存都锁住（PR #20 Codex 第 2 轮必须修 1）
+  const busy = working || switching || save.isPending || queue.items.some((x) => x.status === 'uploading')
 
   // 电子发票识别结果，按附件 id；同一笔里重复、去掉了的提示
   const [parses, setParses] = useState<Record<string, Parsed>>({})
@@ -247,7 +294,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
   /** 选了 PDF / OFD：逐张识别（服务端排队），结果写到这张自己的类别和金额上；识别完才排进上传 */
   const onInvoiceDocs = (docs: PendingFile[]) => {
-    if (!priced) return
+    // 开关关着也识别：同一笔里查重、日期，识别出的类别和金额记在这张上（不计入）
+    if (readOnly) return
     for (const doc of docs) {
       queue.patch(doc.key, { status: 'parsing' })
       parseInvoiceQueued(doc.file, doc.attId)
@@ -350,8 +398,9 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     const planBefore = new Map(toPlan.map((x) => [x.key, x.planState]))
     // 请求带走了这时的类别、金额：落定之前这几行不能改、不能删（Codex 第 3 轮）
     queue.setPlanState(planKeys, 'planning')
-    save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, priced)) } : input, {
+    save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, !readOnly)) } : input, {
       onSuccess: async (entry) => {
+        baseMode.current = entry.amount_mode
         queue.setPlanState(planKeys, 'planned')
         setSaved(true)
         setSavedInput(input)
@@ -381,7 +430,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     if (!input) return null
     if (savedInput && sameInputs(input, savedInput)) return (await flushRows()) ? input : null
     try {
-      await save.mutateAsync(input)
+      baseMode.current = (await save.mutateAsync(input)).amount_mode
     } catch (e) {
       if (isApiError(e, 422) && e.fields.length) setErrors({ [errorField(e.fields, priced)]: e.message })
       return null
@@ -442,6 +491,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     }
   }
 
+  // 「自动计算」关着时去掉票：四个框是手填的，不会跟着变（PR #20 Opus 建议）
+  const manualNote = !priced && !readOnly ? MANUAL_NOTE : ''
   const title = existing ? (readOnly ? '过路费（来自车补）' : '改一笔') : '记一笔'
   const totalText = formatMoney(centsToString(totalCents))
   return (
@@ -474,6 +525,15 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
             <ClientPicker draft={draft} errors={errors} set={set} review={dateReview} />
           )}
 
+          {!readOnly && (
+            <div className="mt-3.5 flex items-center justify-between gap-3 rounded-[10px] border border-border bg-card px-3.5 py-2.5">
+              <label htmlFor="auto-calc" className="min-w-0">
+                <b className="block text-[15px]">自动计算</b>
+                <span className="block text-[13px] text-muted-foreground">{priced ? '四项金额按每张票加总' : '关着：四项金额自己填，票只当附件'}</span>
+              </label>
+              <Switch id="auto-calc" checked={priced} disabled={switching} onCheckedChange={(v) => void onAuto(v)} data-testid="auto-calc" />
+            </div>
+          )}
           {priced ? (
             <>
               <Label>金额（按下面每张发票、凭证自动加总）</Label>
@@ -526,9 +586,11 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           entryId={saved ? entryId : undefined}
           inlineRetry={!afterSave}
           disabled={busy}
+          frozen={switching}
           onInvoiceDocs={onInvoiceDocs}
           onRemoved={onRemoved}
           priced={priced}
+          deleteNote={manualNote}
           notes={(attId) => <InvoiceNotes p={parses[attId]} />}
           rows={rows}
         />
@@ -550,8 +612,10 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
         <div className="h-4" />
         {save.isError && !isApiError(save.error, 422) && (
-          <p role="alert" className="mb-2 text-sm text-destructive">
-            {errorMessage(save.error)}，点保存重试（不会记成两笔）
+          <p role="alert" className="mb-2 text-sm text-destructive" data-testid="save-error">
+            {/* 别处刚切过「自动计算」（mode_changed）：重试也一样，要刷新 */}
+            {errorMessage(save.error)}
+            {isApiError(save.error, 409) && save.error.code === 'mode_changed' ? '' : '，点保存重试（不会记成两笔）'}
           </p>
         )}
         {afterSave ? (
@@ -586,6 +650,29 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
         )}
       </form>
       {existing && <DeleteEntryDialog entry={existing} open={delOpen} onOpenChange={setDelOpen} onDeleted={() => leave(destination(initial))} />}
+      <Dialog open={askAuto} onOpenChange={setAskAuto}>
+        <DialogContent>
+          <DialogTitle>切回自动计算？</DialogTitle>
+          <DialogDescription data-testid="auto-calc-text">{BACK_TO_AUTO}</DialogDescription>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="ghost" size="sm">
+                取消
+              </Button>
+            </DialogClose>
+            <Button
+              size="sm"
+              onClick={() => {
+                setAskAuto(false)
+                set({ auto: true })
+              }}
+              data-testid="auto-calc-confirm"
+            >
+              切回自动
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={abandonOpen} onOpenChange={setAbandonOpen}>
         <DialogContent>
           <DialogTitle>没传上的 {failedItems.length} 张不要了？</DialogTitle>
@@ -593,6 +680,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
             {failedWithMoney > 0
               ? `这几张会从这一笔里去掉，金额也不算了（其中 ${failedWithMoney} 张是发票或带金额的凭证）。还要报的话点「取消」再重试上传。`
               : '这几张会从这一笔里去掉。'}
+            {manualNote}
           </DialogDescription>
           <DialogFooter>
             <DialogClose asChild>
@@ -624,7 +712,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   )
 }
 
-/** 手填金额的记账（旧记账、过路费）：四个框照旧能填 */
+/** 手填金额的记账（「自动计算」关着、旧记账、过路费）：四个框照旧能填 */
 function ManualAmounts({
   draft,
   parsed,
