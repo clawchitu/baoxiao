@@ -18,6 +18,8 @@
    超过 20 页或没读全 → 没法排除多张票，也什么都不填，reason 说明原因。同一种金额来源读出不同的数 → 不填，红框。
 6. 类别：先看项目名称星号里的简称，再看后面的名称，再看行程单 / 铁路客票抬头；不全文搜（销售方名称会带偏）。
 7. 日期：行程单 / 铁路客票取第一段的乘机 / 乘车日期，否则开票日期（文字优先，二维码兜底）。
+8. 铁路客票上写着「退票费」「改签费」（手续费票，PR-R）：金额一律不填，让人自己填——票面上的原票价可能和大写、
+   甚至二维码对得上，填进去就多报了。只认这两个「费」字样，「始发改签」之类不算。
 """
 
 from __future__ import annotations
@@ -178,6 +180,7 @@ class TextFacts:
     abbr: str | None = None  # 项目名称星号里的简称，如「运输服务」
     item: str | None = None
     kind: str = "general"  # itinerary（行程单）/ rail（铁路客票）/ general
+    fee: bool = False  # 铁路客票上有「退票费」「改签费」：手续费票，金额不填（PR-R）
     truncated: bool = False  # 有超过 LINE_MAX 的行或文字超过 TEXT_MAX：没读全
 
 
@@ -229,6 +232,7 @@ def text_facts(text: str) -> TextFacts:
         f.kind = "itinerary"
     elif "铁路电子客票" in compact:
         f.kind = "rail"
+        f.fee = bool(re.search(r"退票费|改签费", compact))
     for m in _NO.finditer(text):
         _add(f.numbers, m.group(1))
     issue_spans = []
@@ -319,7 +323,7 @@ def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
         qa = None  # 二维码是不含税金额：不算来源，也不算对不上
     sources = [x for x in (d, t, qa) if x is not None]
     agreed = next((v for v in sources if sources.count(v) >= 2), None)
-    if agreed is not None and not ambiguous:
+    if agreed is not None and not ambiguous and not f.fee:
         p.amount = str(agreed)
     if len(set(sources)) > 1 or ambiguous:
         p.mismatch.append("amount")

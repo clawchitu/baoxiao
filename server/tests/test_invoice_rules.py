@@ -146,26 +146,46 @@ def test_rail_ticket_gb1_font_needs_poppler_data(tmp_path):
     assert got == ("44444444444444444444", "502.00", "2026-10-30", "amt_transport", "ok", [])
 
 
+DAXIE_502 = "价税合计（大写）伍佰零贰圆整"
+
+
+@pytest.mark.parametrize("fee", ["退票费", "改签费"])
 @pytest.mark.parametrize(
-    ("extra", "fare", "qr_amount", "check"),
+    ("case", "fare", "extra", "qr_amount"),
     [
-        (("退票费:￥25.50",), None, "25.50", "ok"),  # 只有退票费：只有二维码一个来源，不填
-        (("退票费:￥25.50",), "502.00", "25.50", "mismatch"),  # 票面上还有票价：和二维码对不上，不填
-        (("原票价:￥502.00", "退票费:￥25.50"), None, "25.50", "mismatch"),
-        (("改签费:￥10.00",), "502.00", "10.00", "mismatch"),
-        (("退票费:￥25.50",), "502.00", None, "none"),  # 没读到二维码：只有票价一个来源，不填
+        # PR #22 Codex 复现：原票价的大写和小写对得上，二维码是手续费——不能取两处一致的 502.00
+        ("原票价大写小写一致", None, ("原票价:￥502.00", DAXIE_502), "25.50"),
+        # PR #22 Opus：二维码里写的也是原票价，两处一致
+        ("二维码等于原票价", "502.00", (), "502.00"),
+        ("没有二维码", "502.00", (DAXIE_502,), None),
+        ("只有手续费", None, (), "25.50"),
     ],
 )
-def test_rail_refund_or_change_fee_never_takes_fare(tmp_path, extra, fare, qr_amount, check):
-    """PR-R：退票费、改签费的票不能把票价当金额。金额要两处对得上，二维码是这张票实际的金额（手续费），
-    所以票面上的票价填不进去；最多是不填、标红让人自己填。"""
+def test_rail_refund_or_change_fee_amount_left_empty(tmp_path, fee, case, fare, extra, qr_amount):
+    """PR-R：铁路客票上有「退票费」「改签费」（手续费票）：金额一律不填，类别照旧是交通。"""
     no = "55555555555555555555"
-    rows = rail_lines(no=no, fare=fare or "0.00", ride_date="2026年10月30日", issue_date="2026年10月31日", extra=extra)
+    rows = rail_lines(
+        no=no,
+        fare=fare or "0.00",
+        ride_date="2026年10月30日",
+        issue_date="2026年10月31日",
+        extra=(*extra, f"{fee}:￥25.50"),
+    )
     if fare is None:
         rows = [r for r in rows if not r[2].startswith("票价")]
     qr = f"01,51,,{no},{qr_amount},20261031,,AB12" if qr_amount else None
     p = _pdf(tmp_path, make_pdf(lines=rows, qr=qr, gb1=True))
-    assert (p.amount, p.category, p.check) == (None, "amt_transport", check)
+    assert (p.amount, p.category, p.date) == (None, "amt_transport", "2026-10-30"), case
+
+
+def test_rail_fee_rule_only_for_fee_words_on_rail_tickets():
+    """只认铁路客票上的「退票费」「改签费」：「始发改签」不算；别的票种写着这几个字也照旧填。"""
+    rail = "电子发票（铁路电子客票）\n发票号码:55555555555555555555\n票价:￥502.00\n" + DAXIE_502
+    assert invoice.parse_text(rail + "\n电子客票号:0000 始发改签").amount == "502.00"
+    assert invoice.parse_text(rail + "\n退票费:￥25.50").amount is None
+    assert invoice.parse_text(rail + "\n改签费:￥25.50").amount is None
+    general = "电子发票（普通发票）\n*运输服务*退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+    assert invoice.parse_text(general).amount == "25.50"
 
 
 def test_only_one_source_not_filled(tmp_path):
