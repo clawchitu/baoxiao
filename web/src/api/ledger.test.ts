@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { statesAfterPlanError } from '@/lib/uploadQueue'
 import { saveEntry, sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
 
 const entry: Entry = {
@@ -106,16 +107,16 @@ describe('saveEntry 带 base_mode（PR #20 Codex 第 2 轮）', () => {
   const manual = { ...input, amount_mode: 'manual' as const, base_mode: 'attachments' as const }
   const saved = { ...entry, description: '售后' }
 
-  it('上次其实切好了（没收到响应），重试 409：库里已经是要存的样子就算存好', async () => {
+  it('409 mode_changed 照常报错，不当成存好了（PR #20 Codex 第 3 轮）；带着的新附件不会被标成已登记', async () => {
+    // 服务端 409 时什么都没写；就算库里这一笔恰好和要存的一样，也不能当成功——这次带的附件服务端没登记
     stub([reply(409, conflict), reply(200, saved)])
-    await expect(saveEntry('e1', true, manual)).resolves.toMatchObject({ id: 'e1', amount_mode: 'manual' })
-    expect(calls.map((c) => c.method)).toEqual(['PUT', 'GET'])
-    expect(calls[0].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments' })
-  })
-
-  it('别处改过、和要存的不一样：照旧报错，不覆盖', async () => {
-    stub([reply(409, conflict), reply(200, { ...saved, amt_transport: '999.00' })])
-    await expect(saveEntry('e1', true, manual)).rejects.toMatchObject({ status: 409, code: 'mode_changed' })
+    const body = { ...manual, planned_attachments: [{ id: 'a1', kind: 'invoice' as const, orig_name: '发票.jpg' }] }
+    const err = await saveEntry('e1', true, body).catch((e: unknown) => e)
+    expect(err).toMatchObject({ status: 409, code: 'mode_changed' })
+    expect(calls.map((c) => c.method)).toEqual(['PUT'])
+    expect(calls[0].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments', planned_attachments: [{ id: 'a1' }] })
+    // 页面按这个错误更新那几张（queue.failPlan）：回到本机、没登记（不是 planned，也不是结果不明）
+    expect([...statesAfterPlanError(new Map([['k1', undefined]]), err)]).toEqual([['k1', undefined]])
   })
 
   it('POST 拿回的是已有的那一笔：按它的模式 PUT', async () => {

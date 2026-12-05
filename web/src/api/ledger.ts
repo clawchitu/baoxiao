@@ -374,18 +374,8 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
  * 上一次其实存上了（只是没收到响应）、用户又改了内容再点保存时，POST 会返回旧的那条：这时再 PUT 一次，存成现在的内容。
  */
 export async function saveEntry(id: string, existing: boolean, body: EntryInput): Promise<Entry> {
-  const put = async (b: EntryInput) => {
-    try {
-      return await api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: b })
-    } catch (e) {
-      // 上一次其实存上了（切了模式，只是没收到响应），重试时 base 还是旧的：库里已经是要存的样子就算存好了
-      if (e instanceof ApiError && e.status === 409 && e.code === 'mode_changed') {
-        const now = await api<Entry>(`/entries/${encodeURIComponent(id)}`).catch(() => null)
-        if (now && sameAsInput(now, b)) return now
-      }
-      throw e
-    }
-  }
+  // 409 mode_changed（别处刚切过「自动计算」）照常往上报、提示刷新：服务端什么都没写，这次带的附件也没登记
+  const put = (b: EntryInput) => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: b })
   if (existing) return put(body)
   const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
   // 已经有这一笔（上次其实存上了）：按刚拿到的那份的模式改
