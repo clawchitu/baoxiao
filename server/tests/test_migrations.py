@@ -28,6 +28,7 @@ ALL_TABLES = {
     "settlements",
     "download_links",
     "entry_tombstones",
+    "month_labels",
 }
 
 
@@ -41,7 +42,7 @@ def test_migrate_twice_then_no_new(db_url, capsys):
     command.downgrade(alembic_config(), "base")
     assert _tables() == set()
     assert cli.main(["migrate"]) == 0
-    assert "升级到 0004" in capsys.readouterr().out
+    assert "升级到 0005" in capsys.readouterr().out
     assert _tables() == ALL_TABLES
     assert cli.main(["migrate"]) == 0
     assert "没有新的迁移" in capsys.readouterr().out

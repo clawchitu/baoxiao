@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,13 +28,14 @@ from decimal import Decimal
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from . import car, clock, db, ledger, rules, storage
 from .errors import ApiError
 from .export import package, templates
 from .export.docx import fill_car_docx, note_text, place_text, plain_number, time_text
 from .export.rmb import upper_car_form, upper_xlsx_template
-from .export.xlsx import fill_xlsx
+from .export.xlsx import OFFICE_DEFAULT, fill_xlsx
 from .export.xlsx import totals as sheet_totals
 from .routes.attachments import EXT_OF_MIME
 
@@ -77,6 +79,7 @@ class MonthData:
     car_trips: list  # 结束日在本月的车补，按（开始日、建立时间、id）排
     rate: Decimal  # 当前车补标准（L6-13）
     rows: list[rules.Row]
+    office_label: str = OFFICE_DEFAULT  # 「办公费」那一列这个月的显示名（PR-O）
 
     @property
     def has_main(self) -> bool:
@@ -135,7 +138,53 @@ def load_month(conn: sa.Connection, user_id: uuid.UUID, month: str) -> MonthData
         [rules.Attachment(id=str(x.id), kind=x.kind, entry_id=str(x.entry_id)) for x in atts if x.entry_id],
         policy="boss",
     )
-    return MonthData(month, trip_rows, ents, atts, cars, car.get_rate(conn), rows)
+    return MonthData(month, trip_rows, ents, atts, cars, car.get_rate(conn), rows, office_label(conn, user_id, month))
+
+
+# ---------------------------------------------------------------------------
+# 「办公费」那一列按结算月改名（PR-O，黄总 12/5）：只是显示名，类别（amt_office）、金额、识别默认值都不动
+
+OFFICE_LABEL_MAX = 8
+# 不能和别的列表头重名（导出的表头会重复）
+OTHER_HEADERS = ("交通费", "住宿费", "招待费", "出差补助")
+
+
+def office_label(conn: sa.Connection, user_id: uuid.UUID, month: str) -> str:
+    ml = db.month_labels
+    got = conn.execute(
+        sa.select(ml.c.office_label).where(ml.c.user_id == user_id, ml.c.month == month)
+    ).scalar_one_or_none()
+    return got or OFFICE_DEFAULT
+
+
+def clean_office_label(raw: str) -> str:
+    """去掉首尾空白，空的当默认；1–8 个字，不能有换行和控制字符，不能和别的列同名。"""
+    v = raw.strip()
+    if not v:
+        return OFFICE_DEFAULT
+    if any(unicodedata.category(ch).startswith("C") for ch in v):
+        raise ApiError(422, "invalid", "名称里不能有换行或特殊字符", fields=["label"])
+    if len(v) > OFFICE_LABEL_MAX:
+        raise ApiError(422, "invalid", f"名称最多 {OFFICE_LABEL_MAX} 个字", fields=["label"])
+    if v in OTHER_HEADERS:
+        raise ApiError(422, "invalid", f"不能和「{v}」那一列同名", fields=["label"])
+    return v
+
+
+def set_office_label(conn: sa.Connection, user_id: uuid.UUID, month: str, label: str) -> str:
+    """存这个月的名字；改回默认就删掉那一行。返回存下的名字。"""
+    ml = db.month_labels
+    if label == OFFICE_DEFAULT:
+        conn.execute(sa.delete(ml).where(ml.c.user_id == user_id, ml.c.month == month))
+        return label
+    stmt = pg_insert(ml).values(user_id=user_id, month=month, office_label=label, updated_at=clock.now())
+    conn.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[ml.c.user_id, ml.c.month],
+            set_={"office_label": stmt.excluded.office_label, "updated_at": stmt.excluded.updated_at},
+        )
+    )
+    return label
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +383,10 @@ def data_hash(data: MonthData, header: Header) -> str:
     if data.has_car:
         doc["header"].update(title=header.title, phone=header.phone)
         doc["rate"] = car.plain(data.rate)
+    # 改过名才算进去（PR-O）：没改名的月份 hash 和以前一样，已有存档不会因为这次升级都变成「有改动」；
+    # 改了名（导出的表头跟着变）就亮「有改动」
+    if data.office_label != OFFICE_DEFAULT:
+        doc["office_label"] = data.office_label
     raw = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -481,6 +534,7 @@ def preview_json(conn: sa.Connection, user_id: uuid.UUID, month: str) -> dict:
     return {
         "month": month,
         "header": header.json(),
+        "office_label": data.office_label,
         "rows": rows_json(data),
         "sheets": sheets_json(data),
         "subsidies": subsidy_lines(data),
@@ -696,7 +750,7 @@ def generate(
             xlsx_keys: list[str] = []
             documents: list[tuple[str, Path]] = []
             sheets = rules.split_sheets(month, data.rows)
-            xheader = rules.Header(name=header.name, dept=header.dept, remark=remark)
+            xheader = rules.Header(name=header.name, dept=header.dept, remark=remark, office_label=data.office_label)
             for sh in sheets:
                 key = storage.new_key(user_id, now, "xlsx")
                 _put_bytes(st, key, fill_xlsx(templates.xlsx_template(), sh, xheader, today))
@@ -743,7 +797,8 @@ def generate(
                     month=month,
                     version=version,
                     remark=remark,
-                    header_snapshot=header.json(),
+                    # 当时用的「办公费」列名也记下（PR-O）：存档详情按它显示，之后改名不影响
+                    header_snapshot={**header.json(), "office_label": data.office_label},
                     car_rate=data.rate,
                     rows_snapshot={"rows": rows_json(data), "car": car_rows_json(data)},
                     totals=totals,

@@ -172,3 +172,37 @@ test('结算：表头没填职务、电话时有车补不能生成，提示去�
   await expect(page.getByTestId('car-calc')).toContainText('¥418.50')
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-settle-preview-car.png`, fullPage: true })
 })
+
+test('结算：「办公费」那一列按月改名，预览列头跟着变；清空回到「办公费」（PR-O）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000953' : '13800001053')
+  const today = shanghaiToday()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_office: '23' } })
+  expect(r.status()).toBe(201)
+  await page.goto('/settle')
+  const head = page.getByTestId(isMobile ? 'office-head-mobile' : 'office-head-wide')
+  await expect(head).toHaveText(isMobile ? '办公' : '办公费')
+  const field = page.getByTestId('office-label')
+  await expect(field).toHaveValue('办公费')
+
+  // 回车保存（不会提交生成），列头变成新名字
+  await field.fill('快递费')
+  await field.press('Enter')
+  await expect(head).toHaveText('快递费')
+  await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
+  await page.reload()
+  await expect(page.getByTestId('office-label')).toHaveValue('快递费')
+  await expect(head).toHaveText('快递费')
+
+  // 不合规的名字：提示、不保存
+  await field.fill('交通费')
+  await field.blur()
+  await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
+  await expect(head).toHaveText('快递费')
+
+  // 清空、失焦：回到默认
+  await field.fill('')
+  await field.blur()
+  await expect(head).toHaveText(isMobile ? '办公' : '办公费')
+  await expect(page.getByTestId('office-label')).toHaveValue('办公费')
+})

@@ -106,7 +106,8 @@ export interface SettleFile {
 }
 
 export interface SettlementDetail extends SettlementBrief {
-  header: { name: string; dept: string; title: string; phone_display: string }
+  /** office_label：生成时「办公费」那一列用的名字（PR-O 之前的存档没有，就是「办公费」） */
+  header: { name: string; dept: string; title: string; phone_display: string; office_label?: string }
   totals: SettleTotals
   files: SettleFile[]
 }
@@ -114,6 +115,8 @@ export interface SettlementDetail extends SettlementBrief {
 export interface Preview {
   month: string
   header: { name: string; dept: string; title: string; phone_display: string }
+  /** 「办公费」那一列这个月的名字（PR-O：黄总把它当杂项列，每月按实际改名；没改是「办公费」） */
+  office_label: string
   rows: SettleRow[]
   sheets: SheetInfo[]
   subsidies: SubsidyLine[]
@@ -204,6 +207,18 @@ export function useGenerate(month: string) {
     onSuccess: (s) => {
       qc.setQueryData(settleKeys.one(s.id), s)
       for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month), ['stats-month', month]]) void qc.invalidateQueries({ queryKey: k })
+    },
+  })
+}
+
+/** 「办公费」那一列这个月改名（空 = 回到「办公费」）。改完刷新预览（列头、「有改动」）和存档列表 */
+export function useOfficeLabel(month: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (label: string) => api<{ month: string; office_label: string }>(`/settle/${month}/office-label`, { method: 'PUT', body: { label } }),
+    meta: { inline: true },
+    onSuccess: () => {
+      for (const k of [settleKeys.preview(month), settleKeys.versions(month), settleKeys.history]) void qc.invalidateQueries({ queryKey: k })
     },
   })
 }
