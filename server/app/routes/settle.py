@@ -3,6 +3,7 @@
 - `GET  /api/settle/{YYYY-MM}/preview`：预览（行、补贴算式、单据张数、合计、拆表提示、车补汇总、能不能生成）。
 - `POST /api/settle/{YYYY-MM}/generate {id, remark}`：生成一版存档。id 由客户端生成（同一个 id 重复提交返回
   已有那条，响应丢了再点不会多出一版）；同一个人同一个月同时只能有一次生成（advisory lock，第二个直接 409 busy）。
+- `PUT  /api/settle/{YYYY-MM}/office-label {label}`：「办公费」那一列这个月的显示名（PR-O；空 = 默认「办公费」）。
 - `GET  /api/settle/{YYYY-MM}/versions`：这个月的全部版本（新的在前）和「有改动」标记。
 - `GET  /api/settlements`：历史月份（每月最新一版）。
 - `GET  /api/settlements/{id}`：一版存档的详情和能下的文件。
@@ -53,19 +54,35 @@ def preview(month: str, user: Me) -> dict:
         return settlement.preview_json(conn, user.id, m)
 
 
+class OfficeLabelIn(BaseModel):
+    label: Str(100) = ""
+
+
+@router.put("/api/settle/{month}/office-label")
+def put_office_label(month: str, body: OfficeLabelIn, user: Me) -> dict:
+    m = _month(month)
+    label = settlement.clean_office_label(body.label)
+    with db.tx() as conn:
+        saved = settlement.set_office_label(conn, user.id, m, label)
+    return {"month": m, "office_label": saved}
+
+
 class GenerateIn(BaseModel):
     id: uuid.UUID
     remark: Str(500) = ""
     # 这个月有待补的记账时必须带 true（用户已确认先不算它们），否则 409 pending_entries
     include_pending_ack: bool = False
+    # 「办公费」那一列的名字（PR-O）：带上时和生成在同一个事务里存下并用它生成；不带 = 用已存的
+    office_label: Str(100) | None = None
 
 
 @router.post("/api/settle/{month}/generate", status_code=201)
 async def generate(month: str, body: GenerateIn, user: Me, response: Response) -> dict:
     m = _month(month)
     remark = settlement.clean_remark(body.remark)
+    label = None if body.office_label is None else settlement.clean_office_label(body.office_label)
     row, created = await run_in_threadpool(
-        settlement.generate, user.id, m, body.id, remark, pending_ack=body.include_pending_ack
+        settlement.generate, user.id, m, body.id, remark, pending_ack=body.include_pending_ack, office_label=label
     )
     if not created:
         response.status_code = 200

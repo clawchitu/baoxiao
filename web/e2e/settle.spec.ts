@@ -172,3 +172,114 @@ test('结算：表头没填职务、电话时有车补不能生成，提示去�
   await expect(page.getByTestId('car-calc')).toContainText('¥418.50')
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-settle-preview-car.png`, fullPage: true })
 })
+
+test('结算：「办公费」那一列按月改名，预览列头跟着变；清空回到「办公费」（PR-O）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000953' : '13800001053')
+  const today = shanghaiToday()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_office: '23' } })
+  expect(r.status()).toBe(201)
+  await page.goto('/settle')
+  const head = page.getByTestId(isMobile ? 'office-head-mobile' : 'office-head-wide')
+  await expect(head).toHaveText(isMobile ? '办公' : '办公费')
+  const field = page.getByTestId('office-label')
+  await expect(field).toHaveValue('办公费')
+
+  // 回车保存（不会提交生成），列头变成新名字
+  await field.fill('快递费')
+  await field.press('Enter')
+  await expect(head).toHaveText('快递费')
+  await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
+  await page.reload()
+  await expect(page.getByTestId('office-label')).toHaveValue('快递费')
+  await expect(head).toHaveText('快递费')
+
+  // 不合规的名字：提示、不保存
+  await field.fill('交通费')
+  await field.blur()
+  await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
+  await expect(head).toHaveText('快递费')
+
+  // 清空、失焦：回到默认
+  await field.fill('')
+  await field.blur()
+  await expect(head).toHaveText(isMobile ? '办公' : '办公费')
+  await expect(page.getByTestId('office-label')).toHaveValue('办公费')
+
+  // 填了不合规的名字直接点生成：存不上就不生成，提示留着（PR #19 Codex 第 1 轮）
+  await field.fill('交通费')
+  await page.getByTestId('generate').click()
+  await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
+  await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
+
+  // 输入后直接点生成（失焦的保存和生成挨着发）：先等名字存好再生成，存档里用的是新名字
+  await field.fill('运费')
+  await page.getByTestId('generate').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('运费')
+  expect(detail.changed).toBe(false)
+})
+
+test('结算：改名的响应丢了（服务端其实存上了），改回原名再点生成，存档用的是输入框里的名字（PR #19 Codex 第 2 轮）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000954' : '13800001054')
+  const today = shanghaiToday()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_office: '23' } })
+  expect(r.status()).toBe(201)
+  await page.goto('/settle')
+  const field = page.getByTestId('office-label')
+  await expect(field).toHaveValue('办公费')
+
+  // 第一次 PUT 照常发到服务端、提交了，浏览器这边却收不到响应
+  let lost = 0
+  await page.route('**/office-label', async (route) => {
+    if (lost++ === 0) {
+      await route.fetch()
+      await route.abort('connectionreset')
+    } else await route.continue()
+  })
+  await field.fill('运费')
+  await field.blur()
+  await expect(page.locator('#office-label-error')).toBeVisible()
+  const preview = await (await page.request.get(`/api/settle/${today.slice(0, 7)}/preview`)).json()
+  expect(preview.office_label).toBe('运费') // 服务端已经是「运费」
+
+  // 页面上改回「办公费」直接点生成：生成前总是先存一次当前输入
+  await field.fill('办公费')
+  await page.getByTestId('generate').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('办公费')
+  expect(detail.changed).toBe(false)
+})
+
+test('结算：待补确认框开着时别处改了名，确认生成后存档用的仍是输入框里的名字（PR #19 Codex 第 3 轮）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000955' : '13800001055')
+  const today = shanghaiToday()
+  const month = today.slice(0, 7)
+  for (const amt of [{ amt_office: '23' }, {}]) {
+    // 第二笔没填金额：待补，点生成会先弹确认框
+    const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, ...amt } })
+    expect(r.status()).toBe(201)
+  }
+  await page.goto('/settle')
+  const field = page.getByTestId('office-label')
+  await field.fill('快递费')
+  await page.getByTestId('generate').click()
+  await expect(page.getByTestId('pending-confirm')).toBeVisible()
+  // 确认框开着时，别的页面把这个月的名字改了
+  const put = await page.request.put(`/api/settle/${month}/office-label`, { headers: W, data: { label: '杂费' } })
+  expect(put.status()).toBe(200)
+  await page.getByTestId('pending-confirm').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('快递费')
+  expect(detail.changed).toBe(false)
+  const preview = await (await page.request.get(`/api/settle/${month}/preview`)).json()
+  expect(preview.office_label).toBe('快递费')
+})

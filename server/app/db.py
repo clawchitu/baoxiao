@@ -318,6 +318,19 @@ settlements = sa.Table(
     sa.UniqueConstraint("user_id", "id", name="settlements_user_id_id"),
 )
 
+# 「办公费」那一列按结算月的显示名（PR-O，迁移 0005）。没有这一行 = 默认「办公费」
+month_labels = sa.Table(
+    "month_labels",
+    metadata,
+    _user_id(),
+    sa.Column("month", sa.Text, nullable=False),
+    sa.Column("office_label", sa.Text, nullable=False),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.PrimaryKeyConstraint("user_id", "month", name="month_labels_pkey"),
+    sa.CheckConstraint("month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'", name="month_labels_month"),
+    sa.CheckConstraint("char_length(office_label) BETWEEN 1 AND 8", name="month_labels_office_label"),
+)
+
 download_links = sa.Table(
     "download_links",
     metadata,

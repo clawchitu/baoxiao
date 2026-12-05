@@ -106,7 +106,8 @@ export interface SettleFile {
 }
 
 export interface SettlementDetail extends SettlementBrief {
-  header: { name: string; dept: string; title: string; phone_display: string }
+  /** office_label：生成时「办公费」那一列用的名字（PR-O 之前的存档没有，就是「办公费」） */
+  header: { name: string; dept: string; title: string; phone_display: string; office_label?: string }
   totals: SettleTotals
   files: SettleFile[]
 }
@@ -114,6 +115,8 @@ export interface SettlementDetail extends SettlementBrief {
 export interface Preview {
   month: string
   header: { name: string; dept: string; title: string; phone_display: string }
+  /** 「办公费」那一列这个月的名字（PR-O：黄总把它当杂项列，每月按实际改名；没改是「办公费」） */
+  office_label: string
   rows: SettleRow[]
   sheets: SheetInfo[]
   subsidies: SubsidyLine[]
@@ -194,8 +197,9 @@ export function useGenerate(month: string) {
   const qc = useQueryClient()
   return useMutation({
     /** ack：用户已确认先不算待补的记账（有待补时服务端要它，不带返回 409 pending_entries） */
-    mutationFn: ({ id, remark, ack = false }: { id: string; remark: string; ack?: boolean }) =>
-      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark, include_pending_ack: ack } }),
+    /** officeLabel：「办公费」那一列的名字（输入框里的值），服务端在生成的事务里存下并用它；不带 = 用已存的 */
+    mutationFn: ({ id, remark, ack = false, officeLabel }: { id: string; remark: string; ack?: boolean; officeLabel?: string }) =>
+      api<SettlementDetail>(`/settle/${month}/generate`, { method: 'POST', body: { id, remark, include_pending_ack: ack, office_label: officeLabel } }),
     meta: { inline: true },
     onError: (e) => {
       // 待补的笔数变了（别处新记了一笔）：刷新预览，让提示跟上
@@ -204,6 +208,18 @@ export function useGenerate(month: string) {
     onSuccess: (s) => {
       qc.setQueryData(settleKeys.one(s.id), s)
       for (const k of [settleKeys.history, settleKeys.versions(month), settleKeys.preview(month), ['stats-month', month]]) void qc.invalidateQueries({ queryKey: k })
+    },
+  })
+}
+
+/** 「办公费」那一列这个月改名（空 = 回到「办公费」）。改完刷新预览（列头、「有改动」）和存档列表 */
+export function useOfficeLabel(month: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (label: string) => api<{ month: string; office_label: string }>(`/settle/${month}/office-label`, { method: 'PUT', body: { label } }),
+    meta: { inline: true },
+    onSuccess: () => {
+      for (const k of [settleKeys.preview(month), settleKeys.versions(month), settleKeys.history]) void qc.invalidateQueries({ queryKey: k })
     },
   })
 }

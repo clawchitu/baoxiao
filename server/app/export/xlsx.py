@@ -28,6 +28,9 @@ _SHEET_TAG = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"')
 FIRST_ROW = 4
 LAST_ROW = FIRST_ROW + ROWS_PER_SHEET - 1  # 24
 TOTAL_ROW = 25
+# 「办公费」那一列的表头格（PR-O：按结算月改名）
+OFFICE_HEADER = "H3"
+OFFICE_DEFAULT = "办公费"
 # 模板缺的单元格：补上时用的样式号。只有 E15 一个，别的缺了说明模板变了，直接报错。
 MISSING_CELL_STYLES = {"E15": "23"}
 
@@ -159,6 +162,9 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
     sx.set_text("C2", today.strftime("%y-%m-%d"))
     sx.set_text("E2", header.dept or "")
     sx.set_text("H2", f"{sheet.invoice_count}张")
+    # 没改名时不碰这一格：和改名功能之前的输出逐字节一致
+    if header.office_label and header.office_label != OFFICE_DEFAULT:
+        sx.set_text(OFFICE_HEADER, header.office_label)
     if header.remark:
         sx.set_text("C27", header.remark)
 

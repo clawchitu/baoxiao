@@ -257,7 +257,7 @@ def test_generate_end_to_end_matches_direct_export(user_a, fake_clock):
     # 存档里记下了表头快照、标准、行快照、合计
     with db.tx() as conn:
         row = conn.execute(sa.select(db.settlements)).one()
-    assert row.header_snapshot == HEADER
+    assert row.header_snapshot == {**HEADER, "office_label": "办公费"}  # PR-O：当时的「办公费」列名也记下
     assert row.car_rate == Decimal("1.50")
     assert row.totals["total"] == p["totals"]["total"] and row.totals["car_amount"] == "586.50"
     assert len(row.rows_snapshot["rows"]) == 5 and len(row.rows_snapshot["car"]) == 2

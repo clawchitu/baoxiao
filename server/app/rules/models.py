@@ -88,6 +88,8 @@ class Header:
     name: str
     dept: str
     remark: str = ""
+    # 「办公费」那列表头（H3）按结算月改的名字（PR-O）；None 或「办公费」= 模板原样不动
+    office_label: str | None = None
 
 
 @dataclass(frozen=True)
