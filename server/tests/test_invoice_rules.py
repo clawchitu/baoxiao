@@ -193,6 +193,17 @@ def test_rail_fee_rule_only_for_fee_words_on_rail_tickets():
     general = "电子发票（普通发票）\n*运输服务*铁路电子客票退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
     p = invoice.parse_text(general)
     assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
+    # PR #22 Codex 第 3 轮复现：项目名里写着完整的标题「电子发票（铁路电子客票）」：票面开头的标题是普通发票，照常填
+    general = (
+        "电子发票（普通发票）\n*运输服务*电子发票（铁路 电子客票）退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+    )
+    p = invoice.parse_text(general)
+    assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
+    # 开头没有标题（读不出来）、正文里才有：也不算
+    late = (
+        "发票号码：11111111111111111111\n" + "购买方名称：测试购买方有限公司" * 4 + "\n电子发票（铁路电子客票）退票费"
+    )
+    assert invoice.text_facts(late).kind == "general"
 
 
 def test_only_one_source_not_filled(tmp_path):
