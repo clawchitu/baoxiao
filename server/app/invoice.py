@@ -18,9 +18,10 @@
    超过 20 页或没读全 → 没法排除多张票，也什么都不填，reason 说明原因。同一种金额来源读出不同的数 → 不填，红框。
 6. 类别：先看项目名称星号里的简称，再看后面的名称，再看行程单 / 铁路客票抬头；不全文搜（销售方名称会带偏）。
 7. 日期：行程单 / 铁路客票取第一段的乘机 / 乘车日期，否则开票日期（文字优先，二维码兜底）。
-8. 铁路客票（只认票面开头的标题「电子发票（铁路电子客票）」）上写着「退票费」「改签费」「手续费」（手续费票，PR-R）：
+8. 手续费票（PR-R）：文字里（去掉空白，任何位置）既有「铁路电子客票」，又有「退票费」「改签费」「手续费」之一，
    金额一律不填，reason=rail_fee，让人按票上的手续费自己填——票面上的原票价可能和大写、甚至二维码对得上，
-   填进去就多报了。「始发改签」之类不算。
+   填进去就多报了。对所有发票都生效，不看标题在哪、是不是认成了铁路客票：宁可留空，不多报。「始发改签」不算。
+   铁路客票这个票种（交通类别、取乘车日期）另按票面开头的标题认（规则 6、7）。
 """
 
 from __future__ import annotations
@@ -187,7 +188,7 @@ class TextFacts:
     abbr: str | None = None  # 项目名称星号里的简称，如「运输服务」
     item: str | None = None
     kind: str = "general"  # itinerary（行程单）/ rail（铁路客票）/ general
-    fee: bool = False  # 铁路客票上有「退票费」「改签费」「手续费」：手续费票，金额不填（PR-R）
+    fee: bool = False  # 有「铁路电子客票」又有「退票费」「改签费」「手续费」：手续费票，金额不填（规则 8，PR-R）
     truncated: bool = False  # 有超过 LINE_MAX 的行或文字超过 TEXT_MAX：没读全
 
 
@@ -240,7 +241,8 @@ def text_facts(text: str) -> TextFacts:
     elif (t := _TITLE.search(compact)) and t.start() < TITLE_HEAD and t.group(1) == "铁路电子客票":
         # 只认票面开头的标题：普通发票的项目名里写着「铁路电子客票退票费」不算铁路客票（PR #22 Codex 第 2、3 轮）
         f.kind = "rail"
-        f.fee = bool(re.search(r"退票费|改签费|手续费", compact))
+    # 手续费票：和票种分开认，不看标题位置（PR #22 Codex 第 4 轮）
+    f.fee = "铁路电子客票" in compact and bool(re.search(r"退票费|改签费|手续费", compact))
     for m in _NO.finditer(text):
         _add(f.numbers, m.group(1))
     issue_spans = []

@@ -178,8 +178,9 @@ def test_rail_refund_or_change_fee_amount_left_empty(tmp_path, fee, case, fare, 
     assert (p.amount, p.category, p.date, p.reason) == (None, "amt_transport", "2026-10-30", "rail_fee"), case
 
 
-def test_rail_fee_rule_only_for_fee_words_on_rail_tickets():
-    """只认铁路客票（票面标题）上的「退票费」「改签费」「手续费」：「始发改签」不算；别的票种写着这几个字也照旧填。"""
+def test_rail_fee_rule_any_position_on_any_invoice():
+    """手续费票：全文（去空白）有「铁路电子客票」又有「退票费」「改签费」「手续费」之一，金额一律留空、reason=rail_fee，
+    不看标题位置、不看票种——宁可留空让人自己填，不多报（PR #22 Codex 第 4 轮）。「始发改签」不算。"""
     rail = "电子发票（铁路电子客票）\n发票号码:55555555555555555555\n票价:￥502.00\n" + DAXIE_502
     assert invoice.parse_text(rail + "\n电子客票号:0000 始发改签").amount == "502.00"
     assert invoice.parse_text(rail + "\n退票费:￥25.50").amount is None
@@ -187,23 +188,28 @@ def test_rail_fee_rule_only_for_fee_words_on_rail_tickets():
     assert invoice.parse_text(rail + "\n退票手续费:￥25.50").reason == "rail_fee"
     # 标题中间被拆开的空白也认
     assert invoice.parse_text(rail.replace("铁路电子客票", "铁路 电子\n客票") + "\n退票费:￥25.50").reason == "rail_fee"
+    # 普通发票、项目名里没有「铁路电子客票」：照常填
     general = "电子发票（普通发票）\n*运输服务*退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
-    assert invoice.parse_text(general).amount == "25.50"
-    # PR #22 Codex 第 2 轮复现：普通发票的项目名里有「铁路电子客票退票费」，不是铁路客票，金额照常填
-    general = "电子发票（普通发票）\n*运输服务*铁路电子客票退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
     p = invoice.parse_text(general)
     assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
-    # PR #22 Codex 第 3 轮复现：项目名里写着完整的标题「电子发票（铁路电子客票）」：票面开头的标题是普通发票，照常填
-    general = (
-        "电子发票（普通发票）\n*运输服务*电子发票（铁路 电子客票）退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
-    )
-    p = invoice.parse_text(general)
-    assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
-    # 开头没有标题（读不出来）、正文里才有：也不算
+    # 普通发票、项目名里有「铁路电子客票退票费」或整个标题（Codex 第 2、3 轮的复现）：也留空——宁可留空，不多报
+    for item in ("*运输服务*铁路电子客票退票费", "*运输服务*电子发票（铁路 电子客票）退票费"):
+        general = f"电子发票（普通发票）\n{item}\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+        p = invoice.parse_text(general)
+        assert (p.amount, p.reason, p.category) == (None, "rail_fee", "amt_transport"), item
+    # PR #22 Codex 第 4 轮复现：铁路标题排在 60 个字以后（票种认成普通），有退票费，大写金额和二维码都是 502：留空
+    no = "55555555555555555555"
     late = (
-        "发票号码：11111111111111111111\n" + "购买方名称：测试购买方有限公司" * 4 + "\n电子发票（铁路电子客票）退票费"
+        f"发票号码：{no}\n"
+        + "购买方名称：测试购买方有限公司" * 4
+        + "\n电子发票（铁路电子客票）\n退票费:￥25.50\n"
+        + DAXIE_502
     )
-    assert invoice.text_facts(late).kind == "general"
+    f = invoice.text_facts(late)
+    assert (f.kind, f.fee) == ("general", True)
+    qr = invoice.parse_qr(f"01,51,,{no},502.00,20261031,,AB12")
+    p = invoice.decide(f, [qr])
+    assert (p.amount, p.reason) == (None, "rail_fee")
 
 
 def test_only_one_source_not_filled(tmp_path):
