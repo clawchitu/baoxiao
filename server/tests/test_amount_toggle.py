@@ -8,7 +8,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from app import db
+from app import db, ledger
 
 from .conftest import assert_cross_user_404
 from .ledger_helpers import count, insert_car_trip
@@ -165,3 +165,38 @@ def test_switch_while_uploading_concurrently_consistent(user_a):
     assert switch(c, ent["id"], "attachments").status_code == 200
     # 5 张交通 2 = 10；办公 3 + 1 = 4
     assert amounts(c, ent["id"]) == ("10.00", "0.00", "0.00", "4.00", "14.00")
+
+
+def test_put_without_mode_uses_mode_read_under_lock(user_a, monkeypatch):
+    """PR #20 Codex 必须修 2：不带 amount_mode 的 PUT 读到旧模式（自动）后、拿到行锁之前，
+    另一个请求切成手填 999 并提交了。这个 PUT 要按锁住后的模式（手填）存，不能写回自动、重算成 100。"""
+    c = user_a.client
+    ent = new_entry(c)
+    put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="100")
+    real = ledger.clean_text
+    in_clean, other_done = threading.Event(), threading.Event()
+
+    def slow_clean(field, label, raw, *args, **kw):
+        if field == "client" and raw == "晚到公司":
+            in_clean.set()
+            assert other_done.wait(10)
+        return real(field, label, raw, *args, **kw)
+
+    monkeypatch.setattr(ledger, "clean_text", slow_clean)
+    out = {}
+
+    def late():
+        cl = new_client_for(user_a)
+        body = {**BASE, "client": "晚到公司", "description": "晚到的", "amt_lodging": "999"}
+        out["r"] = cl.put(f"/api/entries/{ent['id']}", json=body)
+
+    t = threading.Thread(target=late)
+    t.start()
+    assert in_clean.wait(10)
+    assert switch(c, ent["id"], "manual", amt_lodging="999").status_code == 200
+    other_done.set()
+    t.join(10)
+    assert out["r"].status_code == 200, out["r"].text
+    js = detail(c, ent["id"])
+    got = (js["amount_mode"], js["amt_lodging"], js["total"], js["description"])
+    assert got == ("manual", "999.00", "999.00", "晚到的")

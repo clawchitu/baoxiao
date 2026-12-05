@@ -44,9 +44,12 @@ export function AttachmentPanel({
   onInvoiceDocs,
   onRemoved,
   priced = false,
+  deleteNote,
   notes,
   rows,
 }: {
+  /** 删除确认框里多加的一句（「自动计算」关着：手填的金额不会跟着变） */
+  deleteNote?: string
   /** 已传的那几行登记在这里：页面保存前查有没有填错的金额、等还没存完的改动（PR-N 自审建议 1、2） */
   rows?: RowSync
   /** 按附件汇总金额的记账：每张附件一行，带类别和金额 */
@@ -263,7 +266,7 @@ export function AttachmentPanel({
       <Dialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <DialogContent>
           <DialogTitle>删除这张{toDelete ? KIND_LABEL[toDelete.kind] : ''}？</DialogTitle>
-          <DialogDescription>删了不能恢复。</DialogDescription>
+          <DialogDescription data-testid="delete-att-text">删了不能恢复。{deleteNote}</DialogDescription>
           <DialogFooter>
             <DialogClose asChild>
               <Button variant="ghost" size="sm">

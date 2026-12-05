@@ -75,11 +75,15 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields, amount_mo
         )
     # 按附件汇总的记账：金额只由附件来（建的时候还没有附件，就是 0），请求体里的金额不看
     if amount_mode == "manual":
-        values.update({f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS})
+        values.update(_manual_amounts(body))
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )
     return values
+
+
+def _manual_amounts(body: EntryFields) -> dict:
+    return {f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS}
 
 
 def _one_json(conn: sa.Connection, user_id: uuid.UUID, row) -> dict:
@@ -211,12 +215,16 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
         current = _get(conn, user.id, eid)
         if current.car_trip_id is not None:
             raise car_toll_locked()
-        mode = body.amount_mode or current.amount_mode
-        values = _clean(conn, user.id, body, mode)
+        # 行程、客户、日期、摘要先校验（行程的锁在记账之前拿：加锁顺序 行程 → 记账）
+        values = _clean(conn, user.id, body, "attachments")
         locked = _get(conn, user.id, eid, lock=True)
         if locked.car_trip_id is not None:
             raise car_toll_locked()
+        # 模式按锁住之后的这一行定（PR #20 Codex 必须修 2）：不带 amount_mode 的请求不能按锁之前读到的旧模式
+        # 把别的请求刚切成的手填改回去
+        mode = body.amount_mode or locked.amount_mode
         if mode == "manual":
+            values.update(_manual_amounts(body))
             # 手填：待补只看四个框（和没传完的附件），没金额的票不算（PR-P）
             values["unpriced_count"] = 0
         row = conn.execute(

@@ -39,5 +39,8 @@ function centsToPlain(c: number): string {
   return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}`
 }
 
-/** 手动 → 自动之前提示的那句（要确认） */
-export const BACK_TO_AUTO = '切回自动后，四项金额会按每张票重新计算，手填的数会被替换'
+/** 手动 → 自动之前提示的那句（要确认）；没金额的票会标红、这一笔先算待补（PR #20 Opus 建议） */
+export const BACK_TO_AUTO = '切回自动后，四项金额会按每张票重新计算，手填的数会被替换。没有金额的票会标红，这一笔会先算待补。'
+
+/** 手动模式下去掉票时加的一句 */
+export const MANUAL_NOTE = '手填的金额不会跟着变，请检查四个框。'

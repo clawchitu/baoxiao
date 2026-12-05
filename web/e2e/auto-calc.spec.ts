@@ -62,7 +62,7 @@ test('关掉「自动计算」手填 → 保存 → 结算预览金额对；再�
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await expect(page.getByLabel('交通费', { exact: true })).toHaveValue('50.00')
   await toggle.click()
-  await expect(page.getByTestId('auto-calc-text')).toHaveText('切回自动后，四项金额会按每张票重新计算，手填的数会被替换。')
+  await expect(page.getByTestId('auto-calc-text')).toHaveText('切回自动后，四项金额会按每张票重新计算，手填的数会被替换。没有金额的票会标红，这一笔会先算待补。')
   await page.getByTestId('auto-calc-confirm').click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId('sum-amt_transport')).toHaveText('0.00')
@@ -72,4 +72,40 @@ test('关掉「自动计算」手填 → 保存 → 结算预览金额对；再�
   await expect(page.getByText('已存为待补：有 1 张发票没填金额，记得补')).toBeVisible()
   const back = await entryOf(page, '手填公司')
   expect([back.amount_mode, back.amt_transport, back.amt_lodging, back.total, back.pending, back.pending_reason]).toEqual(['attachments', '0.00', '285.15', '285.15', true, 'unpriced'])
+})
+
+test('票上的金额改动还在路上就关「自动计算」：先等它存好，四个框按存好的数填；存不上就不让关（PR #20 Codex 必须修 1）', async ({ page }, info) => {
+  await login(page, info.project.name.startsWith('mobile') ? '13800001502' : '13800001602')
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('在途公司')
+  await page.getByTestId('pick-pdf').setInputFiles([LODGING])
+  await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥285.15')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  const saved = await entryOf(page, '在途公司')
+  await page.goto(`/entries/${saved.id}`)
+  const row = page.getByTestId('att-row')
+  const amount = row.getByLabel('金额', { exact: true })
+  await expect(amount).toHaveValue('285.15')
+
+  // 存不上（服务端 500）：不让关，提示；那一行还在
+  await page.route('**/api/attachments/*', (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, body: '' }) : route.continue()))
+  await amount.fill('300')
+  await page.getByTestId('auto-calc').click()
+  await expect(page.getByText(/没存上.*存好再关「自动计算」/)).toBeVisible()
+  await expect(page.getByTestId('auto-calc')).toHaveAttribute('aria-checked', 'true')
+  await expect(row).toHaveCount(1)
+  await page.unroute('**/api/attachments/*')
+
+  // 改动在路上（PATCH 慢）时点关：等它存好，四个框是新数
+  await page.route('**/api/attachments/*', async (route) => {
+    if (route.request().method() === 'PATCH') await new Promise((r) => setTimeout(r, 800))
+    await route.continue()
+  })
+  await amount.fill('310')
+  await page.getByTestId('auto-calc').click()
+  await expect(page.getByTestId('auto-calc')).toHaveAttribute('aria-checked', 'false')
+  await expect(page.getByLabel('住宿费', { exact: true })).toHaveValue('310.00')
+  const js = (await (await page.request.get(`/api/entries/${saved.id}`)).json()) as { attachments: { amount: string }[] }
+  expect(js.attachments[0].amount).toBe('310.00')
 })
