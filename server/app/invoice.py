@@ -18,8 +18,9 @@
    超过 20 页或没读全 → 没法排除多张票，也什么都不填，reason 说明原因。同一种金额来源读出不同的数 → 不填，红框。
 6. 类别：先看项目名称星号里的简称，再看后面的名称，再看行程单 / 铁路客票抬头；不全文搜（销售方名称会带偏）。
 7. 日期：行程单 / 铁路客票取第一段的乘机 / 乘车日期，否则开票日期（文字优先，二维码兜底）。
-8. 铁路客票上写着「退票费」「改签费」（手续费票，PR-R）：金额一律不填，让人自己填——票面上的原票价可能和大写、
-   甚至二维码对得上，填进去就多报了。只认这两个「费」字样，「始发改签」之类不算。
+8. 铁路客票（只认票面标题「电子发票（铁路电子客票）」）上写着「退票费」「改签费」「手续费」（手续费票，PR-R）：
+   金额一律不填，reason=rail_fee，让人按票上的手续费自己填——票面上的原票价可能和大写、甚至二维码对得上，
+   填进去就多报了。「始发改签」之类不算。
 """
 
 from __future__ import annotations
@@ -75,6 +76,7 @@ class Parsed:
     mismatch: list[str] = field(default_factory=list)  # invoice_no / amount / date
     multi: bool = False  # 一个文件里有多张票（或号码对不上）：什么都不填，前端提示拆开再传
     reason: str | None = None  # 没读完整个文件、没法确认是不是只有一张票时什么都不填：pages 页数太多；unreadable 读不全
+    # rail_fee：铁路客票的退票、改签手续费票，金额不填（PR-R）
 
     def json(self) -> dict:
         return asdict(self)
@@ -160,6 +162,7 @@ _TRAVEL_LABEL = re.compile(r"(?:乘机|乘车)日期\s*(?:[:：]\s*)?" + _YMD)
 _TOTAL = re.compile(r"[（(]\s*小\s*写\s*[)）]\s*(?:[¥￥]\s*)?" + _AMT)
 # 同一行里的「合计 CNY 780.00」；不跨行（表头「合计」下一行第一个数是票价，PR-M 自审建议 1）
 _CNY_TOTAL = re.compile(r"(?<![税价])合[ \t]*计[ \t]*(?:[:：][ \t]*)?CNY[ \t]*" + _AMT)
+_RAIL_TITLE = re.compile(r"电子发票[（(]铁路电子客票[)）]")
 _RAIL_FARE = re.compile(r"票\s*价\s*(?:[:：]\s*)?[¥￥]\s*" + _AMT)
 _ITEM = re.compile(r"\*([^*\s]+)\*([^\s*]*)")
 # 普通发票「合 计 ¥不含税 ¥税额」那行：只用来认二维码是不是不含税金额，不当价税合计
@@ -180,7 +183,7 @@ class TextFacts:
     abbr: str | None = None  # 项目名称星号里的简称，如「运输服务」
     item: str | None = None
     kind: str = "general"  # itinerary（行程单）/ rail（铁路客票）/ general
-    fee: bool = False  # 铁路客票上有「退票费」「改签费」：手续费票，金额不填（PR-R）
+    fee: bool = False  # 铁路客票上有「退票费」「改签费」「手续费」：手续费票，金额不填（PR-R）
     truncated: bool = False  # 有超过 LINE_MAX 的行或文字超过 TEXT_MAX：没读全
 
 
@@ -230,9 +233,10 @@ def text_facts(text: str) -> TextFacts:
     compact = re.sub(r"\s+", "", text)
     if "行程单" in compact:
         f.kind = "itinerary"
-    elif "铁路电子客票" in compact:
+    elif _RAIL_TITLE.search(compact):
+        # 只认票面标题：普通发票的项目名里写着「铁路电子客票退票费」不算铁路客票（PR #22 Codex 第 2 轮）
         f.kind = "rail"
-        f.fee = bool(re.search(r"退票费|改签费", compact))
+        f.fee = bool(re.search(r"退票费|改签费|手续费", compact))
     for m in _NO.finditer(text):
         _add(f.numbers, m.group(1))
     issue_spans = []
@@ -323,7 +327,9 @@ def decide(f: TextFacts, qrs: list[dict]) -> Parsed:
         qa = None  # 二维码是不含税金额：不算来源，也不算对不上
     sources = [x for x in (d, t, qa) if x is not None]
     agreed = next((v for v in sources if sources.count(v) >= 2), None)
-    if agreed is not None and not ambiguous and not f.fee:
+    if f.fee:
+        p.reason = "rail_fee"
+    elif agreed is not None and not ambiguous:
         p.amount = str(agreed)
     if len(set(sources)) > 1 or ambiguous:
         p.mismatch.append("amount")

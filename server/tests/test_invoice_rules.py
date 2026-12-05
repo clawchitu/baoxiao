@@ -149,7 +149,7 @@ def test_rail_ticket_gb1_font_needs_poppler_data(tmp_path):
 DAXIE_502 = "价税合计（大写）伍佰零贰圆整"
 
 
-@pytest.mark.parametrize("fee", ["退票费", "改签费"])
+@pytest.mark.parametrize("fee", ["退票费", "改签费", "退票手续费", "变更手续费"])
 @pytest.mark.parametrize(
     ("case", "fare", "extra", "qr_amount"),
     [
@@ -162,7 +162,7 @@ DAXIE_502 = "价税合计（大写）伍佰零贰圆整"
     ],
 )
 def test_rail_refund_or_change_fee_amount_left_empty(tmp_path, fee, case, fare, extra, qr_amount):
-    """PR-R：铁路客票上有「退票费」「改签费」（手续费票）：金额一律不填，类别照旧是交通。"""
+    """PR-R：铁路客票上有「退票费」「改签费」「手续费」（手续费票）：金额一律不填（reason=rail_fee），类别照旧是交通。"""
     no = "55555555555555555555"
     rows = rail_lines(
         no=no,
@@ -175,17 +175,24 @@ def test_rail_refund_or_change_fee_amount_left_empty(tmp_path, fee, case, fare, 
         rows = [r for r in rows if not r[2].startswith("票价")]
     qr = f"01,51,,{no},{qr_amount},20261031,,AB12" if qr_amount else None
     p = _pdf(tmp_path, make_pdf(lines=rows, qr=qr, gb1=True))
-    assert (p.amount, p.category, p.date) == (None, "amt_transport", "2026-10-30"), case
+    assert (p.amount, p.category, p.date, p.reason) == (None, "amt_transport", "2026-10-30", "rail_fee"), case
 
 
 def test_rail_fee_rule_only_for_fee_words_on_rail_tickets():
-    """只认铁路客票上的「退票费」「改签费」：「始发改签」不算；别的票种写着这几个字也照旧填。"""
+    """只认铁路客票（票面标题）上的「退票费」「改签费」「手续费」：「始发改签」不算；别的票种写着这几个字也照旧填。"""
     rail = "电子发票（铁路电子客票）\n发票号码:55555555555555555555\n票价:￥502.00\n" + DAXIE_502
     assert invoice.parse_text(rail + "\n电子客票号:0000 始发改签").amount == "502.00"
     assert invoice.parse_text(rail + "\n退票费:￥25.50").amount is None
     assert invoice.parse_text(rail + "\n改签费:￥25.50").amount is None
+    assert invoice.parse_text(rail + "\n退票手续费:￥25.50").reason == "rail_fee"
+    # 标题中间被拆开的空白也认
+    assert invoice.parse_text(rail.replace("铁路电子客票", "铁路 电子\n客票") + "\n退票费:￥25.50").reason == "rail_fee"
     general = "电子发票（普通发票）\n*运输服务*退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
     assert invoice.parse_text(general).amount == "25.50"
+    # PR #22 Codex 第 2 轮复现：普通发票的项目名里有「铁路电子客票退票费」，不是铁路客票，金额照常填
+    general = "电子发票（普通发票）\n*运输服务*铁路电子客票退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+    p = invoice.parse_text(general)
+    assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
 
 
 def test_only_one_source_not_filled(tmp_path):

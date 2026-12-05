@@ -927,7 +927,8 @@ function InvoiceNotes({ p }: { p?: Parsed }): ReactNode {
           {reasonText(r)}
         </p>
       )}
-      {r.mismatch.includes('amount') && (
+      {/* 手续费票（rail_fee）上面已经说了按手续费填，不再说「几处金额对不上」 */}
+      {r.mismatch.includes('amount') && r.reason !== 'rail_fee' && (
         <p role="alert" className="rounded-lg border-2 border-[#dc2626] bg-[#fef2f2] px-2.5 py-1.5 font-bold text-[#991b1b]" data-testid="invoice-amount-mismatch">
           ⚠ 发票上几处金额（大写、小写、二维码）对不上，{r.amount ? '请对着发票仔细核对金额' : '没自动填金额，请对着发票填写'}
         </p>

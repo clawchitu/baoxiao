@@ -504,7 +504,7 @@ export interface InvoiceParse {
   /** 一个文件里有多张票（或文字和二维码的发票号码不同）：其余都是空的，提示拆开再传 */
   multi: boolean
   /** 没读完整个文件、没法排除多张票，什么都没填：pages 超过 20 页；unreadable 读不全（扫描件、太大、坏文件） */
-  reason: 'pages' | 'unreadable' | null
+  reason: 'pages' | 'unreadable' | 'rail_fee' | null
   /** 自己已传过同一个发票号码的发票（最早那张挂的记账） */
   duplicate: { entry_id: string; date: string; client: string | null; region: string | null } | null
 }
