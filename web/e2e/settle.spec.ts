@@ -221,3 +221,37 @@ test('结算：「办公费」那一列按月改名，预览列头跟着变；�
   expect(detail.header.office_label).toBe('运费')
   expect(detail.changed).toBe(false)
 })
+
+test('结算：改名的响应丢了（服务端其实存上了），改回原名再点生成，存档用的是输入框里的名字（PR #19 Codex 第 2 轮）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await signUp(page, isMobile ? '13800000954' : '13800001054')
+  const today = shanghaiToday()
+  const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_office: '23' } })
+  expect(r.status()).toBe(201)
+  await page.goto('/settle')
+  const field = page.getByTestId('office-label')
+  await expect(field).toHaveValue('办公费')
+
+  // 第一次 PUT 照常发到服务端、提交了，浏览器这边却收不到响应
+  let lost = 0
+  await page.route('**/office-label', async (route) => {
+    if (lost++ === 0) {
+      await route.fetch()
+      await route.abort('connectionreset')
+    } else await route.continue()
+  })
+  await field.fill('运费')
+  await field.blur()
+  await expect(page.locator('#office-label-error')).toBeVisible()
+  const preview = await (await page.request.get(`/api/settle/${today.slice(0, 7)}/preview`)).json()
+  expect(preview.office_label).toBe('运费') // 服务端已经是「运费」
+
+  // 页面上改回「办公费」直接点生成：生成前总是先存一次当前输入
+  await field.fill('办公费')
+  await page.getByTestId('generate').click()
+  await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
+  const sid = page.url().split('/').at(-1)!
+  const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
+  expect(detail.header.office_label).toBe('办公费')
+  expect(detail.changed).toBe(false)
+})

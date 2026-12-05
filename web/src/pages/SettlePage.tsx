@@ -366,18 +366,12 @@ function CarCard({ p }: { p: Preview }) {
 function useOfficeLabelDraft(p: Preview) {
   const [value, setValue] = useState(p.office_label)
   const save = useOfficeLabel(p.month)
-  const saved = useRef(p.office_label)
   const inflight = useRef<Promise<boolean> | null>(null)
-  /** 存好（或本来就一样）返回 true；存不上返回 false，错误提示留在框下面 */
-  const commit = (): Promise<boolean> => {
-    if (inflight.current) return inflight.current // 保存期间框是锁着的：值就是正在存的那个
-    const v = value.trim() || OFFICE_DEFAULT
-    if (v === saved.current) return Promise.resolve(true)
+  const put = (v: string): Promise<boolean> => {
     const pr = save
       .mutateAsync(v === OFFICE_DEFAULT ? '' : v)
       .then(
         () => {
-          saved.current = v
           setValue(v)
           return true
         },
@@ -389,7 +383,23 @@ function useOfficeLabelDraft(p: Preview) {
     inflight.current = pr
     return pr
   }
-  return { value, setValue, save, commit }
+  /** 失焦、回车：和最近一次预览返回的名字一样就不存。存好（或不用存）返回 true；存不上返回 false，错误提示留在框下面 */
+  const commit = (): Promise<boolean> => {
+    if (inflight.current) return inflight.current // 保存期间框是锁着的：值就是正在存的那个
+    const v = value.trim() || OFFICE_DEFAULT
+    if (v !== p.office_label) return put(v)
+    if (save.isError) save.reset() // 改回了预览里的名字：上次没存上的提示不再适用
+    return Promise.resolve(true)
+  }
+  /**
+   * 生成前：不管看着变没变，总是先把当前输入存一次（PUT 幂等），存好才生成（PR #19 Codex 第 2 轮）。
+   * 本页以为没变时服务端可能已经是别的名字：上次的 PUT 其实提交了、只是响应丢了，或者别的页面改了同一个月。
+   */
+  const commitForGenerate = async (): Promise<boolean> => {
+    if (inflight.current) await inflight.current
+    return put(value.trim() || OFFICE_DEFAULT)
+  }
+  return { value, setValue, save, commit, commitForGenerate }
 }
 
 function OfficeLabelField({ draft, disabled }: { draft: ReturnType<typeof useOfficeLabelDraft>; disabled: boolean }) {
@@ -429,11 +439,15 @@ function GenerateCard({ p }: { p: Preview }) {
   // 存档 id 由客户端生成：失败或响应丢了再点，用的还是它（服务端按 id 判重，不会多出一版）
   const [id, setId] = useState(newId)
   const gen = useGenerate(p.month)
+  const label = useOfficeLabelDraft(p)
   const busy = gen.isPending
+  // 点了生成、在等列名存好：按钮也禁用，连点不会撞上 409 busy（PR #19 Opus 第 2 轮）。
+  // 不按失焦那次保存的状态禁用：输入后直接点生成时失焦先到，按钮一禁用这次点击就丢了
+  const [waitLabel, setWaitLabel] = useState(false)
+  const waiting = useRef(false)
   const tooLong = remark.trim().length > REMARK_MAX
   const pending = p.pending_entries
   const [askPending, setAskPending] = useState(false)
-  const label = useOfficeLabelDraft(p)
   const run = (ack: boolean) => {
     setAskPending(false)
     gen.mutate(
@@ -448,9 +462,17 @@ function GenerateCard({ p }: { p: Preview }) {
   }
   const onSubmit = async (ev: FormEvent) => {
     ev.preventDefault()
-    if (busy || tooLong || !p.can_generate) return
-    // 列名改了还没存（或正在存，比如失焦刚触发）：先等它存好，导出的表头才是新名字；存不上就不生成
-    if (!(await label.commit())) return
+    if (busy || waiting.current || tooLong || !p.can_generate) return
+    // 先把列名存好（失焦刚发出的那次也等），导出的表头才是输入框里的名字；存不上就不生成。
+    // 只出车补单时没有这一列（输入框也不显示），不用存
+    if (p.outputs.xlsx) {
+      waiting.current = true
+      setWaitLabel(true)
+      const ok = await label.commitForGenerate()
+      waiting.current = false
+      setWaitLabel(false)
+      if (!ok) return
+    }
     if (pending.length) setAskPending(true)
     else run(false)
   }
@@ -521,7 +543,7 @@ function GenerateCard({ p }: { p: Preview }) {
           </p>
         )}
         {pending.length > 0 && <PendingNote pending={pending} />}
-        <Button type="submit" block className="mt-4" disabled={busy || tooLong || !p.can_generate} data-testid="generate">
+        <Button type="submit" block className="mt-4" disabled={busy || waitLabel || tooLong || !p.can_generate} data-testid="generate">
           <Icon name="box" size={20} />
           {busy ? '正在生成…' : p.latest ? '生成新一版报销包' : '生成报销包'}
         </Button>
