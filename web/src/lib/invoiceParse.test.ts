@@ -13,6 +13,7 @@ describe('reasonText / monthDay', () => {
   it('没读全的原因、日期简写', () => {
     expect(reasonText({ reason: 'pages' } as never)).toContain('20 页')
     expect(reasonText(null)).toBeNull()
+    expect(reasonText({ reason: 'rail_fee' } as never)).toBe('这是退票/改签手续费，请按票上的手续费填写')
     expect(monthDay('2026-11-04')).toBe('11月4日')
   })
 })

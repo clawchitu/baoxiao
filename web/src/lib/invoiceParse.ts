@@ -7,6 +7,8 @@ import type { InvoiceParse } from '@/api/ledger'
 export function reasonText(r: InvoiceParse | null | undefined): string | null {
   if (r?.reason === 'pages') return '这个文件超过 20 页，没法确认里面只有一张票，没自动填，请对着发票填写'
   if (r?.reason === 'unreadable') return '这个文件没能完整读出来（可能是扫描件或文件太大），没自动填，请对着发票填写'
+  // 铁路客票的退票、改签手续费票：票面上的原票价不是这张票的钱，金额不自动填（PR-R）
+  if (r?.reason === 'rail_fee') return '这是退票/改签手续费，请按票上的手续费填写'
   return null
 }
 

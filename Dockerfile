@@ -21,8 +21,10 @@ ENV TZ=Asia/Shanghai PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 \
     PATH=/app/venv/bin:$PATH WEB_DIST=/app/web TEMPLATES_DIR=/app/templates
 # poppler-utils：电子发票识别用 pdftotext、pdfimages（app/invoice.py；二维码用 Python 包 zxing-cpp，不要系统库）
+# poppler-data：中文字体不嵌入的 PDF（12306 铁路电子客票，Adobe-GB1）要靠它的 CMap 才读得出中文（PR-R）。
+#   poppler-utils 只是「推荐」它，--no-install-recommends 不会带上，要单独写
 RUN ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && echo Asia/Shanghai > /etc/timezone \
-    && apt-get update -q && apt-get install -y -q --no-install-recommends poppler-utils \
+    && apt-get update -q && apt-get install -y -q --no-install-recommends poppler-utils poppler-data \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 app && useradd -u 1000 -g app -M -d /app -s /usr/sbin/nologin app
 COPY --from=py /app/venv /app/venv

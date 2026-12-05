@@ -135,6 +135,83 @@ def test_rail_ticket_fare_and_ride_date(tmp_path):
     assert (p.amount, p.date, p.category, p.check, p.mismatch) == ("265.00", "2026-11-04", "amt_transport", "ok", [])
 
 
+def test_rail_ticket_gb1_font_needs_poppler_data(tmp_path):
+    """PR-R：12306 的电子客票中文字体不嵌入、没有 ToUnicode（UniGB-UCS2-H / Adobe-GB1）。
+    pdftotext 要有 poppler-data 才读得出中文；没有的话只剩二维码，金额、类别都空，日期变成开票日。"""
+    path = FIXTURES / "invoice_synth_rail_gb1.pdf"
+    text, _ = invoice.pdf_text(path, tmp_path)
+    assert "铁路电子客票" in text and "票价" in text, "pdftotext 读不出中文：装 poppler-data（Dockerfile、server.yml）"
+    p = invoice.parse_file(path, "pdf", tmp_path)
+    got = (p.invoice_no, p.amount, p.date, p.category, p.check, p.mismatch)
+    assert got == ("44444444444444444444", "502.00", "2026-10-30", "amt_transport", "ok", [])
+
+
+DAXIE_502 = "价税合计（大写）伍佰零贰圆整"
+
+
+@pytest.mark.parametrize("fee", ["退票费", "改签费", "退票手续费", "变更手续费"])
+@pytest.mark.parametrize(
+    ("case", "fare", "extra", "qr_amount"),
+    [
+        # PR #22 Codex 复现：原票价的大写和小写对得上，二维码是手续费——不能取两处一致的 502.00
+        ("原票价大写小写一致", None, ("原票价:￥502.00", DAXIE_502), "25.50"),
+        # PR #22 Opus：二维码里写的也是原票价，两处一致
+        ("二维码等于原票价", "502.00", (), "502.00"),
+        ("没有二维码", "502.00", (DAXIE_502,), None),
+        ("只有手续费", None, (), "25.50"),
+    ],
+)
+def test_rail_refund_or_change_fee_amount_left_empty(tmp_path, fee, case, fare, extra, qr_amount):
+    """PR-R：铁路客票上有「退票费」「改签费」「手续费」（手续费票）：金额一律不填（reason=rail_fee），类别照旧是交通。"""
+    no = "55555555555555555555"
+    rows = rail_lines(
+        no=no,
+        fare=fare or "0.00",
+        ride_date="2026年10月30日",
+        issue_date="2026年10月31日",
+        extra=(*extra, f"{fee}:￥25.50"),
+    )
+    if fare is None:
+        rows = [r for r in rows if not r[2].startswith("票价")]
+    qr = f"01,51,,{no},{qr_amount},20261031,,AB12" if qr_amount else None
+    p = _pdf(tmp_path, make_pdf(lines=rows, qr=qr, gb1=True))
+    assert (p.amount, p.category, p.date, p.reason) == (None, "amt_transport", "2026-10-30", "rail_fee"), case
+
+
+def test_rail_fee_rule_any_position_on_any_invoice():
+    """手续费票：全文（去空白）有「铁路电子客票」又有「退票费」「改签费」「手续费」之一，金额一律留空、reason=rail_fee，
+    不看标题位置、不看票种——宁可留空让人自己填，不多报（PR #22 Codex 第 4 轮）。「始发改签」不算。"""
+    rail = "电子发票（铁路电子客票）\n发票号码:55555555555555555555\n票价:￥502.00\n" + DAXIE_502
+    assert invoice.parse_text(rail + "\n电子客票号:0000 始发改签").amount == "502.00"
+    assert invoice.parse_text(rail + "\n退票费:￥25.50").amount is None
+    assert invoice.parse_text(rail + "\n改签费:￥25.50").amount is None
+    assert invoice.parse_text(rail + "\n退票手续费:￥25.50").reason == "rail_fee"
+    # 标题中间被拆开的空白也认
+    assert invoice.parse_text(rail.replace("铁路电子客票", "铁路 电子\n客票") + "\n退票费:￥25.50").reason == "rail_fee"
+    # 普通发票、项目名里没有「铁路电子客票」：照常填
+    general = "电子发票（普通发票）\n*运输服务*退票费\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+    p = invoice.parse_text(general)
+    assert (p.amount, p.reason, p.category) == ("25.50", None, "amt_transport")
+    # 普通发票、项目名里有「铁路电子客票退票费」或整个标题（Codex 第 2、3 轮的复现）：也留空——宁可留空，不多报
+    for item in ("*运输服务*铁路电子客票退票费", "*运输服务*电子发票（铁路 电子客票）退票费"):
+        general = f"电子发票（普通发票）\n{item}\n价税合计（大写）贰拾伍圆伍角（小写）¥25.50"
+        p = invoice.parse_text(general)
+        assert (p.amount, p.reason, p.category) == (None, "rail_fee", "amt_transport"), item
+    # PR #22 Codex 第 4 轮复现：铁路标题排在 60 个字以后（票种认成普通），有退票费，大写金额和二维码都是 502：留空
+    no = "55555555555555555555"
+    late = (
+        f"发票号码：{no}\n"
+        + "购买方名称：测试购买方有限公司" * 4
+        + "\n电子发票（铁路电子客票）\n退票费:￥25.50\n"
+        + DAXIE_502
+    )
+    f = invoice.text_facts(late)
+    assert (f.kind, f.fee) == ("general", True)
+    qr = invoice.parse_qr(f"01,51,,{no},502.00,20261031,,AB12")
+    p = invoice.decide(f, [qr])
+    assert (p.amount, p.reason) == (None, "rail_fee")
+
+
 def test_only_one_source_not_filled(tmp_path):
     """只有一个金额来源 → 不填：只读到二维码（没文字层）；只有小写（没大写、没二维码）。"""
     p = _pdf(tmp_path, make_pdf(lines=[]))
