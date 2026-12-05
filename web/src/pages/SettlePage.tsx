@@ -377,11 +377,13 @@ function GenerateCard({ p }: { p: Preview }) {
   const tooLong = remark.trim().length > REMARK_MAX
   const pending = p.pending_entries
   const [askPending, setAskPending] = useState(false)
-  const run = (ack: boolean) => {
+  // 点「生成」那一刻页面上显示的列名：待补确认框开着时别处改了名，确认后仍按点的时候看到的生成（PR #19 Codex 第 3 轮）
+  const [shownLabel, setShownLabel] = useState(p.office_label)
+  const run = (ack: boolean, label: string) => {
     setAskPending(false)
     gen.mutate(
-      // 列名随生成请求一起发（只出车补单时没有这一列）
-      { id, remark: remark.trim(), ack, officeLabel: p.outputs.xlsx ? p.office_label : undefined },
+      // 列名随生成请求一起发（只出车补单时没有这一列），服务端在生成的事务里存下并用它
+      { id, remark: remark.trim(), ack, officeLabel: p.outputs.xlsx ? label : undefined },
       {
         onSuccess: (s) => {
           setId(newId())
@@ -393,8 +395,9 @@ function GenerateCard({ p }: { p: Preview }) {
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
     if (busy || tooLong || !p.can_generate) return
+    setShownLabel(p.office_label)
     if (pending.length) setAskPending(true)
-    else run(false)
+    else run(false, p.office_label)
   }
   const headerProblems = p.problems.filter((x) => x.code !== 'empty')
   const outputs = [p.outputs.xlsx ? '报销单.xlsx' : '', p.outputs.docx ? '车补报销单.docx' : ''].filter(Boolean)
@@ -481,7 +484,7 @@ function GenerateCard({ p }: { p: Preview }) {
             <DialogClose asChild>
               <Button variant="ghost">先去补</Button>
             </DialogClose>
-            <Button onClick={() => run(true)} data-testid="pending-confirm">
+            <Button onClick={() => run(true, shownLabel)} data-testid="pending-confirm">
               先不算，生成
             </Button>
           </DialogFooter>
