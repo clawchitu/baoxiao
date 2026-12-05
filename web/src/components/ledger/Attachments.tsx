@@ -13,7 +13,6 @@
 import { useEffect, useRef, useState, type DragEvent, type InputHTMLAttributes, type ReactNode, type Ref } from 'react'
 import {
   AMOUNT_FIELDS,
-  AMOUNT_LABELS,
   fileUrl,
   useDeleteAttachment,
   usePatchAttachment,
@@ -27,6 +26,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { defaultKind, isInvoiceDoc, isOfd } from '@/lib/defaultKind'
 import { FullViewer, type ViewerSource } from './FullViewer'
+import { OfficePencil } from '@/components/ledger/OfficeLabel'
+import { useAmountLabels } from '@/lib/officeLabel'
 import { parseAmount } from '@/lib/money'
 import { FALLBACK_CATEGORY, amountValue, editable, removable, rowPatch, type PendingFile, type RowSync, type UploadQueue } from '@/lib/uploadQueue'
 import { cn } from '@/lib/utils'
@@ -582,6 +583,8 @@ function AmountRow({
   children: ReactNode
 }) {
   const parsed = parseAmount(amount)
+  // 「办公费」按这一笔的结算月显示改过的名字（PR-Q）
+  const labels = useAmountLabels()
   const missing = kind === 'invoice' && !parsing && !amountValue(saved ?? amount)
   return (
     <div
@@ -591,19 +594,23 @@ function AmountRow({
     >
       {children}
       <div className="min-w-0 flex-1 space-y-2">
-        <select
-          aria-label="类别"
-          value={category}
-          disabled={disabled || parsing}
-          onChange={(ev) => onCategory(ev.target.value as AmountField)}
-          className="h-11 w-full rounded-lg border border-input bg-card px-2.5 text-[15px] outline-none focus-visible:border-primary"
-        >
-          {AMOUNT_FIELDS.map((f) => (
-            <option key={f} value={f}>
-              {AMOUNT_LABELS[f]}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center">
+          <select
+            aria-label="类别"
+            value={category}
+            disabled={disabled || parsing}
+            onChange={(ev) => onCategory(ev.target.value as AmountField)}
+            className="h-11 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[15px] outline-none focus-visible:border-primary"
+          >
+            {AMOUNT_FIELDS.map((f) => (
+              <option key={f} value={f}>
+                {labels[f]}
+              </option>
+            ))}
+          </select>
+          {/* 选的是「办公费」那一类：旁边也能改名（PR-Q Codex 建议 2）；没有按月的 Provider（车补导航截图）不显示 */}
+          {category === 'amt_office' && <OfficePencil disabled={disabled || parsing || undefined} />}
+        </div>
         <input
           aria-label="金额"
           inputMode="decimal"

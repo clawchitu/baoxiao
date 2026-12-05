@@ -6,6 +6,7 @@
 import { Fragment } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AMOUNT_FIELDS, useEntries, type Entry } from '@/api/ledger'
+import { useOfficeLabelOf } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { Chip, MonthPicker } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
@@ -31,6 +32,8 @@ export function EntriesTablePage() {
   const filter = (FILTERS.some((f) => f.value === params.get('filter')) ? params.get('filter') : 'all') as Filter
   const set = (patch: Record<string, string>) => setParams({ ...Object.fromEntries(params), ...patch }, { replace: true })
   const q = useEntries(month)
+  // 「办公费」那一列按这个月改过的名字（PR-Q，这里只显示，不放铅笔）
+  const officeLabel = useOfficeLabelOf(month)
   const keep = (e: Entry) => filter !== 'missing' || e.invoice_count === 0
   const today = todayShanghai()
 
@@ -78,7 +81,7 @@ export function EntriesTablePage() {
                     <Th>交通费</Th>
                     <Th>住宿费</Th>
                     <Th>招待费</Th>
-                    <Th>办公费</Th>
+                    <Th>{officeLabel}</Th>
                     <Th>发票</Th>
                     <Th>凭证</Th>
                     <Th />

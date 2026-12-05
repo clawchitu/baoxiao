@@ -1,10 +1,12 @@
 /** 记账页面共用的小块：分段切换、快捷选项、月份切换、统计小格、一笔记账的类别行。 */
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { AMOUNT_FIELDS, CATEGORY_SHORT, type Entry } from '@/api/ledger'
+import { AMOUNT_FIELDS, type Entry } from '@/api/ledger'
+import { useOfficeLabelOf } from '@/api/settle'
 import { Icon } from '@/components/Icons'
-import { addMonths, monthLabel } from '@/lib/dates'
+import { addMonths, monthLabel, monthOf } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
+import { categoryShort } from '@/lib/officeLabel'
 import { cn } from '@/lib/utils'
 
 /** 分段切换（设计稿 .seg） */
@@ -88,6 +90,8 @@ export function Stat({ label, value, className }: { label: string; value: ReactN
 /** 一笔记账按类别拆成几行（设计稿 .line）：「交通 售后 · 去程机票  680.00」，点进去改 */
 export function EntryLines({ entry, className }: { entry: Entry; className?: string }) {
   const cats = AMOUNT_FIELDS.filter((f) => !/^0+(\.0+)?$/.test(entry[f]))
+  // 「办公」按这一笔的结算月（日期所在的月）显示改过的名字（PR-Q，账本、行程详情只显示不放铅笔）
+  const short = categoryShort(useOfficeLabelOf(monthOf(entry.date)))
   return (
     <Link to={`/entries/${entry.id}`} className={cn('block hover:bg-muted/60', className)} aria-label={`改这笔：${entry.description || (entry.pending ? '待补' : entry.total)}`}>
       {entry.pending && (
@@ -102,7 +106,7 @@ export function EntryLines({ entry, className }: { entry: Entry; className?: str
       {cats.map((f) => (
         <div key={f} className="flex items-center justify-between gap-2 border-t border-[#f3f4f6] px-4 py-2.5 text-[15.5px]">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="flex-none rounded-md bg-[#f1f2f4] px-2 py-0.5 text-[12.5px] font-bold text-[#374151]">{CATEGORY_SHORT[f]}</span>
+            <span className="flex-none rounded-md bg-[#f1f2f4] px-2 py-0.5 text-[12.5px] font-bold text-[#374151]">{short[f]}</span>
             <span className="truncate">{entry.description || <span className="text-muted-foreground">（无摘要）</span>}</span>
             {entry.car_trip_id && <span className="flex-none rounded-md bg-[#fef3c7] px-1.5 text-xs font-semibold text-[#b45309]">来自车补</span>}
           </span>

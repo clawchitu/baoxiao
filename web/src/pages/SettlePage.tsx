@@ -11,11 +11,11 @@
  * - 有待补（没填金额）的记账：生成按钮上方黄色提示逐条列出、点进去补；点生成先弹确认框，确认后才带
  *   include_pending_ack 发（服务端不带就 409，不会悄悄漏掉）。
  */
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
 import { newId, pendingReasonText } from '@/api/ledger'
-import { useOfficeLabel, usePreview, useGenerate, type PendingEntry, type Preview, type SettleRow } from '@/api/settle'
+import { usePreview, useGenerate, type PendingEntry, type Preview, type SettleRow } from '@/api/settle'
 import { Icon } from '@/components/Icons'
 import { MonthPicker } from '@/components/ledger/Bits'
 import { WechatBar } from '@/components/settle/Bits'
@@ -25,7 +25,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog'
-import { FieldError, Input, Label } from '@/components/ui/input'
+import { Label } from '@/components/ui/input'
+import { OfficePencil } from '@/components/ledger/OfficeLabel'
+import { officeShort } from '@/lib/officeLabel'
 import { isMonth, monthLabel, monthOf, shortDate, todayShanghai } from '@/lib/dates'
 import { currentEnv } from '@/lib/env'
 import { formatDateTime } from '@/lib/format'
@@ -33,8 +35,6 @@ import { formatCell, formatMoney } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 const REMARK_MAX = 100
-const OFFICE_DEFAULT = '办公费'
-const OFFICE_LABEL_MAX = 8
 
 export function SettleRedirect() {
   return <Navigate to={`/settle/${monthOf(todayShanghai())}`} replace />
@@ -237,11 +237,6 @@ function MobileTable({ p }: { p: Preview }) {
   )
 }
 
-/** 手机窄表的列头都是两个字：没改名还是「办公」，改了名就照写 */
-function officeShort(label: string): string {
-  return label === OFFICE_DEFAULT ? '办公' : label
-}
-
 /** 手机窄表：0 写「-」，整数不带 .00 */
 function short(v: string): string {
   const s = formatCell(v)
@@ -359,55 +354,16 @@ function CarCard({ p }: { p: Preview }) {
 }
 
 /**
- * 「办公费」那一列这个月的名字（PR-O）：失焦或回车保存（让预览的列头跟上）；清空 = 回到「办公费」。只改这个月。
- * 状态放在生成卡片里：点「生成报销包」时把输入框的值随生成请求一起发，服务端在生成的事务里存下再用它（PR #19 Codex 第 3 轮）。
- * 保存期间输入框锁住，后面的编辑不会丢；预览刷新也不会重置正在填的值。
+ * 「办公费」那一列这个月的名字（PR-O）：和记一笔页一样是「名字 + 铅笔」（PR-Q），点铅笔改名，预览列头跟着变。
+ * 生成时把这里显示的名字随请求一起发，服务端在生成的事务里存下再用它（PR #19 Codex 第 3 轮）：看到的就是导出的。
  */
-function useOfficeLabelDraft(p: Preview) {
-  const [value, setValue] = useState(p.office_label)
-  const save = useOfficeLabel(p.month)
-  /** 失焦、回车：和最近一次预览返回的名字一样就不存 */
-  const commit = () => {
-    const v = value.trim() || OFFICE_DEFAULT
-    if (v === p.office_label) {
-      if (save.isError) save.reset() // 改回了预览里的名字：上次没存上的提示不再适用
-      return
-    }
-    save.mutate(v === OFFICE_DEFAULT ? '' : v, { onSuccess: () => setValue(v) })
-  }
-  return { value, setValue, save, commit }
-}
-
-/** genError：生成时服务端对列名的校验没过（422 fields 含 label），显示在框下面 */
-function OfficeLabelField({ draft, disabled, genError }: { draft: ReturnType<typeof useOfficeLabelDraft>; disabled: boolean; genError?: string }) {
-  const { value, setValue, save, commit } = draft
-  const error = save.isError ? errorMessage(save.error) : genError
-  const onBlur = () => commit()
-  // 在生成的表单里：回车只保存名字，不提交生成
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return
-    e.preventDefault()
-    commit()
-  }
+function OfficeLabelLine({ p, disabled }: { p: Preview; disabled: boolean }) {
   return (
-    <>
-      <Label htmlFor="office-label">「办公费」那一列的名称（只改这个月）</Label>
-      <Input
-        id="office-label"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={onBlur}
-        onKeyDown={onKeyDown}
-        disabled={disabled || save.isPending}
-        maxLength={OFFICE_LABEL_MAX + 4}
-        placeholder={OFFICE_DEFAULT}
-        aria-invalid={!!error || undefined}
-        aria-describedby={error ? 'office-label-error' : undefined}
-        data-testid="office-label"
-      />
-      <FieldError id="office-label-error" message={error} />
-      {!error && <CardHint className="mt-1">比如这个月是快递费，就改成「快递费」；导出的报销单表头跟着变。清空就是「办公费」。</CardHint>}
-    </>
+    <div className="mt-3.5 flex items-center text-[15px]" data-testid="office-label-line">
+      <span className="font-semibold text-[#374151]">「办公费」那一列：</span>
+      <b data-testid="office-label">{p.office_label}</b>
+      <OfficePencil month={p.month} label={p.office_label} disabled={disabled} />
+    </div>
   )
 }
 
@@ -417,16 +373,17 @@ function GenerateCard({ p }: { p: Preview }) {
   // 存档 id 由客户端生成：失败或响应丢了再点，用的还是它（服务端按 id 判重，不会多出一版）
   const [id, setId] = useState(newId)
   const gen = useGenerate(p.month)
-  const label = useOfficeLabelDraft(p)
   const busy = gen.isPending
   const tooLong = remark.trim().length > REMARK_MAX
   const pending = p.pending_entries
   const [askPending, setAskPending] = useState(false)
-  const run = (ack: boolean) => {
+  // 点「生成」那一刻页面上显示的列名：待补确认框开着时别处改了名，确认后仍按点的时候看到的生成（PR #19 Codex 第 3 轮）
+  const [shownLabel, setShownLabel] = useState(p.office_label)
+  const run = (ack: boolean, label: string) => {
     setAskPending(false)
     gen.mutate(
-      // 列名随生成请求一起发（只出车补单时没有这一列）
-      { id, remark: remark.trim(), ack, officeLabel: p.outputs.xlsx ? label.value : undefined },
+      // 列名随生成请求一起发（只出车补单时没有这一列），服务端在生成的事务里存下并用它
+      { id, remark: remark.trim(), ack, officeLabel: p.outputs.xlsx ? label : undefined },
       {
         onSuccess: (s) => {
           setId(newId())
@@ -438,10 +395,10 @@ function GenerateCard({ p }: { p: Preview }) {
   const onSubmit = (ev: FormEvent) => {
     ev.preventDefault()
     if (busy || tooLong || !p.can_generate) return
+    setShownLabel(p.office_label)
     if (pending.length) setAskPending(true)
-    else run(false)
+    else run(false, p.office_label)
   }
-  const labelError = isApiError(gen.error, 422) && gen.error.fields.includes('label') ? gen.error.message : undefined
   const headerProblems = p.problems.filter((x) => x.code !== 'empty')
   const outputs = [p.outputs.xlsx ? '报销单.xlsx' : '', p.outputs.docx ? '车补报销单.docx' : ''].filter(Boolean)
   return (
@@ -467,7 +424,7 @@ function GenerateCard({ p }: { p: Preview }) {
                 本月备注最多 {REMARK_MAX} 个字（现在 {remark.trim().length} 个）
               </p>
             )}
-            <OfficeLabelField draft={label} disabled={busy} genError={labelError} />
+            <OfficeLabelLine p={p} disabled={busy} />
           </>
         )}
         <CardHint className="mt-1.5">
@@ -503,7 +460,7 @@ function GenerateCard({ p }: { p: Preview }) {
             将按现在的 {p.totals.car_rate} 元/公里计算车补。
           </p>
         )}
-        {gen.isError && !labelError && (
+        {gen.isError && (
           <p role="alert" className="mt-3 text-[15px] text-destructive">
             {isApiError(gen.error, 409) && gen.error.code === 'busy' ? '这个月正在生成，请稍等几秒再到「历史月份」里看' : errorMessage(gen.error)}
           </p>
@@ -527,7 +484,7 @@ function GenerateCard({ p }: { p: Preview }) {
             <DialogClose asChild>
               <Button variant="ghost">先去补</Button>
             </DialogClose>
-            <Button onClick={() => run(true)} data-testid="pending-confirm">
+            <Button onClick={() => run(true, shownLabel)} data-testid="pending-confirm">
               先不算，生成
             </Button>
           </DialogFooter>

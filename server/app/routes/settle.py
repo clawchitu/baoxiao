@@ -3,7 +3,8 @@
 - `GET  /api/settle/{YYYY-MM}/preview`：预览（行、补贴算式、单据张数、合计、拆表提示、车补汇总、能不能生成）。
 - `POST /api/settle/{YYYY-MM}/generate {id, remark}`：生成一版存档。id 由客户端生成（同一个 id 重复提交返回
   已有那条，响应丢了再点不会多出一版）；同一个人同一个月同时只能有一次生成（advisory lock，第二个直接 409 busy）。
-- `PUT  /api/settle/{YYYY-MM}/office-label {label}`：「办公费」那一列这个月的显示名（PR-O；空 = 默认「办公费」）。
+- `GET  /api/settle/{YYYY-MM}/office-label`：「办公费」那一列这个月的显示名（PR-Q：记一笔页、账本按月显示用）。
+- `PUT  /api/settle/{YYYY-MM}/office-label {label}`：改这个月的显示名（PR-O；空 = 默认「办公费」）。
 - `GET  /api/settle/{YYYY-MM}/versions`：这个月的全部版本（新的在前）和「有改动」标记。
 - `GET  /api/settlements`：历史月份（每月最新一版）。
 - `GET  /api/settlements/{id}`：一版存档的详情和能下的文件。
@@ -56,6 +57,13 @@ def preview(month: str, user: Me) -> dict:
 
 class OfficeLabelIn(BaseModel):
     label: Str(100) = ""
+
+
+@router.get("/api/settle/{month}/office-label")
+def get_office_label(month: str, user: Me) -> dict:
+    m = _month(month)
+    with db.tx() as conn:
+        return {"month": m, "office_label": settlement.office_label(conn, user.id, m)}
 
 
 @router.put("/api/settle/{month}/office-label")

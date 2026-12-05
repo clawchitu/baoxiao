@@ -217,3 +217,14 @@ def test_generate_label_write_conflict_retries(user_a, monkeypatch):
     assert r.json()["header"]["office_label"] == "快递费" and len(calls) == 2
     assert preview_label(c) == "快递费"
     assert len(c.get("/api/settlements").json()["months"]) == 1
+
+
+def test_get_office_label_per_month_and_user(user_a, user_b):
+    """PR-Q：记一笔页、账本按这一笔的结算月取名字。"""
+    c = user_a.client
+    assert c.get(f"/api/settle/{MONTH}/office-label").json() == {"month": MONTH, "office_label": "办公费"}
+    assert put(c, "快递费").status_code == 200
+    assert c.get(f"/api/settle/{MONTH}/office-label").json()["office_label"] == "快递费"
+    assert c.get(f"/api/settle/{OTHER}/office-label").json()["office_label"] == "办公费"
+    assert user_b.client.get(f"/api/settle/{MONTH}/office-label").json()["office_label"] == "办公费"
+    assert c.get("/api/settle/2026-13/office-label").status_code == 422

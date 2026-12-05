@@ -173,7 +173,15 @@ test('结算：表头没填职务、电话时有车补不能生成，提示去�
   await page.screenshot({ path: `e2e-screenshots/${info.project.name}-settle-preview-car.png`, fullPage: true })
 })
 
-test('结算：「办公费」那一列按月改名，预览列头跟着变；清空回到「办公费」（PR-O）', async ({ page }, info) => {
+/** 点「办公费」旁边的铅笔，在小框里改名（PR-Q）。回车 = 保存 */
+async function rename(page: Page, label: string) {
+  await page.getByTestId('office-pencil').first().click()
+  const input = page.getByTestId('office-label-input')
+  await input.fill(label)
+  await input.press('Enter')
+}
+
+test('结算：「办公费」那一列点铅笔按月改名，预览列头跟着变；清空回到「办公费」；生成用的是页面上的名字（PR-O、PR-Q）', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
   await signUp(page, isMobile ? '13800000953' : '13800001053')
   const today = shanghaiToday()
@@ -182,39 +190,42 @@ test('结算：「办公费」那一列按月改名，预览列头跟着变；�
   await page.goto('/settle')
   const head = page.getByTestId(isMobile ? 'office-head-mobile' : 'office-head-wide')
   await expect(head).toHaveText(isMobile ? '办公' : '办公费')
-  const field = page.getByTestId('office-label')
-  await expect(field).toHaveValue('办公费')
+  const shown = page.getByTestId('office-label')
+  await expect(shown).toHaveText('办公费')
 
-  // 回车保存（不会提交生成），列头变成新名字
-  await field.fill('快递费')
-  await field.press('Enter')
+  // 回车保存（不会提交生成），小框关掉，列头变成新名字
+  await rename(page, '快递费')
+  await expect(page.getByTestId('office-label-input')).toHaveCount(0)
   await expect(head).toHaveText('快递费')
+  await expect(shown).toHaveText('快递费')
   await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
   await page.reload()
-  await expect(page.getByTestId('office-label')).toHaveValue('快递费')
+  await expect(shown).toHaveText('快递费')
   await expect(head).toHaveText('快递费')
 
-  // 不合规的名字：提示、不保存
-  await field.fill('交通费')
-  await field.blur()
+  // 不合规的名字：小框里提示、不保存、不关
+  await rename(page, '交通费')
   await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
+  await expect(page.getByTestId('office-label-input')).toBeVisible()
+  await page.getByRole('button', { name: '取消' }).click()
   await expect(head).toHaveText('快递费')
 
-  // 清空、失焦：回到默认
-  await field.fill('')
-  await field.blur()
+  // 清空：回到默认
+  await rename(page, '')
   await expect(head).toHaveText(isMobile ? '办公' : '办公费')
-  await expect(page.getByTestId('office-label')).toHaveValue('办公费')
+  await expect(shown).toHaveText('办公费')
 
-  // 填了不合规的名字直接点生成：存不上就不生成，提示留着（PR #19 Codex 第 1 轮）
-  await field.fill('交通费')
+  // 改名后马上点生成（预览还没刷新回来）：页面上和生成带的都已经是新名字，不会把旧名字写回去（PR-Q Codex 建议 1）
+  let releasePreview!: () => void
+  const held = new Promise<void>((r) => (releasePreview = r))
+  await page.route('**/api/settle/*/preview', async (route) => {
+    await held
+    await route.continue()
+  })
+  await rename(page, '运费')
+  await expect(shown).toHaveText('运费')
   await page.getByTestId('generate').click()
-  await expect(page.locator('#office-label-error')).toContainText('不能和「交通费」那一列同名')
-  await expect(page).toHaveURL(/\/settle(\/\d{4}-\d{2})?$/)
-
-  // 输入后直接点生成（失焦的保存和生成挨着发）：先等名字存好再生成，存档里用的是新名字
-  await field.fill('运费')
-  await page.getByTestId('generate').click()
+  releasePreview()
   await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
   const sid = page.url().split('/').at(-1)!
   const detail = await (await page.request.get(`/api/settlements/${sid}`)).json()
@@ -222,32 +233,32 @@ test('结算：「办公费」那一列按月改名，预览列头跟着变；�
   expect(detail.changed).toBe(false)
 })
 
-test('结算：改名的响应丢了（服务端其实存上了），改回原名再点生成，存档用的是输入框里的名字（PR #19 Codex 第 2 轮）', async ({ page }, info) => {
+test('结算：改名的响应丢了（服务端其实存上了）、关掉小框再点生成，存档用的是页面上显示的名字（PR #19 Codex 第 2 轮）', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
   await signUp(page, isMobile ? '13800000954' : '13800001054')
   const today = shanghaiToday()
   const r = await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_office: '23' } })
   expect(r.status()).toBe(201)
   await page.goto('/settle')
-  const field = page.getByTestId('office-label')
-  await expect(field).toHaveValue('办公费')
+  const shown = page.getByTestId('office-label')
+  await expect(shown).toHaveText('办公费')
 
   // 第一次 PUT 照常发到服务端、提交了，浏览器这边却收不到响应
   let lost = 0
   await page.route('**/office-label', async (route) => {
-    if (lost++ === 0) {
+    if (route.request().method() === 'PUT' && lost++ === 0) {
       await route.fetch()
       await route.abort('connectionreset')
     } else await route.continue()
   })
-  await field.fill('运费')
-  await field.blur()
+  await rename(page, '运费')
   await expect(page.locator('#office-label-error')).toBeVisible()
   const preview = await (await page.request.get(`/api/settle/${today.slice(0, 7)}/preview`)).json()
   expect(preview.office_label).toBe('运费') // 服务端已经是「运费」
 
-  // 页面上改回「办公费」直接点生成：生成前总是先存一次当前输入
-  await field.fill('办公费')
+  // 不改了、关掉小框：页面上还是「办公费」，生成时带的就是它（生成的事务里一起存下）
+  await page.getByRole('button', { name: '取消' }).click()
+  await expect(shown).toHaveText('办公费')
   await page.getByTestId('generate').click()
   await expect(page).toHaveURL(/\/settlements\/[0-9a-f-]{36}$/)
   const sid = page.url().split('/').at(-1)!
@@ -256,7 +267,7 @@ test('结算：改名的响应丢了（服务端其实存上了），改回原�
   expect(detail.changed).toBe(false)
 })
 
-test('结算：待补确认框开着时别处改了名，确认生成后存档用的仍是输入框里的名字（PR #19 Codex 第 3 轮）', async ({ page }, info) => {
+test('结算：待补确认框开着时别处改了名，确认生成后存档用的仍是点生成时页面上的名字（PR #19 Codex 第 3 轮）', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
   await signUp(page, isMobile ? '13800000955' : '13800001055')
   const today = shanghaiToday()
@@ -267,8 +278,8 @@ test('结算：待补确认框开着时别处改了名，确认生成后存档�
     expect(r.status()).toBe(201)
   }
   await page.goto('/settle')
-  const field = page.getByTestId('office-label')
-  await field.fill('快递费')
+  await rename(page, '快递费')
+  await expect(page.getByTestId('office-label')).toHaveText('快递费')
   await page.getByTestId('generate').click()
   await expect(page.getByTestId('pending-confirm')).toBeVisible()
   // 确认框开着时，别的页面把这个月的名字改了

@@ -4,7 +4,8 @@
  */
 import { Link } from 'react-router-dom'
 import type { Me } from '@/api/account'
-import { pendingReasonText, useSummary, type OngoingTrip } from '@/api/ledger'
+import { pendingReasonText, useSummary, type Entry, type OngoingTrip } from '@/api/ledger'
+import { useOfficeLabelOf } from '@/api/settle'
 import { Icon, type IconName } from '@/components/Icons'
 import { PendingTag, Stat } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
@@ -12,8 +13,9 @@ import { ErrorCard, Loading } from '@/components/States'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle } from '@/components/ui/card'
-import { dateRange, dayLabel, monthShort, shortDate } from '@/lib/dates'
+import { dateRange, dayLabel, monthOf, monthShort, shortDate } from '@/lib/dates'
 import { entryTitle } from '@/lib/entryText'
+import { categoryShort } from '@/lib/officeLabel'
 import { formatMoney, formatShort } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
@@ -85,7 +87,7 @@ export function HomePage({ me }: { me: Me }) {
                         <Icon name={e.mode === 'trip' ? 'plane' : 'shop'} />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <b className="block truncate text-base">{entryTitle(e)}</b>
+                        <EntryTitle e={e} />
                         <span className="block truncate text-[13.5px] text-muted-foreground">
                           {[shortDate(e.date), e.description, e.invoice_count ? `${e.invoice_count} 张发票` : '还没有发票'].filter(Boolean).join(' · ')}
                         </span>
@@ -170,4 +172,10 @@ function Quick({ to, icon, title, sub, gray, disabled }: { to?: string; icon: Ic
       {body}
     </Link>
   )
+}
+
+/** 最近记的一笔的标题：「办公」按这一笔的结算月显示改过的名字（PR-Q；首页只显示，不放铅笔，黄总 12/5「首页不用」） */
+function EntryTitle({ e }: { e: Entry }) {
+  const short = categoryShort(useOfficeLabelOf(monthOf(e.date)))
+  return <b className="block truncate text-base">{entryTitle(e, short)}</b>
 }
