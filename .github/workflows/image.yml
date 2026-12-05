@@ -34,7 +34,9 @@ jobs:
           jq -e '.services.app.networks.edge.ipv4_address == "172.30.0.4" and .services.app.mem_limit == "268435456" and .services.app.memswap_limit == "268435456" and (.services.app.ports // [] | length == 0)' /tmp/compose.json
           jq -e '(.services.migrate.networks | keys) == ["db"] and .services.migrate.networks.db.ipv4_address == null' /tmp/compose.json
       - name: 构建镜像
-        run: docker build -t local/baoxiao/app:${{ github.sha }} .
+        run: |
+          docker build -t local/baoxiao/app:${{ github.sha }} .
+          docker image ls local/baoxiao/app:${{ github.sha }}
       - name: 冒烟：起容器，/healthz 200，空闲内存 < 120 MB
         run: |
           docker run -d --name bx -p 8000:8000 --memory 256m --memory-swap 256m local/baoxiao/app:${{ github.sha }}
