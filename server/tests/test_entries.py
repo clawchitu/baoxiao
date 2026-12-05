@@ -185,7 +185,14 @@ def test_update_entry_changes_mode_and_amounts(user_a):
     e = trip_entry(c, trip["id"], amt_transport="100")
     r = c.put(
         f"/api/entries/{e['id']}",
-        json={"mode": "local", "client": "客户甲", "date": "2026-11-20", "amt_office": "8.8", "trip_id": trip["id"]},
+        json={
+            "mode": "local",
+            "client": "客户甲",
+            "date": "2026-11-20",
+            "amt_office": "8.8",
+            "trip_id": trip["id"],
+            "amount_mode": "manual",
+        },
     )
     assert r.status_code == 200
     js = r.json()
@@ -196,7 +203,8 @@ def test_update_entry_changes_mode_and_amounts(user_a):
         "0.00",
         "8.80",
     )
-    r = c.put(f"/api/entries/{e['id']}", json={"mode": "local", "client": "客户甲", "date": "2026-11-20"})
+    body = {"mode": "local", "client": "客户甲", "date": "2026-11-20", "amount_mode": "manual"}
+    r = c.put(f"/api/entries/{e['id']}", json=body)
     assert r.status_code == 200 and r.json()["pending"] is True
 
 

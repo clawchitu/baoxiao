@@ -264,7 +264,7 @@ def test_manual_entries_unchanged(user_a):
     assert r.status_code == 200 and r.json()["amount"] == "12.00"
     assert amounts(c, ent["id"])[4] == "50.00"
     assert c.patch(f"/api/attachments/{att['id']}", json={"kind": "other"}).status_code == 200
-    body = {"mode": "local", "client": "甲", "date": "2026-11-05", "amt_office": "7"}
+    body = {"mode": "local", "client": "甲", "date": "2026-11-05", "amt_office": "7", "amount_mode": "manual"}
     r = c.put(f"/api/entries/{ent['id']}", json=body)
     assert r.json()["total"] == "7.00"
     assert c.delete(f"/api/attachments/{att['id']}").status_code == 204

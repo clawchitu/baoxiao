@@ -109,3 +109,77 @@ test('票上的金额改动还在路上就关「自动计算」：先等它存�
   const js = (await (await page.request.get(`/api/entries/${saved.id}`)).json()) as { attachments: { amount: string }[] }
   expect(js.attachments[0].amount).toBe('310.00')
 })
+
+/** 把匹配的请求扣住，直到 release()；arrived 在请求到了时完成 */
+async function hold(page: Page, pattern: string, method: string) {
+  let release!: () => void
+  let arrived!: () => void
+  const held = new Promise<void>((r) => (release = r))
+  const came = new Promise<void>((r) => (arrived = r))
+  await page.route(pattern, async (route) => {
+    if (route.request().method() !== method) return route.continue()
+    arrived()
+    await held
+    await route.continue()
+  })
+  return { release, arrived: came }
+}
+
+test('点「这是发票」/「改回其他凭证」没存上就关「自动计算」：不让关；补存时整个附件面板锁住；拿不到最新的数也不让关（PR #20 Codex 第 2 轮）', async ({ page }, info) => {
+  const isMobile = info.project.name.startsWith('mobile')
+  await login(page, isMobile ? '13800001503' : '13800001603')
+  await page.goto('/new?mode=local')
+  await page.getByLabel('客户').fill('类型公司')
+  await page.getByTestId('pick-pdf').setInputFiles([LODGING])
+  await expect(page.getByTestId('save-entry')).toHaveText('保存 · 共 ¥285.15')
+  await page.getByTestId('save-entry').click()
+  await expect(page.getByRole('heading', { name: '账本' })).toBeVisible()
+  const saved = await entryOf(page, '类型公司')
+  await page.goto(`/entries/${saved.id}`)
+  const row = page.getByTestId('att-row')
+  const kindBtn = row.getByRole('button', { name: /点一下改成/ })
+  const toggle = page.getByTestId('auto-calc')
+  await expect(kindBtn).toHaveText('改回其他凭证')
+  const kindOnServer = async () => ((await (await page.request.get(`/api/entries/${saved.id}`)).json()) as { attachments: { kind: string }[] }).attachments[0].kind
+
+  // 改成凭证的 PATCH 500：关不掉，提示；服务端还是发票
+  await page.route('**/api/attachments/*', (route) => (route.request().method() === 'PATCH' ? route.fulfill({ status: 500, body: '' }) : route.continue()))
+  await kindBtn.click()
+  await expect(row).toContainText('没存上，请重试')
+  await toggle.click()
+  await expect(page.getByText(/没存上.*存好再关「自动计算」/)).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  expect(await kindOnServer()).toBe('invoice')
+  await page.unroute('**/api/attachments/*')
+
+  // 再关：先补存「改成凭证」；补存在路上时金额、类别、类型、删除、加附件、保存、开关都不能点
+  const h = await hold(page, '**/api/attachments/*', 'PATCH')
+  await toggle.click()
+  await h.arrived
+  await expect(row.getByLabel('金额', { exact: true })).toBeDisabled()
+  await expect(row.getByLabel('类别')).toBeDisabled()
+  await expect(kindBtn).toBeDisabled()
+  await expect(row.getByRole('button', { name: /^删除 / })).toBeDisabled()
+  await expect(page.getByTestId('pick-pdf')).toBeDisabled()
+  await expect(page.getByTestId(isMobile ? 'pick-album' : 'pick-desk')).toBeDisabled()
+  await expect(page.getByTestId('save-entry')).toBeDisabled()
+  await expect(toggle).toBeDisabled()
+  h.release()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(await kindOnServer()).toBe('other')
+  await page.unroute('**/api/attachments/*')
+
+  // 切回自动，再关：拿最新那份失败（500）就不关、提示，表单还在
+  await toggle.click()
+  await page.getByTestId('auto-calc-confirm').click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await page.route(`**/api/entries/${saved.id}`, (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 500, body: '' }) : route.continue()))
+  await toggle.click()
+  await expect(page.getByText(/没拿到最新的金额.*请再关一次「自动计算」/)).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByLabel('客户')).toHaveValue('类型公司')
+  await page.unroute(`**/api/entries/${saved.id}`)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(page.getByLabel('住宿费', { exact: true })).toHaveValue('285.15')
+})

@@ -8,6 +8,8 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from app import db, ledger
 
 from .conftest import assert_cross_user_404
@@ -29,8 +31,10 @@ MONTH = "2026-11"
 BASE = {"mode": "local", "client": "甲公司", "date": "2026-11-05"}
 
 
-def switch(c, entry_id, mode, **amts):
-    return c.put(f"/api/entries/{entry_id}", json={**BASE, "amount_mode": mode, **amts})
+def switch(c, entry_id, mode, base=None, **amts):
+    """切换：base_mode 不给就按库里现在的（页面刚打开）"""
+    base = base or detail(c, entry_id)["amount_mode"]
+    return c.put(f"/api/entries/{entry_id}", json={**BASE, "amount_mode": mode, "base_mode": base, **amts})
 
 
 def detail(c, entry_id):
@@ -100,7 +104,7 @@ def test_manual_with_uploading_rows_stays_pending(user_a):
     assert r.status_code == 200, r.text
     assert entry_state(c, ent["id"])[:4] == (1, True, "uploading", "30.00")
     # 带着没传完的切回自动：按票算（登记的 100 交通也算进去），仍是待补「没传完」
-    r = c.put(f"/api/entries/{ent['id']}", json={**BASE, "amount_mode": "attachments"})
+    r = c.put(f"/api/entries/{ent['id']}", json={**BASE, "amount_mode": "attachments", "base_mode": "manual"})
     assert entry_state(c, ent["id"])[:4] == (1, True, "uploading", "100.00")
 
 
@@ -148,7 +152,8 @@ def test_switch_while_uploading_concurrently_consistent(user_a):
     def toggle(mode):
         cl = new_client_for(user_a)
         barrier.wait()
-        return switch(cl, ent["id"], mode, amt_entertain="7").status_code
+        # 三个页面都是在自动模式下打开的：先到的那个切成功，后面按旧模式填的 409（不按旧页面覆盖）
+        return switch(cl, ent["id"], mode, base="attachments", amt_entertain="7").status_code
 
     def patch(att):
         cl = new_client_for(user_a)
@@ -160,16 +165,59 @@ def test_switch_while_uploading_concurrently_consistent(user_a):
         futs += [ex.submit(toggle, "manual"), ex.submit(toggle, "attachments"), ex.submit(toggle, "manual")]
         futs += [ex.submit(patch, first[0])]
         codes = [f.result() for f in futs]
-    assert codes == [201] * 5 + [200] * 4
+    assert codes[:5] == [201] * 5 and codes[8] == 200
+    assert set(codes[5:8]) <= {200, 409} and 200 in codes[5:8]
     assert count(db.attachments) == 7
     assert switch(c, ent["id"], "attachments").status_code == 200
     # 5 张交通 2 = 10；办公 3 + 1 = 4
     assert amounts(c, ent["id"]) == ("10.00", "0.00", "0.00", "4.00", "14.00")
 
 
-def test_put_without_mode_uses_mode_read_under_lock(user_a, monkeypatch):
-    """PR #20 Codex 必须修 2：不带 amount_mode 的 PUT 读到旧模式（自动）后、拿到行锁之前，
-    另一个请求切成手填 999 并提交了。这个 PUT 要按锁住后的模式（手填）存，不能写回自动、重算成 100。"""
+def test_put_checks_base_mode(user_a):
+    """PR #20 Codex 第 2 轮必须修 2：PUT 带页面打开时看到的模式（base_mode），和库里的不一样 409、什么都不写；
+    四项只在请求明确是 manual、base 对得上时写。"""
+    c = user_a.client
+    ent = new_entry(c)
+    put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="100")
+    eid = ent["id"]
+    assert switch(c, eid, "manual", amt_lodging="999").status_code == 200
+
+    stale = [
+        {"amount_mode": "attachments", "base_mode": "attachments"},  # 新前端：自动模式下打开的页面
+        {"amount_mode": "manual", "base_mode": "attachments"},  # 新前端：打开时是自动，刚关掉开关
+        {"amount_mode": "attachments"},  # 旧前端（PR-N）：带的是打开时的模式
+        {},  # 两个都不带：库里是手填，不拿空框覆盖
+    ]
+    for extra in stale:
+        r = c.put(f"/api/entries/{eid}", json={**BASE, "description": "不该写进去", **extra})
+        want = {"error": "mode_changed", "message": "这一笔刚在别处改过，请刷新后再改"}
+        assert r.status_code == 409 and r.json() == want, extra
+    js = detail(c, eid)
+    assert (js["amount_mode"], js["amt_lodging"], js["total"], js["description"]) == ("manual", "999.00", "999.00", "")
+
+    # base 对得上、没明确说 manual：四项不动，别的照改
+    r = c.put(f"/api/entries/{eid}", json={**BASE, "base_mode": "manual", "description": "只改摘要"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["total"], r.json()["description"]) == ("999.00", "只改摘要")
+    # 旧前端在手填的页面上改：amount_mode=manual 就是 base，四项照写
+    r = c.put(f"/api/entries/{eid}", json={**BASE, "amount_mode": "manual", "amt_office": "8"})
+    assert r.status_code == 200 and r.json()["total"] == "8.00", r.text
+
+    # 自动模式的那一笔：两个都不带的老请求照常改（四项本来就不看请求体）
+    auto = new_entry(c)
+    put_ok(c, auto["id"], img("b"), category="amt_office", amount="12")
+    r = c.put(f"/api/entries/{auto['id']}", json={**BASE, "description": "老脚本", "amt_office": "1"})
+    assert r.status_code == 200 and r.json()["total"] == "12.00", r.text
+
+
+@pytest.mark.parametrize(
+    "late_extra",
+    [{"amount_mode": "attachments", "base_mode": "attachments"}, {"amount_mode": "attachments"}, {}],
+    ids=["new-client", "old-client", "no-mode"],
+)
+def test_late_put_does_not_zero_manual_amounts(user_a, monkeypatch, late_extra):
+    """PR #20 Codex 第 2 轮必须修 2（按 Codex 的复现）：一个在自动模式下打开的页面发的 PUT（不带金额），
+    读到旧模式后、拿到行锁之前，另一个请求切成手填 999 并提交了。晚到的这个 409、什么都不写，999 留着。"""
     c = user_a.client
     ent = new_entry(c)
     put_ok(c, ent["id"], img("a"), category="amt_lodging", amount="100")
@@ -187,16 +235,17 @@ def test_put_without_mode_uses_mode_read_under_lock(user_a, monkeypatch):
 
     def late():
         cl = new_client_for(user_a)
-        body = {**BASE, "client": "晚到公司", "description": "晚到的", "amt_lodging": "999"}
+        # 不带金额：自动模式的页面四个框是空的
+        body = {**BASE, "client": "晚到公司", "description": "晚到的", **late_extra}
         out["r"] = cl.put(f"/api/entries/{ent['id']}", json=body)
 
     t = threading.Thread(target=late)
     t.start()
     assert in_clean.wait(10)
-    assert switch(c, ent["id"], "manual", amt_lodging="999").status_code == 200
+    assert switch(c, ent["id"], "manual", base="attachments", amt_lodging="999").status_code == 200
     other_done.set()
     t.join(10)
-    assert out["r"].status_code == 200, out["r"].text
+    assert out["r"].status_code == 409 and out["r"].json()["error"] == "mode_changed", out["r"].text
     js = detail(c, ent["id"])
-    got = (js["amount_mode"], js["amt_lodging"], js["total"], js["description"])
-    assert got == ("manual", "999.00", "999.00", "晚到的")
+    got = (js["amount_mode"], js["amt_lodging"], js["total"], js["client"], js["description"])
+    assert got == ("manual", "999.00", "999.00", "甲公司", "")

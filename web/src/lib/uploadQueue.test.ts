@@ -101,6 +101,13 @@ describe('rowPatch：已传的那张框里改过的，保存前补存（PR-N 自
   it('金额填得不对（12.345）不发，由页面拦住', () => {
     expect(rowPatch('12.345', 'amt_lodging', att)).toBeNull()
   })
+  it('点过的发票 / 凭证类型没存上也补（PR #20 Codex 第 2 轮）', () => {
+    const a = { amount: '285.15', category: 'amt_lodging' as const, kind: 'invoice' as const }
+    expect(rowPatch('285.15', 'amt_lodging', a, 'other')).toEqual({ kind: 'other' })
+    expect(rowPatch('285.15', 'amt_lodging', a, 'invoice')).toBeNull()
+    expect(rowPatch('285.15', 'amt_lodging', a, null)).toBeNull()
+    expect(rowPatch('300', 'amt_lodging', a, 'other')).toEqual({ kind: 'other', amount: '300.00', amount_source: 'manual' })
+  })
 })
 
 describe('uploadFailure：哪些没传上是重试也没用的', () => {

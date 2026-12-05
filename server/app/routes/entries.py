@@ -10,6 +10,10 @@
 - 「自动计算」开关（PR-P，黄总 12/5）：PUT 带 amount_mode 可以切换（过路费不能切）。切到 manual 按请求体里的四项存
   （前端先填上按票汇总的数），票照样计张数、查重、打包，没金额的票不让这一笔待补；切回 attachments 在同一个事务里
   按每张票重算。附件的类别和金额两种模式下都留着。
+  PUT 还要带 base_mode = 页面打开（或上次存好）时看到的模式（PR #20 Codex 第 2 轮）：锁住之后和库里的不一样，
+  说明这一笔刚在别处切过，返回 409、什么都不写（不然别处刚手填的四项会被这边的空框清零）。四项金额只在请求明确是
+  manual、而且 base 对得上时才写。旧前端不带 base_mode，带的 amount_mode 就是它打开时看到的模式，当 base 用；
+  两个都不带（更老的客户端、脚本）：库里是手填的返回 409，不按空框清零。
 """
 
 from __future__ import annotations
@@ -39,6 +43,10 @@ def car_toll_locked() -> ApiError:
     return ApiError(409, "car_toll", "这笔是车补的过路费，请回车补页修改")
 
 
+def mode_changed() -> ApiError:
+    return ApiError(409, "mode_changed", "这一笔刚在别处改过，请刷新后再改")
+
+
 class EntryFields(BaseModel):
     mode: Literal["trip", "local"]
     trip_id: Str(64) | None = None
@@ -53,6 +61,8 @@ class EntryFields(BaseModel):
     planned_attachments: list[atts.Planned] = []
     # 改一笔时：不带 = 不变；带了就切换（「自动计算」开关，PR-P）
     amount_mode: Literal["manual", "attachments"] | None = None
+    # 改一笔时：这个页面打开（或上次存好）时看到的模式，和锁住后库里的不一样就 409（PR #20 Codex 第 2 轮）
+    base_mode: Literal["manual", "attachments"] | None = None
 
 
 class EntryCreate(EntryFields):
@@ -220,10 +230,16 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
         locked = _get(conn, user.id, eid, lock=True)
         if locked.car_trip_id is not None:
             raise car_toll_locked()
-        # 模式按锁住之后的这一行定（PR #20 Codex 必须修 2）：不带 amount_mode 的请求不能按锁之前读到的旧模式
-        # 把别的请求刚切成的手填改回去
+        # 模式按锁住之后的这一行定（PR #20 Codex 第 1、2 轮）：请求是按哪个模式填的（base），
+        # 和库里的对不上就什么都不写。不然别处刚切成手填、填好的四项，会被这边按自动模式发来的空框清零
+        base = body.base_mode or body.amount_mode
+        if base is None and locked.amount_mode == "manual":
+            # 不知道是按什么填的：手填的金额不能拿空框覆盖
+            raise mode_changed()
+        if base is not None and base != locked.amount_mode:
+            raise mode_changed()
         mode = body.amount_mode or locked.amount_mode
-        if mode == "manual":
+        if mode == "manual" and body.amount_mode == "manual":
             values.update(_manual_amounts(body))
             # 手填：待补只看四个框（和没传完的附件），没金额的票不算（PR-P）
             values["unpriced_count"] = 0

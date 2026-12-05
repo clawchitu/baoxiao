@@ -79,15 +79,18 @@ export type RowSync = Map<string, RowHandle>
 /**
  * 已传的那张框里的和服务端存下的不一样时要补的 PATCH，只带变了的字段（不会拿旧类别把刚改的类别改回去，PR-N Opus 建议 2）；
  * 一样（或金额填得不对）返回 null。服务端这张还没有类别、又要记金额时，类别一起带上（有金额就得有类别）。
+ * kind：这一行上点过「这是发票」/「改回其他凭证」、想要的类型（没点过不带）；和服务端的不一样也补（PR #20 Codex 第 2 轮）。
  */
 export function rowPatch(
   amount: string,
   category: AmountField,
-  att: Pick<Attachment, 'amount' | 'category'>,
+  att: Pick<Attachment, 'amount' | 'category'> & { kind?: Attachment['kind'] },
+  kind?: 'invoice' | 'other' | null,
 ): AttachmentPatch | null {
   if (!parseAmount(amount).ok) return null
   const v = amountValue(amount)
   const p: AttachmentPatch = {}
+  if (kind && att.kind !== undefined && kind !== att.kind) p.kind = kind
   if (v !== (att.amount ?? '')) {
     p.amount = v
     if (v) p.amount_source = 'manual'

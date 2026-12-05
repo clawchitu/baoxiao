@@ -199,8 +199,13 @@ export interface EntryInput {
   amt_entertain: string
   amt_office: string
   description: string
-  /** 只在新建时有用（建好后不能改）；不带是 manual */
+  /** 新建时不带是 manual；改的时候带了就切换（「自动计算」开关，PR-P） */
   amount_mode?: AmountMode
+  /**
+   * 改的时候：这个页面打开（或上次存好）时看到的模式（PR #20 Codex 第 2 轮）。
+   * 服务端锁住后和库里的不一样就 409 mode_changed、什么都不写：别处刚切成手填的金额不会被这边的空框清零
+   */
+  base_mode?: AmountMode
   /** 这次要传的附件：和记账同一个事务登记（PR-N Codex 第 2 轮） */
   planned_attachments?: PlannedAttachment[]
 }
@@ -369,10 +374,22 @@ export function sameAsInput(e: Entry, body: EntryInput): boolean {
  * 上一次其实存上了（只是没收到响应）、用户又改了内容再点保存时，POST 会返回旧的那条：这时再 PUT 一次，存成现在的内容。
  */
 export async function saveEntry(id: string, existing: boolean, body: EntryInput): Promise<Entry> {
-  const put = () => api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body })
-  if (existing) return put()
+  const put = async (b: EntryInput) => {
+    try {
+      return await api<Entry>(`/entries/${encodeURIComponent(id)}`, { method: 'PUT', body: b })
+    } catch (e) {
+      // 上一次其实存上了（切了模式，只是没收到响应），重试时 base 还是旧的：库里已经是要存的样子就算存好了
+      if (e instanceof ApiError && e.status === 409 && e.code === 'mode_changed') {
+        const now = await api<Entry>(`/entries/${encodeURIComponent(id)}`).catch(() => null)
+        if (now && sameAsInput(now, b)) return now
+      }
+      throw e
+    }
+  }
+  if (existing) return put(body)
   const created = await api<Entry>('/entries', { method: 'POST', body: { ...body, id } })
-  return sameAsInput(created, body) ? created : put()
+  // 已经有这一笔（上次其实存上了）：按刚拿到的那份的模式改
+  return sameAsInput(created, body) ? created : put({ ...body, base_mode: created.amount_mode })
 }
 
 export function useSaveEntry(id: string, existing: boolean) {

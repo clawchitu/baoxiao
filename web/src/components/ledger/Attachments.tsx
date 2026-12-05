@@ -41,6 +41,7 @@ export function AttachmentPanel({
   onAdded,
   inlineRetry = true,
   disabled = false,
+  frozen = false,
   onInvoiceDocs,
   onRemoved,
   priced = false,
@@ -48,6 +49,8 @@ export function AttachmentPanel({
   notes,
   rows,
 }: {
+  /** 整个面板只能看（「自动计算」正在切换，PR #20 Codex 第 2 轮）：连发票 / 凭证切换、删附件也不能点 */
+  frozen?: boolean
   /** 删除确认框里多加的一句（「自动计算」关着：手填的金额不会跟着变） */
   deleteNote?: string
   /** 已传的那几行登记在这里：页面保存前查有没有填错的金额、等还没存完的改动（PR-N 自审建议 1、2） */
@@ -116,11 +119,12 @@ export function AttachmentPanel({
         src: p.preview,
         kind: a.kind,
         pending: p,
+        locked: frozen,
         onRemove: removable(p) ? () => removeQueued(p) : undefined,
       }
     if (a.status === 'uploading')
       // 别的标签页正在传、或上次关掉页面没传完的：没有文件，只能删掉（或在那边传完）
-      return { onOpen: setViewing, name: a.orig_name, pdf: isInvoiceDoc(a), ofd: isOfd(a), kind: a.kind, unfinished: true, onRemove: () => setToDelete(a) }
+      return { onOpen: setViewing, name: a.orig_name, pdf: isInvoiceDoc(a), ofd: isOfd(a), kind: a.kind, unfinished: true, locked: frozen, onRemove: () => setToDelete(a) }
     return {
       onOpen: setViewing,
       name: a.orig_name,
@@ -129,6 +133,7 @@ export function AttachmentPanel({
       src: isInvoiceDoc(a) ? undefined : fileUrl(a.id),
       href: fileUrl(a.id),
       kind: a.kind,
+      locked: frozen,
       onRemove: () => setToDelete(a),
     }
   }
@@ -185,7 +190,7 @@ export function AttachmentPanel({
       {priced && (attachments.length > 0 || queue.items.length > 0) && (
         <div className="mt-3 space-y-2.5" data-testid="att-rows">
           {attachments.map((a) => (
-            <SavedRow key={a.id} att={a} notes={notes?.(a.id)} disabled={disabled} rows={rows} thumb={thumbOf(a)} />
+            <SavedRow key={a.id} att={a} notes={notes?.(a.id)} disabled={disabled || frozen} rows={rows} thumb={thumbOf(a)} />
           ))}
           {local.map((p) => (
             <AmountRow
@@ -194,7 +199,7 @@ export function AttachmentPanel({
               category={p.category}
               amount={p.amount}
               parsing={p.status === 'parsing'}
-              disabled={disabled || !editable(p)}
+              disabled={disabled || frozen || !editable(p)}
               notes={notes?.(p.attId)}
               onCategory={(category) => queue.setFields(p.key, { category })}
               onAmount={(amount) => queue.setFields(p.key, { amount, amountSource: 'manual' })}
@@ -208,6 +213,7 @@ export function AttachmentPanel({
                 kind={p.kind}
                 pending={p}
                 onToggle={editable(p) ? () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice') : undefined}
+                locked={frozen}
                 onRemove={removable(p) ? () => removeQueued(p) : undefined}
               />
             </AmountRow>
@@ -235,6 +241,7 @@ export function AttachmentPanel({
               kind={p.kind}
               pending={p}
               onToggle={editable(p) ? () => queue.setKind(p.key, p.kind === 'invoice' ? 'other' : 'invoice') : undefined}
+              locked={frozen}
               onRemove={removable(p) ? () => removeQueued(p) : undefined}
             />
           ))}
@@ -426,23 +433,29 @@ function SavedRow({
   // 排队中 / 在路上的 PATCH 条数：render 用 state，保存和离开时（事件里）读 ref
   const [sendingN, setSendingN] = useState(0)
   const inflight = useRef(0)
-  const [shown, setShown] = useState({ amount: att.amount, category: att.category })
-  if (shown.amount !== att.amount || shown.category !== att.category) {
-    setShown({ amount: att.amount, category: att.category })
+  // 点过「这是发票」/「改回其他凭证」想要的类型（没点过 = 跟服务端）：PATCH 没存上时补存、关「自动计算」前等它（PR #20 Codex 第 2 轮）
+  const [wantKind, setWantKind] = useState<'invoice' | 'other' | null>(null)
+  const [shown, setShown] = useState({ amount: att.amount, category: att.category, kind: att.kind })
+  if (shown.amount !== att.amount || shown.category !== att.category || shown.kind !== att.kind) {
+    setShown({ amount: att.amount, category: att.category, kind: att.kind })
+    // 类型：和类别一样，别处改了、这边没有排队的 PATCH 时跟服务端
+    if (shown.kind !== att.kind && sendingN === 0) setWantKind(null)
     // 类别：还有排队的 PATCH 时以本地（最新选的）为准，等它们都发完再跟服务端
     if (shown.category !== att.category && sendingN === 0) setCategory(att.category ?? FALLBACK_CATEGORY)
     // 金额：只在框没在输入、也没有没存的改动（框里的就是上次服务端的、或已经和这次的一样）时跟着换
     const untouched = amount === (shown.amount ?? '') || amountValue(amount) === (att.amount ?? '')
     if (shown.amount !== att.amount && !focused && untouched) setAmount(att.amount ?? '')
   }
-  const kind = att.kind === 'nav' ? 'other' : att.kind
+  const kind = wantKind ?? (att.kind === 'nav' ? 'other' : att.kind)
 
   // 最新的框里内容和服务端那份（保存、离开时从页面调，读这里）
-  const latest = useRef({ amount, category, att })
+  const latest = useRef({ amount, category, att, wantKind })
   useEffect(() => {
-    latest.current = { amount, category, att }
+    latest.current = { amount, category, att, wantKind }
   })
   const chain = useRef<Promise<unknown>>(Promise.resolve())
+  // 没存上的那些字段（后面又存上了同一个字段的去掉）：flush 时一起补，补不上往上报，不吞掉（PR #20 Codex 第 2 轮必须修 3）
+  const unsaved = useRef<AttachmentPatch>({})
   const send = (body: AttachmentPatch): Promise<unknown> => {
     inflight.current += 1
     setSendingN((n) => n + 1)
@@ -455,7 +468,18 @@ function SavedRow({
       inflight.current -= 1
       setSendingN((n) => n - 1)
     }
-    p.then(done, done)
+    p.then(
+      () => {
+        const rest = { ...unsaved.current }
+        for (const k of Object.keys(body) as (keyof AttachmentPatch)[]) delete rest[k]
+        unsaved.current = rest
+        done()
+      },
+      () => {
+        unsaved.current = { ...unsaved.current, ...body }
+        done()
+      },
+    )
     return p
   }
   const sendRef = useRef(send)
@@ -467,15 +491,24 @@ function SavedRow({
     rows.set(att.id, {
       invalid: () => !parseAmount(latest.current.amount).ok,
       dirty: () => {
-        const { amount: a, category: c, att: server } = latest.current
-        return inflight.current > 0 || !parseAmount(a).ok || rowPatch(a, c, server) !== null
+        const { amount: a, category: c, att: server, wantKind: k } = latest.current
+        return inflight.current > 0 || Object.keys(unsaved.current).length > 0 || !parseAmount(a).ok || rowPatch(a, c, server, k) !== null
       },
+      // 等在路上的 PATCH 都回来；其中没存上的（类型、类别、金额）和框里还没存的一起再存一次，存不上抛错
       flush: async () => {
         while (inflight.current > 0) await chain.current.catch(() => undefined)
-        const { amount: a, category: c, att: server } = latest.current
+        const { amount: a, category: c, att: server, wantKind: k } = latest.current
         if (!parseAmount(a).ok) throw new Error('金额填得不对')
-        const body = rowPatch(a, c, server)
-        if (body) await sendRef.current(body)
+        // 没存上的那几个字段按现在想要的值补（不拿当时那次的旧值），服务端那份可能还没刷新到，所以不看它是不是已经一样
+        const body: AttachmentPatch = { ...rowPatch(a, c, server, k) }
+        const miss = unsaved.current
+        if (miss.kind && !body.kind) body.kind = k ?? miss.kind
+        if (miss.category && !body.category) body.category = c
+        if (miss.amount !== undefined && body.amount === undefined) {
+          body.amount = amountValue(a)
+          if (body.amount) body.amount_source = 'manual'
+        }
+        if (Object.keys(body).length) await sendRef.current(body)
       },
     })
     return () => {
@@ -483,7 +516,11 @@ function SavedRow({
     }
   }, [rows, att.id])
 
-  const toggle = () => void send({ kind: att.kind === 'invoice' ? 'other' : 'invoice' }).catch(() => undefined)
+  const toggle = () => {
+    const next = kind === 'invoice' ? 'other' : 'invoice'
+    setWantKind(next)
+    void send({ kind: next }).catch(() => undefined)
+  }
   const commit = () => {
     setFocused(false)
     const body = rowPatch(amount, category, att)
@@ -506,7 +543,7 @@ function SavedRow({
       onFocus={() => setFocused(true)}
       onCommit={commit}
     >
-      <Thumb {...thumb} busy={sendingN > 0} onToggle={toggle} />
+      <Thumb {...thumb} kind={att.kind === 'nav' ? 'nav' : kind} busy={sendingN > 0} onToggle={toggle} />
     </AmountRow>
   )
 }
@@ -629,6 +666,8 @@ function PickButton({
 }
 
 type ThumbProps = {
+  /** 只能看：类型切换、删除都不能点 */
+  locked?: boolean
   name: string
   pdf: boolean
   ofd?: boolean
@@ -654,6 +693,7 @@ function Thumb({
   pending,
   unfinished,
   busy,
+  locked = false,
   onToggle,
   onRemove,
   onOpen,
@@ -708,8 +748,9 @@ function Thumb({
         <button
           type="button"
           aria-label={`删除 ${name || '附件'}`}
+          disabled={locked}
           onClick={onRemove}
-          className="absolute -right-2 -top-2 flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-xs"
+          className="absolute -right-2 -top-2 flex size-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground shadow-xs disabled:opacity-50"
         >
           <Icon name="x" size={14} />
         </button>
@@ -721,7 +762,7 @@ function Thumb({
       ) : (
         <button
           type="button"
-          disabled={!onToggle || busy}
+          disabled={!onToggle || busy || locked}
           onClick={onToggle}
           aria-label={`${KIND_LABEL[kind]}，点一下改成${KIND_LABEL[kind === 'invoice' ? 'other' : 'invoice']}`}
           data-kind={kind}

@@ -130,7 +130,7 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   // 7. 改一笔账 → 有改动；重新生成（新一版）
   const put = await page.request.put(`/api/entries/${local.id}`, {
     headers: W,
-    data: { mode: 'local', client: '无锡测试公司', date: today, amt_entertain: '210', amt_transport: '', amt_lodging: '', amt_office: '', description: '' },
+    data: { mode: 'local', client: '无锡测试公司', date: today, amt_entertain: '210', amt_transport: '', amt_lodging: '', amt_office: '', description: '', amount_mode: 'manual' },
   })
   expect(put.status()).toBe(200)
   await page.reload()

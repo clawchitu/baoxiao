@@ -36,6 +36,7 @@ import {
   useSuggest,
   useTrips,
   type AmountField,
+  type AmountMode,
   type EntryDetail,
   type EntryInput,
   type InvoiceParse,
@@ -112,7 +113,8 @@ export function EditEntryPage() {
   const entry = useEntry(id)
   const trips = useTrips()
   if (entry.isPending || trips.isPending) return <Loading />
-  if (entry.isError || trips.isError)
+  // 已经有数据、只是刷新失败（比如关「自动计算」前拿最新的那份）：表单留着，不能把正在改的内容换成出错页
+  if (!entry.data || !trips.data)
     return (
       <>
         <PageHeader title="改一笔" back="/ledger" />
@@ -161,6 +163,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   const [delOpen, setDelOpen] = useState(false)
   const save = useSaveEntry(entryId, saved)
   const readOnly = !!existing?.car_trip_id
+  // 这个页面打开（或上次存好）时这一笔的模式：PUT 带上，服务端和库里的对一下，别处刚切过就 409（PR #20 Codex 第 2 轮）
+  const baseMode = useRef<AmountMode | undefined>(existing?.amount_mode)
   // 按票汇总（「自动计算」开着）；过路费总是手填。
   const priced = draft.auto && !readOnly
   // 附件的类别和金额：开关关着也照记（不计入，切回自动时按它们算），过路费不记
@@ -210,7 +214,13 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       // 按存好之后服务端的那份算（rows 的改动刚存上，页面上的 server 可能还是旧的）
       let fresh = server
       if (saved) {
-        await qc.refetchQueries({ queryKey: keys.entry(entryId) })
+        // 拿不到最新的那份就不关：按旧的数填四个框会填错（PR #20 Opus 建议）
+        try {
+          await qc.refetchQueries({ queryKey: keys.entry(entryId) }, { throwOnError: true })
+        } catch (e) {
+          toast.error(`没拿到最新的金额（${errorMessage(e)}），请再关一次「自动计算」`)
+          return
+        }
         fresh = qc.getQueryData<EntryDetail>(keys.entry(entryId)) ?? server
       }
       const onServer = new Set((fresh?.attachments ?? []).map((a) => a.id))
@@ -255,6 +265,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
       ...(Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, priced ? '' : (parsed[f] as { value: string }).value])) as Record<AmountField, string>),
       description: draft.description.trim(),
       amount_mode: priced ? 'attachments' : 'manual',
+      base_mode: baseMode.current,
     }
   }
 
@@ -268,7 +279,8 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   }
 
   const parsing = queue.items.some((x) => x.status === 'parsing')
-  const busy = working || save.isPending || queue.items.some((x) => x.status === 'uploading')
+  // 正在关「自动计算」（等每张票的改动存完、拿最新的数）也算：表单、附件面板、保存都锁住（PR #20 Codex 第 2 轮必须修 1）
+  const busy = working || switching || save.isPending || queue.items.some((x) => x.status === 'uploading')
 
   // 电子发票识别结果，按附件 id；同一笔里重复、去掉了的提示
   const [parses, setParses] = useState<Record<string, Parsed>>({})
@@ -388,6 +400,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     queue.setPlanState(planKeys, 'planning')
     save.mutate(toPlan.length ? { ...input, planned_attachments: toPlan.map((x) => plannedOf(x, !readOnly)) } : input, {
       onSuccess: async (entry) => {
+        baseMode.current = entry.amount_mode
         queue.setPlanState(planKeys, 'planned')
         setSaved(true)
         setSavedInput(input)
@@ -417,7 +430,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
     if (!input) return null
     if (savedInput && sameInputs(input, savedInput)) return (await flushRows()) ? input : null
     try {
-      await save.mutateAsync(input)
+      baseMode.current = (await save.mutateAsync(input)).amount_mode
     } catch (e) {
       if (isApiError(e, 422) && e.fields.length) setErrors({ [errorField(e.fields, priced)]: e.message })
       return null
@@ -573,6 +586,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
           entryId={saved ? entryId : undefined}
           inlineRetry={!afterSave}
           disabled={busy}
+          frozen={switching}
           onInvoiceDocs={onInvoiceDocs}
           onRemoved={onRemoved}
           priced={priced}
@@ -598,8 +612,10 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
 
         <div className="h-4" />
         {save.isError && !isApiError(save.error, 422) && (
-          <p role="alert" className="mb-2 text-sm text-destructive">
-            {errorMessage(save.error)}，点保存重试（不会记成两笔）
+          <p role="alert" className="mb-2 text-sm text-destructive" data-testid="save-error">
+            {/* 别处刚切过「自动计算」（mode_changed）：重试也一样，要刷新 */}
+            {errorMessage(save.error)}
+            {isApiError(save.error, 409) && save.error.code === 'mode_changed' ? '' : '，点保存重试（不会记成两笔）'}
           </p>
         )}
         {afterSave ? (

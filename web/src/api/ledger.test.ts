@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { saveEntry, sameAsInput, sameInputs, sameTrip, type Entry, type EntryInput } from './ledger'
 
 const entry: Entry = {
   id: 'e1',
@@ -85,5 +85,43 @@ describe('sameTrip：POST 拿回的是不是这次要存的行程', () => {
   it('返回日留空等于出发日、地点去空格', () => {
     expect(sameTrip(t, { region: ' 南京 ', start_date: '2026-11-10', end_date: null })).toBe(true)
     expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: '2026-11-11' })).toBe(false)
+  })
+})
+
+describe('saveEntry 带 base_mode（PR #20 Codex 第 2 轮）', () => {
+  const calls: { method: string; url: string; body: unknown }[] = []
+  const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+  const stub = (answers: Response[]) => {
+    calls.length = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ method: init.method ?? 'GET', url, body: init.body ? JSON.parse(init.body as string) : undefined })
+        return answers.shift()!
+      }),
+    )
+  }
+  afterEach(() => vi.unstubAllGlobals())
+  const conflict = { error: 'mode_changed', message: '这一笔刚在别处改过，请刷新后再改' }
+  const manual = { ...input, amount_mode: 'manual' as const, base_mode: 'attachments' as const }
+  const saved = { ...entry, description: '售后' }
+
+  it('上次其实切好了（没收到响应），重试 409：库里已经是要存的样子就算存好', async () => {
+    stub([reply(409, conflict), reply(200, saved)])
+    await expect(saveEntry('e1', true, manual)).resolves.toMatchObject({ id: 'e1', amount_mode: 'manual' })
+    expect(calls.map((c) => c.method)).toEqual(['PUT', 'GET'])
+    expect(calls[0].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments' })
+  })
+
+  it('别处改过、和要存的不一样：照旧报错，不覆盖', async () => {
+    stub([reply(409, conflict), reply(200, { ...saved, amt_transport: '999.00' })])
+    await expect(saveEntry('e1', true, manual)).rejects.toMatchObject({ status: 409, code: 'mode_changed' })
+  })
+
+  it('POST 拿回的是已有的那一笔：按它的模式 PUT', async () => {
+    stub([reply(200, { ...saved, amount_mode: 'attachments', description: '旧的' }), reply(200, saved)])
+    await saveEntry('e1', false, { ...input, amount_mode: 'manual' })
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'PUT'])
+    expect(calls[1].body).toMatchObject({ amount_mode: 'manual', base_mode: 'attachments' })
   })
 })
