@@ -300,19 +300,24 @@ function shareFile(file: File): Promise<void> {
 /** 独立窗口里的「保存」按钮：点了弹分享面板；没取好就说怎么办，不去开下载链接（那边是空白页） */
 function SaveButton({ state, kind, testId, onSaved, children }: { state: ShareState | undefined; kind: 'primary' | 'ghost'; testId: string; onSaved: () => void; children: ReactNode }) {
   const [err, setErr] = useState<string | null>(null)
+  // 分享面板开着时不让再点：iOS 会拒绝第二次 share（InvalidStateError），别把这个当失败报出来
+  const [sharing, setSharing] = useState(false)
   const loading = state?.status === 'loading'
   const onClick = () => {
     setErr(null)
     if (!state || state.status === 'none') return setErr(NOT_READY)
-    if (state.status !== 'ready') return
-    shareFile(state.file).then(onSaved, (e: unknown) => {
-      if (e instanceof DOMException && e.name === 'AbortError') return // 用户自己取消
-      setErr(`没能打开分享。${NOT_READY.slice(NOT_READY.indexOf('请'))}`)
-    })
+    if (state.status !== 'ready' || sharing) return
+    setSharing(true)
+    shareFile(state.file)
+      .then(onSaved, (e: unknown) => {
+        if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'InvalidStateError')) return // 用户自己取消 / 面板已经开着
+        setErr(`没能打开分享。${NOT_READY.slice(NOT_READY.indexOf('请'))}`)
+      })
+      .finally(() => setSharing(false))
   }
   return (
     <div>
-      <button type="button" onClick={onClick} disabled={loading} aria-busy={loading || undefined} className={cn(btn(kind), loading && 'opacity-60')} data-testid={testId}>
+      <button type="button" onClick={onClick} disabled={loading || sharing} aria-busy={loading || undefined} className={cn(btn(kind), loading && 'opacity-60')} data-testid={testId}>
         {children}
         {loading ? '（准备中…）' : ''}
       </button>

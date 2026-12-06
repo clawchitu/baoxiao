@@ -109,6 +109,8 @@ test('加到主屏的独立窗口能分享文件：按钮都是「保存」，�
   page.on('request', (r) => {
     if (r.method() === 'POST' && r.url().includes('/link')) linkCalls.push(r.url())
   })
+  const popups: string[] = []
+  page.on('popup', (p) => popups.push(p.url()))
   await page.goto(`/settlements/${s.id}`)
   const zip = page.getByTestId('download-zip')
   const xlsx = page.getByTestId('download-xlsx')
@@ -135,6 +137,17 @@ test('加到主屏的独立窗口能分享文件：按钮都是「保存」，�
   await page.evaluate(() => ((window as unknown as { __shareFail: boolean }).__shareFail = true))
   await zip.click()
   await expect(page.getByRole('alert').filter({ hasText: '没能打开分享' })).toContainText('复制下载链接')
+
+  // 预取失败（比如网络断了）：点 xlsx 只提示用复制链接，不分享、不开新窗口
+  await page.route(/\/api\/settlements\/[^/]+\/download\?file=xlsx/, (r) => r.fulfill({ status: 500, body: 'x' }))
+  await page.reload()
+  await expect(zip).toHaveText('保存报销包 zip')
+  await expect(xlsx).toBeEnabled()
+  await xlsx.click()
+  await expect(page.getByRole('alert').filter({ hasText: '没取到' })).toContainText('粘贴到 Safari')
+  expect(await page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared.length)).toBe(0)
+  expect(popups).toEqual([])
+  expect(linkCalls).toEqual([])
 })
 
 

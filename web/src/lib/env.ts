@@ -65,6 +65,8 @@ export const SHARE_PREFETCH_MAX = 40 * 1024 * 1024
 /** 下载之后给的提示；电脑和微信不给 */
 export function afterDownloadHint(env: Env): string | null {
   if (env.wechat || env.platform === 'desktop') return null
+  // 不能分享文件的老系统才会在独立窗口里点下载链接（见 SettleResultPage）：那边多半是空白页
+  if (env.standalone) return '如果打开的是空白页，就关掉它，点「复制下载链接」，粘贴到 Safari 里打开下载。'
   if (env.ios) return '弹出「要下载…吗」时点「下载」，文件就存到「文件」App → 下载；zip 在「文件」里点一下就能解压。'
   if (env.vendorBrowser) return '如果找不到文件，到浏览器的「下载管理」里找。'
   return '文件在「下载」文件夹里；找不到就到浏览器的「下载管理」里看看。'

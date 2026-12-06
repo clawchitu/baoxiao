@@ -31,6 +31,8 @@ describe('detectEnv', () => {
     expect(detectEnv(UA.iosSafari).standalone).toBe(false)
     expect(detectEnv(UA.iosSafari, { standalone: true }).standalone).toBe(true)
     expect(afterDownloadHint(detectEnv(UA.iosSafari))).toContain('「文件」App → 下载')
+    expect(afterDownloadHint(detectEnv(UA.iosSafari))).not.toContain('已存到')
+    expect(afterDownloadHint(detectEnv(UA.iosSafari, { standalone: true }))).toContain('复制下载链接')
   })
   it('iPadOS 报 Macintosh：按触点数认成 iOS', () => {
     expect(detectEnv(UA.ipad, { maxTouchPoints: 5 }).platform).toBe('ios')
