@@ -98,7 +98,7 @@ test('加到主屏的独立窗口能分享文件：按钮都是「保存」，�
       },
     })
   })
-  await signUp(page, phoneFor(info.project.name, 5))
+  await signUp(page, phoneFor(info.project.name, 10))
   const today = shanghaiToday()
   const month = today.slice(0, 7)
   await localEntry(page, today)
