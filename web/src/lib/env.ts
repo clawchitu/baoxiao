@@ -1,7 +1,8 @@
 /*
  * 下载、分享按环境走不同的路（design.md 第 10 节、plan.md L3、O9）：
  * - 微信（/MicroMessenger/i）：拦文件下载、不能分享文件 → 顶部黄条，突出「复制下载链接」和单独下载 xlsx / docx；
- * - iOS：下载后提示「已存到『文件』App → 下载」；加到主屏的独立窗口另外标出来（真机记录实际行为）；
+ * - iOS Safari：点了先弹「要下载…吗」，点「下载」才存到「文件」App → 下载（模拟器实测），提示照这个说，不说「已存到」；
+ *   加到主屏的独立窗口里链接下载存不下来，结果页改成分享（见 SettleResultPage）；
  * - 国产浏览器：下载后提示去「下载管理」里找；
  * - 电脑浏览器：只显示下载和单独下载。
  * 只做判断，不逐个适配（O9）；「复制下载链接」在所有手机环境里都留着兜底。
@@ -64,7 +65,9 @@ export const SHARE_PREFETCH_MAX = 40 * 1024 * 1024
 /** 下载之后给的提示；电脑和微信不给 */
 export function afterDownloadHint(env: Env): string | null {
   if (env.wechat || env.platform === 'desktop') return null
-  if (env.ios) return '已存到「文件」App → 下载；zip 在「文件」里点一下就能解压。'
+  // 不能分享文件的老系统才会在独立窗口里点下载链接（见 SettleResultPage）：那边多半是空白页
+  if (env.standalone) return '如果打开的是空白页，就关掉它，点「复制下载链接」，粘贴到 Safari 里打开下载。'
+  if (env.ios) return '弹出「要下载…吗」时点「下载」，文件就存到「文件」App → 下载；zip 在「文件」里点一下就能解压。'
   if (env.vendorBrowser) return '如果找不到文件，到浏览器的「下载管理」里找。'
   return '文件在「下载」文件夹里；找不到就到浏览器的「下载管理」里看看。'
 }

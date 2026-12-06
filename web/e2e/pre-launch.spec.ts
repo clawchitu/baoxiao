@@ -1,7 +1,8 @@
 /*
  * 上线前两处修复（PR-E）：
  * - iOS 加到主屏的独立窗口：结果页的下载按钮链到免登录链接 /d/<令牌>，不登录也能下（PR #8 Opus 建议 2）；
- *   普通浏览器仍是带登录的下载地址。
+ *   普通浏览器仍是带登录的下载地址。（PR-S 以后：只有不能分享文件的老系统才走这条。）
+ * - PR-S：独立窗口能分享文件时，zip 和单独文件的按钮都改成「保存」，点了直接分享预取好的文件，不带 title。
  */
 import { randomUUID } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -35,11 +36,14 @@ function phoneFor(project: string, n: number): string {
 }
 
 
-test('加到主屏的独立窗口：下载按钮链到免登录链接，不登录也能下', async ({ page }, info) => {
+test('加到主屏的独立窗口、不能分享文件的老系统：下载按钮链到免登录链接，不登录也能下', async ({ page }, info) => {
   const isMobile = info.project.name.startsWith('mobile')
   if (isMobile) {
-    // 模拟 iOS 主屏独立窗口（navigator.standalone）
-    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true }))
+    // 模拟 iOS 主屏独立窗口（navigator.standalone），且不能分享文件
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true })
+      Object.defineProperty(Navigator.prototype, 'canShare', { value: () => false, configurable: true })
+    })
   }
   await signUp(page, phoneFor(info.project.name, 2))
   const today = shanghaiToday()
@@ -74,6 +78,76 @@ test('加到主屏的独立窗口：下载按钮链到免登录链接，不登�
     expect(r.headers()['content-disposition']).toContain(encodeURIComponent(name))
   }
   await anon.dispose()
+})
+
+
+test('加到主屏的独立窗口能分享文件：按钮都是「保存」，分享预取好的文件、不带 title；分享失败提示用复制链接', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('mobile'), '独立窗口只在 iOS 上有')
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true })
+    const w = window as unknown as { __shared: unknown[]; __shareFail: boolean }
+    w.__shared = []
+    w.__shareFail = false
+    Object.defineProperty(Navigator.prototype, 'canShare', { value: (d: ShareData) => !!d.files?.length, configurable: true })
+    Object.defineProperty(Navigator.prototype, 'share', {
+      configurable: true,
+      value: async (d: ShareData) => {
+        if (w.__shareFail) throw new DOMException('no', 'NotAllowedError')
+        const files = await Promise.all((d.files ?? []).map(async (f) => ({ name: f.name, type: f.type, size: f.size, head: Array.from(new Uint8Array(await f.slice(0, 2).arrayBuffer())) })))
+        w.__shared.push({ keys: Object.keys(d), files })
+      },
+    })
+  })
+  await signUp(page, phoneFor(info.project.name, 10))
+  const today = shanghaiToday()
+  const month = today.slice(0, 7)
+  await localEntry(page, today)
+  const gen = await page.request.post(`/api/settle/${month}/generate`, { headers: W, data: { id: randomUUID(), remark: '' } })
+  expect(gen.status()).toBe(201)
+  const s = await gen.json()
+  const linkCalls: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes('/link')) linkCalls.push(r.url())
+  })
+  const popups: string[] = []
+  page.on('popup', (p) => popups.push(p.url()))
+  await page.goto(`/settlements/${s.id}`)
+  const zip = page.getByTestId('download-zip')
+  const xlsx = page.getByTestId('download-xlsx')
+  await expect(zip).toHaveText('保存报销包 zip')
+  await expect(xlsx).toHaveText(/报销单\.xlsx$/)
+  await expect(zip).not.toHaveAttribute('href', /.*/)
+  await expect(page.getByTestId('save-how')).toContainText('存储到“文件”')
+  await expect(page.getByTestId('share')).toHaveCount(0)
+  await page.screenshot({ path: `e2e-screenshots/${info.project.name}-standalone-save.png`, fullPage: true })
+
+  await zip.click()
+  await expect(page.getByTestId('download-hint')).toContainText('打开「文件」App')
+  await xlsx.click()
+  const shared = (await page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared)) as { keys: string[]; files: { name: string; type: string; size: number; head: number[] }[] }[]
+  expect(shared).toHaveLength(2)
+  for (const x of shared) expect(x.keys).toEqual(['files'])
+  expect(shared[0].files).toHaveLength(1)
+  expect(shared[0].files[0]).toMatchObject({ name: `报销包_${month}.zip`, type: 'application/zip', head: [0x50, 0x4b] })
+  expect(shared[1].files[0]).toMatchObject({ name: `科希家报销单_${month}.xlsx`, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', head: [0x50, 0x4b] })
+  expect(shared[0].files[0].size).toBeGreaterThan(100)
+  // 独立窗口能分享时不建免登录链接，也不打开新窗口
+  expect(linkCalls).toEqual([])
+
+  await page.evaluate(() => ((window as unknown as { __shareFail: boolean }).__shareFail = true))
+  await zip.click()
+  await expect(page.getByRole('alert').filter({ hasText: '没能打开分享' })).toContainText('复制下载链接')
+
+  // 预取失败（比如网络断了）：点 xlsx 只提示用复制链接，不分享、不开新窗口
+  await page.route(/\/api\/settlements\/[^/]+\/download\?file=xlsx/, (r) => r.fulfill({ status: 500, body: 'x' }))
+  await page.reload()
+  await expect(zip).toHaveText('保存报销包 zip')
+  await expect(xlsx).toBeEnabled()
+  await xlsx.click()
+  await expect(page.getByRole('alert').filter({ hasText: '没取到' })).toContainText('粘贴到 Safari')
+  expect(await page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared.length)).toBe(0)
+  expect(popups).toEqual([])
+  expect(linkCalls).toEqual([])
 })
 
 

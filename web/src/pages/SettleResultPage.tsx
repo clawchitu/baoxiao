@@ -6,7 +6,11 @@
  *   （等网络会错过 iOS 要求的「点按之后马上调用」）；太大没预取、没取好或分享失败，退回下载；
  * - 复制下载链接：24 小时免登录链接；复制不了就显示可长按选中的文本框。
  * 另可单独下载报销单.xlsx、车补单.docx。微信里顶部黄条，并把「复制下载链接」和单独下载放到前面；电脑只给下载。
- * iOS 加到主屏的独立窗口：下载在 Safari 里打开，那边没有登录，所以下载按钮链到先建好的免登录链接（PR #8 Opus 建议 2）。
+ * iOS 加到主屏的独立窗口（PR-S，模拟器实测）：链接下载只会弹出一个空白的内置浏览器页，什么都存不下来。
+ * 所以独立窗口里能分享文件时，zip 和每个单独文件的按钮都改成「保存」：页面打开就把文件取好，点了直接弹分享面板
+ * （「存储到“文件”」或发微信）；文件没取好或太大时提示用「复制下载链接」到 Safari 里下。
+ * 不能分享文件的老系统才退回免登录链接在新窗口打开（PR #8 Opus 建议 2）。
+ * 分享时不带 title：带了 iOS「存储到文件」会多存一个 text.txt。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
@@ -53,10 +57,14 @@ function Result({ s }: { s: SettlementDetail }) {
   const singles = s.files.filter((f) => f.file !== 'zip')
   const [hint, setHint] = useState<string | null>(null)
   const onDownload = () => setHint(afterDownloadHint(env))
+  // 独立窗口里能分享文件：所有按钮都走分享（见文件头）；手机浏览器里只有「分享文件」用预取的 zip
+  const shareFiles = !env.wechat && canShareFiles()
+  const saveMode = env.standalone && shareFiles
+  const pre = usePrefetch(s, saveMode ? 'all' : env.platform !== 'desktop' && shareFiles ? 'zip' : 'none')
   const links = usePublicLinks(
     s.id,
     s.files.map((f) => f.file),
-    env.standalone,
+    env.standalone && !saveMode,
   )
   const hrefOf: HrefOf = (file) => (env.standalone ? links.data?.[file] : downloadUrl(s.id, file))
   const t = s.totals
@@ -100,6 +108,41 @@ function Result({ s }: { s: SettlementDetail }) {
               下载报销包 zip（{sizeText(zip.size)}）
             </DlLink>
           </>
+        ) : saveMode ? (
+          <>
+            <SaveButton state={pre.zip} kind="primary" testId="download-zip" onSaved={() => setHint(SAVED_HINT)}>
+              <Icon name="dl" size={20} />
+              保存报销包 zip
+            </SaveButton>
+            <CardHint className="mt-1.5 text-center">
+              {zip.name}
+              {zip.size != null ? ` · ${sizeText(zip.size)}` : ''}
+            </CardHint>
+            <p className="mt-2 rounded-lg bg-muted px-3 py-2 text-[14.5px] leading-relaxed text-muted-foreground" data-testid="save-how">
+              点了会弹出分享面板：选「存储到“文件”」存到手机，或者直接发给微信好友、「文件传输助手」。
+            </p>
+            {hint && (
+              <p role="status" className="mt-2 rounded-lg bg-accent px-3 py-2 text-[14.5px] text-primary-dark" data-testid="download-hint">
+                {hint}
+              </p>
+            )}
+            <div className="mt-3">
+              <CopyLink s={s} />
+            </div>
+            {singles.length > 0 && (
+              <div className="mt-3">
+                <p className="mb-1.5 text-[14px] text-muted-foreground">也能只保存单个文件：</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {singles.map((f) => (
+                    <SaveButton key={f.file} state={pre[f.file]} kind="ghost" testId={`download-${f.file}`} onSaved={() => setHint(SAVED_HINT)}>
+                      <Icon name="file" size={18} />
+                      {fileLabel(f)}
+                    </SaveButton>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         ) : (
           <>
             <DlLink href={hrefOf('zip')} env={env} onClick={onDownload} className={btn('primary')} testId="download-zip">
@@ -117,14 +160,14 @@ function Result({ s }: { s: SettlementDetail }) {
             )}
             {env.platform !== 'desktop' && (
               <div className="mt-3 grid grid-cols-2 gap-2.5">
-                <ShareButton s={s} env={env} fallbackHref={hrefOf('zip')} />
+                {shareFiles && <ShareButton state={pre.zip} env={env} fallbackHref={hrefOf('zip')} />}
                 <CopyLink s={s} />
               </div>
             )}
             <Singles hrefOf={hrefOf} env={env} files={singles} onDownload={onDownload} />
           </>
         )}
-        {env.standalone && (links.isPending || links.isError) && (
+        {env.standalone && !saveMode && (links.isPending || links.isError) && (
           <p role="status" className="mt-2 text-[14.5px] text-muted-foreground" data-testid="links-status">
             {links.isPending ? '正在准备下载链接…' : (
               <>
@@ -204,28 +247,92 @@ function Singles({ hrefOf, env, files, primary, onDownload }: { hrefOf: HrefOf; 
 
 type ShareState = { status: 'loading' } | { status: 'ready'; file: File } | { status: 'none' }
 
-function ShareButton({ s, env, fallbackHref }: { s: SettlementDetail; env: Env; fallbackHref: string | undefined }) {
-  const zip = s.files.find((f) => f.file === 'zip')!
-  const supported = !env.wechat && canShareFiles()
-  // 太大（或大小不明）就不预取：点「分享」时退回下载
-  const prefetch = supported && zip.size != null && zip.size <= SHARE_PREFETCH_MAX
-  const [st, setSt] = useState<ShareState>({ status: prefetch ? 'loading' : 'none' })
-  const [err, setErr] = useState<string | null>(null)
-  const url = downloadUrl(s.id, 'zip')
-  // 结果页一打开就把 zip 取好：点「分享」时直接调 navigator.share，不等网络
+/** 存到「文件」或发出去以后的提示（独立窗口） */
+const SAVED_HINT = '好了。存到「文件」的，打开「文件」App 就能看到；zip 在「文件」里点一下就能解压。'
+const NOT_READY = '这个文件没取到。请点「复制下载链接」，粘贴到 Safari 里打开下载。'
+
+const TYPES: Record<string, string> = {
+  zip: 'application/zip',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+}
+
+/**
+ * 页面一打开就把要分享的文件取好（点按之后马上调 navigator.share，iOS 才认）。
+ * which：'all' 独立窗口里每个文件都取；'zip' 只取 zip（手机浏览器的「分享文件」）；'none' 不取。
+ * 太大（或大小不明）的不取，直接算没取好。
+ */
+function usePrefetch(s: SettlementDetail, which: 'all' | 'zip' | 'none'): Record<string, ShareState> {
+  const files = which === 'all' ? s.files : which === 'zip' ? s.files.filter((f) => f.file === 'zip') : []
+  const key = `${s.id}|${files.map((f) => `${f.file}:${f.size}`).join(',')}`
+  const initial = (): Record<string, ShareState> =>
+    Object.fromEntries(files.map((f) => [f.file, f.size != null && f.size <= SHARE_PREFETCH_MAX ? { status: 'loading' } : { status: 'none' }]))
+  const [st, setSt] = useState<{ key: string; files: Record<string, ShareState> }>(() => ({ key, files: initial() }))
   useEffect(() => {
-    if (!prefetch) return
     const ctl = new AbortController()
-    fetch(url, { credentials: 'same-origin', signal: ctl.signal })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-      .then((b) => setSt({ status: 'ready', file: new File([b], zip.name, { type: 'application/zip' }) }))
-      .catch(() => {
-        if (!ctl.signal.aborted) setSt({ status: 'none' })
-      })
+    for (const f of files) {
+      if (f.size == null || f.size > SHARE_PREFETCH_MAX) continue
+      const ext = f.file.startsWith('xlsx') ? 'xlsx' : f.file
+      fetch(downloadUrl(s.id, f.file), { credentials: 'same-origin', signal: ctl.signal })
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+        .then((b) => {
+          if (ctl.signal.aborted) return
+          const file = new File([b], f.name, { type: TYPES[ext] ?? (b.type || 'application/octet-stream') })
+          setSt((p) => ({ key, files: { ...(p.key === key ? p.files : initial()), [f.file]: { status: 'ready', file } } }))
+        })
+        .catch(() => {
+          if (!ctl.signal.aborted) setSt((p) => ({ key, files: { ...(p.key === key ? p.files : initial()), [f.file]: { status: 'none' } } }))
+        })
+    }
     return () => ctl.abort()
-  }, [prefetch, url, zip.name])
-  if (!supported) return null
-  // 分享不了就下载；独立窗口里用免登录链接在 Safari 里打开（还没建好就什么都不做，下载按钮那里有提示）
+    // key 已经包含了 s.id 和文件列表
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return st.key === key ? st.files : initial()
+}
+
+/** 分享一个预取好的文件；不带 title（iOS「存储到文件」会把 title 多存成一个 text.txt） */
+function shareFile(file: File): Promise<void> {
+  if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) return Promise.reject(new Error('cannot share'))
+  return navigator.share({ files: [file] })
+}
+
+/** 独立窗口里的「保存」按钮：点了弹分享面板；没取好就说怎么办，不去开下载链接（那边是空白页） */
+function SaveButton({ state, kind, testId, onSaved, children }: { state: ShareState | undefined; kind: 'primary' | 'ghost'; testId: string; onSaved: () => void; children: ReactNode }) {
+  const [err, setErr] = useState<string | null>(null)
+  // 分享面板开着时不让再点：iOS 会拒绝第二次 share（InvalidStateError），别把这个当失败报出来
+  const [sharing, setSharing] = useState(false)
+  const loading = state?.status === 'loading'
+  const onClick = () => {
+    setErr(null)
+    if (!state || state.status === 'none') return setErr(NOT_READY)
+    if (state.status !== 'ready' || sharing) return
+    setSharing(true)
+    shareFile(state.file)
+      .then(onSaved, (e: unknown) => {
+        if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'InvalidStateError')) return // 用户自己取消 / 面板已经开着
+        setErr(`没能打开分享。${NOT_READY.slice(NOT_READY.indexOf('请'))}`)
+      })
+      .finally(() => setSharing(false))
+  }
+  return (
+    <div>
+      <button type="button" onClick={onClick} disabled={loading || sharing} aria-busy={loading || undefined} className={cn(btn(kind), loading && 'opacity-60')} data-testid={testId}>
+        {children}
+        {loading ? '（准备中…）' : ''}
+      </button>
+      {err && (
+        <p role="alert" className="mt-1 text-[13.5px] text-destructive">
+          {err}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ShareButton({ state, env, fallbackHref }: { state: ShareState | undefined; env: Env; fallbackHref: string | undefined }) {
+  const [err, setErr] = useState<string | null>(null)
+  // 分享不了就下载；独立窗口里用免登录链接在新窗口打开（还没建好就什么都不做，下载按钮那里有提示）
   const fallback = () => {
     if (!fallbackHref) return
     if (env.standalone) window.open(fallbackHref, '_blank', 'noopener')
@@ -233,8 +340,8 @@ function ShareButton({ s, env, fallbackHref }: { s: SettlementDetail; env: Env; 
   }
   const onClick = () => {
     setErr(null)
-    if (st.status !== 'ready') return fallback()
-    navigator.share({ files: [st.file], title: st.file.name }).catch((e: unknown) => {
+    if (state?.status !== 'ready') return fallback()
+    shareFile(state.file).catch((e: unknown) => {
       if (e instanceof DOMException && e.name === 'AbortError') return // 用户自己取消
       setErr('分享没成功，已改成直接下载')
       fallback()
@@ -244,7 +351,7 @@ function ShareButton({ s, env, fallbackHref }: { s: SettlementDetail; env: Env; 
     <div>
       <Button variant="ghost" size="sm" block onClick={onClick} data-testid="share">
         <Icon name="share" size={18} />
-        {st.status === 'loading' ? '准备分享…' : '分享文件'}
+        {state?.status === 'loading' ? '准备分享…' : '分享文件'}
       </Button>
       {err && <p className="mt-1 text-[13px] text-destructive">{err}</p>}
     </div>
