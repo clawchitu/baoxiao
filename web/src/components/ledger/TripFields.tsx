@@ -1,5 +1,5 @@
 /*
- * 行程表单（设计稿 03）：地点（带以前去过的地点联想）、出发日、返回日（默认等于出发日），下方只读补贴卡。
+ * 行程表单（设计稿 03）：地点（带以前去过的地点联想）、出发日、返回日（默认等于出发日）、选填的摘要（PR-U），下方只读补贴卡。
  * 补贴、过夜、归属月由服务端按规则算（/api/rules/subsidy），前端不算钱；没有「当天往返 / 要过夜」开关（plan.md 0.1）。
  */
 import { useState } from 'react'
@@ -87,6 +87,20 @@ export function TripFields({
           <FieldError message={errors.end_date} />
         </div>
       </div>
+      <Label htmlFor={`${idPrefix}-summary`}>
+        摘要<span className="ml-1 font-normal text-muted-foreground">（选填）</span>
+      </Label>
+      <Input
+        id={`${idPrefix}-summary`}
+        value={draft.summary}
+        maxLength={100}
+        autoComplete="off"
+        placeholder="比如：设备安装调试"
+        aria-invalid={!!errors.summary}
+        onChange={(ev) => set({ summary: ev.target.value })}
+      />
+      <FieldError message={errors.summary} />
+      <p className="mt-1.5 text-[13.5px] text-muted-foreground">填了会写在报销单这个行程第一行的摘要格，不填就空着</p>
     </>
   )
 }

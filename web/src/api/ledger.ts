@@ -30,6 +30,8 @@ export interface Trip extends SubsidyInfo {
   region: string
   start_date: string
   end_date: string
+  /** 选填的行程摘要（PR-U），没填是空字符串 */
+  summary: string
   created_at: string
   updated_at: string
 }
@@ -187,6 +189,8 @@ export interface TripInput {
   region: string
   start_date: string
   end_date: string | null
+  /** 不带 = 不变（改行程时）；新建时不带 = 空 */
+  summary?: string
 }
 
 export interface EntryInput {
@@ -305,8 +309,13 @@ export function useDeletePreview(id: string, enabled: boolean) {
 }
 
 /** 服务端返回的行程和要存的内容是否一样 */
-export function sameTrip(t: Pick<Trip, 'region' | 'start_date' | 'end_date'>, body: TripInput): boolean {
-  return t.region === body.region.trim() && t.start_date === body.start_date && t.end_date === (body.end_date || body.start_date)
+export function sameTrip(t: Pick<Trip, 'region' | 'start_date' | 'end_date' | 'summary'>, body: TripInput): boolean {
+  return (
+    t.region === body.region.trim() &&
+    t.start_date === body.start_date &&
+    t.end_date === (body.end_date || body.start_date) &&
+    (body.summary === undefined || t.summary === body.summary.trim())
+  )
 }
 
 /**

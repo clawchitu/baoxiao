@@ -14,7 +14,7 @@ import { validateTrip, type TripDraft } from '@/lib/trip'
 export function TripNewPage() {
   const nav = useNavigate()
   const today = todayShanghai()
-  const [draft, setDraft] = useState<TripDraft>({ region: '', start_date: today, end_date: today })
+  const [draft, setDraft] = useState<TripDraft>({ region: '', start_date: today, end_date: today, summary: '' })
   const [errors, setErrors] = useState<Partial<Record<keyof TripDraft, string>>>({})
   // 客户端生成的行程 id：保存失败（或响应丢了）再点一次，用的还是它，不会多出一个行程
   const [tripId] = useState(newId)

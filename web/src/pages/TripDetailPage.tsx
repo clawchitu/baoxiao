@@ -1,6 +1,6 @@
 /*
  * 行程详情（设计稿 04）：起止、过夜、补贴和归属月、含补贴的合计、四类小计；按天列账（每天的小计来自接口）；
- * 「改日期」可改地点和起止（D7），补贴跟着重算；删除行程前写清会连带删掉多少（plan.md L6-6）。
+ * 「改行程」可改地点、起止（D7）和摘要（PR-U），补贴跟着重算；删除行程前写清会连带删掉多少（plan.md L6-6）。
  */
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -42,7 +42,7 @@ export function TripDetailPage() {
         back="/ledger"
         right={
           <Button variant="ghost" size="sm" onClick={() => setEditOpen(true)}>
-            改日期
+            改行程
           </Button>
         }
       />
@@ -57,6 +57,11 @@ export function TripDetailPage() {
                 补贴 {formatMoney(trip.subsidy)} · 计入 {monthShort(trip.subsidy_month)}
               </Badge>
             </div>
+            {trip.summary && (
+              <div className="mt-1.5 break-words text-sm" data-testid="trip-summary-text">
+                摘要：{trip.summary}
+              </div>
+            )}
             <div className="mt-2 flex items-end justify-between">
               <div>
                 <div className="text-sm text-muted-foreground">行程合计（含补贴）</div>
@@ -130,7 +135,12 @@ export function TripDetailPage() {
 }
 
 function EditTripDialog({ trip, onClose }: { trip: Trip; onClose: () => void }) {
-  const [draft, setDraft] = useState<TripDraft>({ region: trip.region, start_date: trip.start_date, end_date: trip.end_date })
+  const [draft, setDraft] = useState<TripDraft>({
+    region: trip.region,
+    start_date: trip.start_date,
+    end_date: trip.end_date,
+    summary: trip.summary ?? '',
+  })
   const [errors, setErrors] = useState<Partial<Record<keyof TripDraft, string>>>({})
   const save = useSaveTrip(trip.id)
   const onSubmit = (ev: FormEvent) => {
