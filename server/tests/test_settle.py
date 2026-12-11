@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import re
 import threading
 import uuid
 import zipfile
@@ -882,3 +883,53 @@ def test_ofd_invoice_counted_and_packed(user_a):
     files = unzip(download(c, s["id"]).content)
     ofds = [n for n in files if n.endswith(".ofd")]
     assert len(ofds) == 1 and files[ofds[0]] == OFD
+
+
+# ---------------------------------------------------------------------------
+# PR-T：摘要按行展开的两个开关、排法都记进 data_hash；附件编号跟着报销单上的行走
+
+
+@pytest.mark.parametrize(
+    ("attr", "value"),
+    [("SUMMARY_LAYOUT", "merged"), ("LINES_HEAD_TITLE", True), ("MERGE_SAME_DAY_SUMMARY", True)],
+)
+def test_layout_switch_marks_changed(user_a, monkeypatch, attr, value):
+    """换排法或任何一个开关，同样的数据生成的文件会变：旧存档要显示「有改动」（第 2 轮两路评审）。"""
+    c = user_a.client
+    set_header(c)
+    trip = new_trip(c)
+    trip_entry(c, trip["id"], description="打车")
+    s = generated(c)
+    assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is False
+    monkeypatch.setattr(f"app.rules.settle.{attr}", value)
+    assert c.get(f"/api/settlements/{s['id']}").json()["changed"] is True
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_zip_numbering_follows_summary_lines_same_day_a_b_a(user_a, fake_clock, monkeypatch, merge):
+    """同一天按录入先后记「打车、吃饭、打车」各带一张票：报销单上的摘要行和报销包里的发票编号一个顺序。
+    不并（生产）：打车、吃饭、打车；并（开关）：打车（两笔）、吃饭——附件 1、3 在前，2 在后。"""
+    monkeypatch.setattr("app.rules.settle.MERGE_SAME_DAY_SUMMARY", merge)
+    c = user_a.client
+    set_header(c)
+    trip = new_trip(c)
+    tags = []
+    for i, desc in enumerate(["打车", "吃饭", "打车"]):
+        fake_clock.advance(seconds=1)
+        e = trip_entry(c, trip["id"], date="2026-11-11", description=desc, amt_transport=f"{10 + i}.00")
+        uploaded(c, e["id"], img(f"t{i}"))
+        tags.append(img(f"t{i}"))
+    s = generated(c)
+    files = unzip(download(c, s["id"]).content)
+    invoices = sorted(n for n in files if n.startswith("发票/") and not n.endswith("/"))
+    order = [tags.index(files[n]) for n in invoices]
+    sheet = files[f"科希家报销单_{MONTH}.xlsx"]
+    with zipfile.ZipFile(io.BytesIO(sheet)) as z:
+        xml = z.read("xl/worksheets/sheet1.xml").decode()
+    summaries = list(re.findall(r'<c r="C\d+"[^>]*t="inlineStr"><is><t[^>]*>([^<]*)</t>', xml))
+    if merge:
+        assert order == [0, 2, 1]
+        assert "11.11 打车" in summaries and summaries.count("11.11 打车") == 1
+    else:
+        assert order == [0, 1, 2]
+        assert [x for x in summaries if x.startswith("11.11")] == ["11.11 打车", "11.11 吃饭", "11.11 打车"]

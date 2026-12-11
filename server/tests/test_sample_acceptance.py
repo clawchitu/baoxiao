@@ -22,6 +22,7 @@ from app.export import templates
 
 from .golden.compare import parse_cells
 from .ledger_helpers import JPEG, PDF, new_trip
+from .test_summary_lines import full_border_styles_of
 
 MONTH = "2026-11"
 HEADER = {"name": "张三", "dept": "销售部", "title": "", "phone_display": ""}
@@ -181,7 +182,8 @@ def test_sample_structure(built, layout):
         # 2. 工作表名是结算月；sheet1、workbook 以外的部件和模板逐字节相同
         assert b'name="202611"' in x.read("xl/workbook.xml") and b"202601" not in x.read("xl/workbook.xml")
         for name in t.namelist():
-            if name not in ("xl/worksheets/sheet1.xml", "xl/workbook.xml"):
+            # PR-T：styles.xml 只在后面追加「四边细线」的样式（见 test_summary_lines），别的部件逐字节相同
+            if name not in ("xl/worksheets/sheet1.xml", "xl/workbook.xml", "xl/styles.xml"):
                 assert x.read(name) == t.read(name), name
         sheet_xml = x.read("xl/worksheets/sheet1.xml")
         _, cells = parse_cells(sheet_xml)
@@ -190,13 +192,11 @@ def test_sample_structure(built, layout):
     def val(ref):
         return cells[ref][3]
 
-    # 3. 第 4–13 行逐格（值和类型），样式号等于模板；第 14–24 行保持模板（没有内容）
+    # 3. 第 4–13 行逐格（值和类型）；第 14–24 行没有内容；第 4–24 行每个格四边都有线（黄总 12/11）
     for i, want in enumerate(rows):
         r = 4 + i
         got = tuple(val(f"{col}{r}") for col in "ABCDEFGHI")
         assert got == want, r
-        for col in "ABCDEFGHI":
-            assert cells[f"{col}{r}"][0] == tpl[f"{col}{r}"][0], f"{col}{r} 样式号"
         assert cells[f"C{r}"][1] == "inlineStr"  # 摘要空也是空字符串，不补字
     merges = re.findall(rb'<mergeCell ref="([A-Z0-9:]+)"/>', sheet_xml)
     assert len(merges) == len(set(merges))
@@ -205,7 +205,9 @@ def test_sample_structure(built, layout):
     for r in range(4 + len(rows), 25):
         for col in "ABCDEFGHI":
             ref = f"{col}{r}"
-            assert cells.get(ref) == tpl.get(ref), ref
+            assert cells[ref][1:] == (tpl.get(ref) or (None, "n", None, ""))[1:], ref
+    grid, full = full_border_styles_of(xlsx)
+    assert sorted(ref for ref, cell in grid.items() if cell[0] not in full) == []
     # 4. 表头：姓名、填表日期、部门、单据张数只数发票（不数凭证、不数待补那笔）；备注不写
     assert (val("A2"), val("C2"), val("E2"), val("H2")) == ("员工姓名：张三", "26-11-27", "销售部", "11张")
     assert cells.get("C27") == tpl.get("C27")

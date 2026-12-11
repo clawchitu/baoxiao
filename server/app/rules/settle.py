@@ -29,8 +29,9 @@ SUMMARY_LAYOUT: Layout = "lines"
 TRIP_TITLE_PREFIX = "出差"
 # 方案 B 第一行（没写摘要的几笔 + 补助）的摘要格写不写行程名：黄总 12/11「第一行摘要不填行不行」→ 默认留空
 LINES_HEAD_TITLE = False
-# 同一天、同一条摘要的几笔并成一行（金额相加）还是各占一行：黄总还没答复，先并（群里的默认）
-MERGE_SAME_DAY_SUMMARY = True
+# 同一天、同一条摘要的几笔并成一行（金额相加）还是各占一行：黄总 12/11 定「写摘要是想简述这一笔的支出」
+# → 每笔写了摘要的单独一行，不并
+MERGE_SAME_DAY_SUMMARY = False
 
 
 def layout_key() -> str:

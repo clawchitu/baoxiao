@@ -14,7 +14,9 @@ PR-T：出差行可能占几行（行程名 + 每条摘要一行），地区（�
 from __future__ import annotations
 
 import datetime as dt
+import io
 import re
+import zipfile
 from decimal import Decimal
 
 from app.rules.models import ZERO, Header, Sheet
@@ -217,12 +219,98 @@ def rename_sheet_xml(xml: str, month: str) -> str:
     return _SHEET_TAG.sub(lambda m: m.group(0).replace(f'name="{TEMPLATE_SHEET_NAME}"', f'name="{name}"'), xml)
 
 
+STYLES_PART = "xl/styles.xml"
+# 模板里四边都是细线的那个边框（<borders> 第 7 个）。模板第 4–24 行有些格只有上、左边线（比如 C4、E18），
+# 平时靠旁边的格补上；一个行程占几行、地区合并以后就露出缺线（黄总 12/11「第一行右边线框没有」）。
+FULL_BORDER_ID = 6
+GRID_COLS = "ABCDEFGHI"
+
+
+def _full_border_ok(styles: str) -> bool:
+    m = re.search(r"<borders\b[^>]*>([\s\S]*?)</borders>", styles)
+    borders = re.findall(r"<border\b[\s\S]*?</border>", m.group(1)) if m else []
+    if len(borders) <= FULL_BORDER_ID:
+        return False
+    b = borders[FULL_BORDER_ID]
+    return all(re.search(rf'<{side} style="thin"', b) for side in ("left", "right", "top", "bottom"))
+
+
+def full_border_styles(styles: str, style_ids: set[str]) -> tuple[str, dict[str, str]]:
+    """给 `style_ids` 里每个单元格样式各加一个「同样的字体、格式、对齐，边框换成四边细线」的副本，
+    追加在 <cellXfs> 末尾。返回新的 styles.xml 和 旧样式号 → 新样式号（本来就四边细线的映射到自己）。"""
+    if not _full_border_ok(styles):
+        raise ValueError(f"报销单模板的第 {FULL_BORDER_ID + 1} 个边框不是四边细线，模板变了")
+    m = re.search(r'<cellXfs count="(\d+)">([\s\S]*?)</cellXfs>', styles)
+    if m is None:
+        raise ValueError("报销单模板里没有 <cellXfs>")
+    xfs = re.findall(r"<xf\b[^>]*?/>|<xf\b[^>]*?>[\s\S]*?</xf>", m.group(2))
+    if len(xfs) != int(m.group(1)):
+        raise ValueError("报销单模板的 <cellXfs> 个数对不上")
+    mapping: dict[str, str] = {}
+    added: list[str] = []
+    for sid in sorted(style_ids, key=int):
+        xf = xfs[int(sid)]
+        head = re.match(r"<xf\b[^>]*?>|<xf\b[^>]*?/>", xf).group(0)  # type: ignore[union-attr]
+        if re.search(rf'\bborderId="{FULL_BORDER_ID}"', head):
+            mapping[sid] = sid
+            continue
+        new_head = re.sub(r'\bborderId="\d+"', f'borderId="{FULL_BORDER_ID}"', head)
+        if "applyBorder=" in new_head:
+            new_head = re.sub(r'\bapplyBorder="\d"', 'applyBorder="1"', new_head)
+        else:
+            new_head = new_head.replace("<xf ", '<xf applyBorder="1" ', 1)
+        mapping[sid] = str(len(xfs) + len(added))
+        added.append(new_head + xf[len(head) :])
+    if not added:
+        return styles, mapping
+    block = f'<cellXfs count="{len(xfs) + len(added)}">{m.group(2)}{"".join(added)}</cellXfs>'
+    return styles[: m.start()] + block + styles[m.end() :], mapping
+
+
+def _grid_style_ids(sheet_xml: str) -> set[str]:
+    """第 4–24 行 A–I 用到的样式号（模板缺的 E15 补上时用的样式也算进去）。"""
+    ids = set(MISSING_CELL_STYLES.values())
+    for r in range(FIRST_ROW, LAST_ROW + 1):
+        for col in GRID_COLS:
+            m = re.search(rf'<c r="{col}{r}"[^>]*?\bs="(\d+)"', sheet_xml)
+            if m:
+                ids.add(m.group(1))
+    return ids
+
+
+def restyle_grid(xml: str, mapping: dict[str, str]) -> str:
+    """第 4–24 行 A–I 每个格换成四边细线的样式（mapping 见 full_border_styles）。模板缺的格（E15）没写过
+    内容时也补上，不然那一格没有边线。"""
+    sx = _SheetXml(xml)
+    for r in range(FIRST_ROW, LAST_ROW + 1):
+        for col in GRID_COLS:
+            if sx._find(f"{col}{r}") is None:
+                sx._insert(f"{col}{r}")
+    xml = sx.xml
+    for r in range(FIRST_ROW, LAST_ROW + 1):
+        for col in GRID_COLS:
+            ref = f"{col}{r}"
+            xml = re.sub(
+                rf'(<c r="{ref}"[^>]*?\bs=")(\d+)(")',
+                lambda m: m.group(1) + mapping[m.group(2)] + m.group(3),
+                xml,
+                count=1,
+            )
+    return xml
+
+
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
-    """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名。"""
-    return rewrite_parts(
-        template_bytes,
-        {
-            SHEET_PART: lambda xml: fill_sheet_xml(xml, sheet, header, today),
-            WORKBOOK_PART: lambda xml: rename_sheet_xml(xml, sheet.month),
-        },
-    )
+    """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名；
+    展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线。legacy 不动样式。"""
+    transforms = {
+        SHEET_PART: lambda xml: fill_sheet_xml(xml, sheet, header, today),
+        WORKBOOK_PART: lambda xml: rename_sheet_xml(xml, sheet.month),
+    }
+    if sheet.layout != "legacy":
+        with zipfile.ZipFile(io.BytesIO(template_bytes)) as z:
+            tpl_sheet = z.read(SHEET_PART).decode("utf-8")
+            styles = z.read(STYLES_PART).decode("utf-8")
+        new_styles, mapping = full_border_styles(styles, _grid_style_ids(tpl_sheet))
+        transforms[SHEET_PART] = lambda xml: restyle_grid(fill_sheet_xml(xml, sheet, header, today), mapping)
+        transforms[STYLES_PART] = lambda _xml: new_styles
+    return rewrite_parts(template_bytes, transforms)

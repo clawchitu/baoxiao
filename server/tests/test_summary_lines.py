@@ -74,8 +74,9 @@ def no_merge(monkeypatch):
     monkeypatch.setattr("app.rules.settle.MERGE_SAME_DAY_SUMMARY", False)
 
 
-def test_details_sorted_by_date_same_day_same_text_merged():
-    """默认：同一天同一条摘要的几笔并成一行，金额相加；按日期排，同一天按录入先后。"""
+def test_details_sorted_by_date_same_day_same_text_merged(monkeypatch):
+    """开关打开时：同一天同一条摘要的几笔并成一行，金额相加；按日期排，同一天按录入先后。"""
+    monkeypatch.setattr("app.rules.settle.MERGE_SAME_DAY_SUMMARY", True)
     [r] = rows_of(*changsha())
     assert r.title == "出差长沙"
     assert [(d.date.day, d.summary, d.transport, d.entry_ids) for d in r.details] == [
@@ -85,6 +86,13 @@ def test_details_sorted_by_date_same_day_same_text_merged():
     ]
     # 老的一行摘要不变（legacy）
     assert r.summary == "客户餐、打车、售后"
+
+
+def test_production_does_not_merge_same_day_same_text():
+    """黄总 12/11 定：写摘要是想简述这一笔的支出 → 每笔单独一行，同一天同一条摘要也不并。"""
+    from app.rules import settle
+
+    assert settle.MERGE_SAME_DAY_SUMMARY is False and settle.LINES_HEAD_TITLE is False
 
 
 def test_details_one_line_per_entry_when_not_merging(no_merge):
@@ -117,10 +125,10 @@ def test_attachment_order_follows_lines(merge, monkeypatch):
 def test_merged_layout():
     [r] = rows_of(*changsha())
     lines = row_lines(r, "merged")
-    assert [x.summary for x in lines] == ["出差长沙", "12.8 打车", "12.9 客户餐", "12.10 售后"]
+    assert [x.summary for x in lines] == ["出差长沙", "12.8 打车", "12.8 打车", "12.9 客户餐", "12.10 售后"]
     assert lines[0].amounts == r.amounts and lines[0].subtotal == r.subtotal == D("1879.50")
     assert all(x.amounts is None for x in lines[1:])
-    assert [x.date_text for x in lines] == ["12.8-12.11", None, None, None]
+    assert [x.date_text for x in lines] == ["12.8-12.11", None, None, None, None]
 
 
 def test_lines_layout_amounts():
@@ -130,7 +138,8 @@ def test_lines_layout_amounts():
     got = [(x.date_text, x.summary, x.amounts) for x in lines]
     assert got == [
         ("12.8-12.11", "", (D("553.00"), D("600.00"), D("0.00"), D("0.00"), D("240.00"))),
-        ("12.8", "12.8 打车", (D("74.50"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
+        ("12.8", "12.8 打车", (D("46.50"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
+        ("12.8", "12.8 打车", (D("28.00"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
         ("12.9", "12.9 客户餐", (D("0.00"), D("0.00"), D("380.00"), D("0.00"), D("0"))),
         ("12.10", "12.10 售后", (D("32.00"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
     ]
@@ -233,7 +242,7 @@ def test_too_many_summaries_folded_into_one_sheet(layout):
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_split_keeps_a_trip_on_one_sheet(layout):
-    t, entries = changsha()  # 4 行
+    t, entries = changsha()  # 5 行
     locals_ = [
         Entry(
             f"l{i}",
@@ -248,7 +257,7 @@ def test_split_keeps_a_trip_on_one_sheet(layout):
     rows = build_rows("2026-12", [t], [*locals_, *entries], [])
     sheets = split_sheets("2026-12", rows, layout)
     assert [len(s.rows) for s in sheets] == [19, 1]  # 19 + 4 > 21：整个行程挪到第二张
-    assert [line_count(s.rows, layout) for s in sheets] == [19, 4]
+    assert [line_count(s.rows, layout) for s in sheets] == [19, 5]
     assert all(s.layout == layout for s in sheets)
 
 
@@ -289,10 +298,13 @@ def test_random_amounts_preserved(layout):
                 assert sum((x.amounts[i] for x in lines if x.amounts is not None), D(0)) == r.amounts[i]
 
 
-def sheet_xml(layout, trip, entries):
+def xlsx_of(layout, trip, entries):
     [sh] = build_sheets("2026-12", [trip], entries, [], layout=layout)
-    out = fill_xlsx(TPL, sh, Header("张三", "销售部"), dt.date(2026, 12, 11))
-    with zipfile.ZipFile(io.BytesIO(out)) as z:
+    return fill_xlsx(TPL, sh, Header("张三", "销售部"), dt.date(2026, 12, 11))
+
+
+def sheet_xml(layout, trip, entries):
+    with zipfile.ZipFile(io.BytesIO(xlsx_of(layout, trip, entries))) as z:
         return z.read("xl/worksheets/sheet1.xml")
 
 
@@ -306,19 +318,20 @@ def test_xlsx_changsha(layout):
 
     if layout == "merged":
         assert row(4) == ("长沙", "12.8-12.11", "出差长沙", D("1879.5"), D("659.5"), D("600"), D("380"), "-", D("240"))
-        for r, text in ((5, "12.8 打车"), (6, "12.9 客户餐"), (7, "12.10 售后")):
+        for r, text in ((5, "12.8 打车"), (6, "12.8 打车"), (7, "12.9 客户餐"), (8, "12.10 售后")):
             assert row(r) == ("", "", text, "", "", "", "", "", "")
         merged_cols = "ABDEFGHI"
     else:
         assert row(4) == ("长沙", "12.8-12.11", "", D("1393"), D("553"), D("600"), "-", "-", D("240"))
-        assert row(5) == ("", "12.8", "12.8 打车", D("74.5"), D("74.5"), "-", "-", "-", "-")
-        assert row(6) == ("", "12.9", "12.9 客户餐", D("380"), "-", "-", D("380"), "-", "-")
-        assert row(7) == ("", "12.10", "12.10 售后", D("32"), D("32"), "-", "-", "-", "-")
+        assert row(5) == ("", "12.8", "12.8 打车", D("46.5"), D("46.5"), "-", "-", "-", "-")
+        assert row(6) == ("", "12.8", "12.8 打车", D("28"), D("28"), "-", "-", "-", "-")
+        assert row(7) == ("", "12.9", "12.9 客户餐", D("380"), "-", "-", D("380"), "-", "-")
+        assert row(8) == ("", "12.10", "12.10 售后", D("32"), D("32"), "-", "-", "-", "-")
         merged_cols = "A"
     assert cells["D25"][3] == D("1879.5") and cells["J25"][3] == D("1879.5")
     assert cells["C28"][3] == "壹仟捌佰柒拾玖元伍角整"
-    refs = set(re.findall(rb'<mergeCell ref="([A-Z]+4:[A-Z]+7)"/>', xml))
-    assert refs == {f"{c}4:{c}7".encode() for c in merged_cols}
+    refs = set(re.findall(rb'<mergeCell ref="([A-Z]+4:[A-Z]+8)"/>', xml))
+    assert refs == {f"{c}4:{c}8".encode() for c in merged_cols}
     assert b'<mergeCells count="%d">' % (6 + len(merged_cols)) in xml
 
 
@@ -330,3 +343,55 @@ def test_xlsx_lines_head_all_zero_writes_dash():
     assert tuple(cells[f"{c}4"][3] for c in "ABCDEFGHI") == ("苏州", "12.5", "", "-", "-", "-", "-", "-", "-")
     assert tuple(cells[f"{c}5"][3] for c in "BCDE") == ("12.5", "12.5 售后", D("20"), D("20"))
     assert cells["D25"][3] == D("20")
+
+
+def full_border_styles_of(xlsx: bytes) -> tuple[dict[str, tuple], set[str]]:
+    """(第 4–24 行 A–I 的格, 四边都是细线的样式号)"""
+    with zipfile.ZipFile(io.BytesIO(xlsx)) as z:
+        styles = z.read("xl/styles.xml").decode()
+        _, cells = parse_cells(z.read("xl/worksheets/sheet1.xml"))
+    borders = re.findall(
+        r"<border\b[\s\S]*?</border>", re.search(r"<borders\b[^>]*>([\s\S]*?)</borders>", styles).group(1)
+    )  # type: ignore[union-attr]
+    xfs_block = re.search(r'<cellXfs count="(\d+)">([\s\S]*?)</cellXfs>', styles)
+    xfs = re.findall(r"<xf\b[^>]*?/>|<xf\b[^>]*?>[\s\S]*?</xf>", xfs_block.group(2))  # type: ignore[union-attr]
+    assert len(xfs) == int(xfs_block.group(1))  # type: ignore[union-attr]
+    full = set()
+    for i, xf in enumerate(xfs):
+        b = borders[int(re.search(r'borderId="(\d+)"', xf).group(1))]  # type: ignore[union-attr]
+        if all(f'<{side} style="thin"' in b for side in ("left", "right", "top", "bottom")):
+            full.add(str(i))
+    grid = {f"{c}{r}": cells[f"{c}{r}"] for r in range(4, 25) for c in "ABCDEFGHI"}
+    return grid, full
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_every_detail_cell_has_four_borders(layout):
+    """黄总 12/11「第一行右边线框没有」：模板第 4–24 行有的格只有上、左边线（C4、E18 等）。展开的排法下
+    明细区每个格四边都有线；字体、数字格式、对齐照模板（只换边框）。"""
+    out = xlsx_of(layout, *changsha())
+    grid, full = full_border_styles_of(out)
+    missing = sorted(ref for ref, cell in grid.items() if cell[0] not in full)
+    assert missing == []
+    with zipfile.ZipFile(io.BytesIO(out)) as z, zipfile.ZipFile(io.BytesIO(TPL)) as t:
+        new_styles, old_styles = z.read("xl/styles.xml").decode(), t.read("xl/styles.xml").decode()
+        _, tpl_cells = parse_cells(t.read("xl/worksheets/sheet1.xml"))
+    old_xfs = re.findall(
+        r"<xf\b[^>]*?/>|<xf\b[^>]*?>[\s\S]*?</xf>",
+        re.search(r"<cellXfs[^>]*>([\s\S]*?)</cellXfs>", old_styles).group(1),
+    )  # type: ignore[union-attr]
+    new_xfs = re.findall(
+        r"<xf\b[^>]*?/>|<xf\b[^>]*?>[\s\S]*?</xf>",
+        re.search(r"<cellXfs[^>]*>([\s\S]*?)</cellXfs>", new_styles).group(1),
+    )  # type: ignore[union-attr]
+    assert new_xfs[: len(old_xfs)] == old_xfs  # 原有样式一个不动，只在后面追加
+    strip = lambda xf: re.sub(r'\s(borderId|applyBorder)="\d+"', "", xf)  # noqa: E731
+    for ref, cell in grid.items():
+        tpl_style = tpl_cells[ref][0] if ref in tpl_cells else "23"  # E15 模板缺，补上时用 23（和 E14 一样）
+        assert strip(new_xfs[int(cell[0])]) == strip(old_xfs[int(tpl_style)]), ref
+
+
+def test_legacy_keeps_template_styles():
+    out = xlsx_of("legacy", *changsha())
+    with zipfile.ZipFile(io.BytesIO(out)) as z, zipfile.ZipFile(io.BytesIO(TPL)) as t:
+        assert z.read("xl/styles.xml") == t.read("xl/styles.xml")
