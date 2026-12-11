@@ -10,6 +10,7 @@
 
 import datetime as dt
 import io
+import re
 import uuid
 import zipfile
 from decimal import Decimal as D
@@ -26,14 +27,45 @@ MONTH = "2026-11"
 HEADER = {"name": "张三", "dept": "销售部", "title": "", "phone_display": ""}
 
 # 报销单第 4 行起：A 地区、B 日期、C 摘要、D 小计、E 交通、F 住宿、G 招待、H 办公、I 补助（0 写「-」）
-EXPECTED_ROWS = [
-    ("甲地", "11.3-11.4", "出差A", D("530"), D("300"), D("150"), "-", "-", D("80")),
-    ("甲地", "11.10-11.11", "出差B-C", D("290"), D("120"), D("90"), "-", "-", D("80")),
-    ("客户丙", "11.12", "接待客户丙", D("70.15"), "-", D("30.15"), D("40"), "-", "-"),
-    ("礼品X", "11.20", "礼品+运费", D("65"), "-", "-", D("65"), "-", "-"),
-    ("11.15接待某某", "11.18", "", D("28.15"), "-", D("28.15"), "-", "-", "-"),
-    ("出差乙地", "11.23-11.24", "调试，巡检", D("109"), "-", D("29"), "-", "-", D("80")),
-]
+# PR-T（黄总 12/11）：出差行改成「行程名一行 + 每条摘要一行（按日期，「11.3 出差A」）」，地区、日期两列纵向合并；
+# 金额两种方案：merged（A，金额几列也合并，只写行程总额）、lines（B，每行各记各的，行程名那行记没写摘要的几笔和补助）。
+# 本地记账、只含补贴的行不变。E（""）= 被合并的格（模板原样，空）。
+E = ""
+EXPECTED_ROWS = {
+    "merged": [
+        ("甲地", "11.3-11.4", "出差甲地", D("530"), D("300"), D("150"), "-", "-", D("80")),
+        (E, E, "11.3 出差A", E, E, E, E, E, E),
+        (E, E, "11.18 出差A", E, E, E, E, E, E),
+        ("甲地", "11.10-11.11", "出差甲地", D("290"), D("120"), D("90"), "-", "-", D("80")),
+        (E, E, "11.18 出差B-C", E, E, E, E, E, E),
+        ("客户丙", "11.12", "接待客户丙", D("70.15"), "-", D("30.15"), D("40"), "-", "-"),
+        ("礼品X", "11.20", "礼品+运费", D("65"), "-", "-", D("65"), "-", "-"),
+        ("11.15接待某某", "11.18", "", D("28.15"), "-", D("28.15"), "-", "-", "-"),
+        ("出差乙地", "11.23-11.24", "出差乙地", D("109"), "-", D("29"), "-", "-", D("80")),
+        (E, E, "11.24 调试，巡检", E, E, E, E, E, E),
+    ],
+    "lines": [
+        ("甲地", "11.3-11.4", "出差甲地", D("80"), "-", "-", "-", "-", D("80")),
+        (E, E, "11.3 出差A", D("150"), "-", D("150"), "-", "-", "-"),
+        (E, E, "11.18 出差A", D("300"), D("300"), "-", "-", "-", "-"),
+        ("甲地", "11.10-11.11", "出差甲地", D("80"), "-", "-", "-", "-", D("80")),
+        (E, E, "11.18 出差B-C", D("210"), D("120"), D("90"), "-", "-", "-"),
+        ("客户丙", "11.12", "接待客户丙", D("70.15"), "-", D("30.15"), D("40"), "-", "-"),
+        ("礼品X", "11.20", "礼品+运费", D("65"), "-", "-", D("65"), "-", "-"),
+        ("11.15接待某某", "11.18", "", D("28.15"), "-", D("28.15"), "-", "-", "-"),
+        ("出差乙地", "11.23-11.24", "出差乙地", D("80"), "-", "-", "-", "-", D("80")),
+        (E, E, "11.24 调试，巡检", D("29"), "-", D("29"), "-", "-", "-"),
+    ],
+}
+# 纵向合并：每个出差块的地区、日期；方案 A 再加金额几列
+_BLOCKS = [(4, 6), (7, 8), (12, 13)]
+EXPECTED_MERGES = {
+    "merged": {f"{c}{a}:{c}{b}" for a, b in _BLOCKS for c in "ABDEFGHI"},
+    "lines": {f"{c}{a}:{c}{b}" for a, b in _BLOCKS for c in "AB"},
+}
+TEMPLATE_MERGES = {"A29:I29", "C28:I28", "C26:I26", "A1:I1", "A27:B27", "C27:I27"}
+REGIONS = ["甲地", "甲地", "客户丙", "礼品X", "11.15接待某某", "出差乙地"]
+
 
 # 附件编号跟着报销单的行走；「本笔第几张」发票和凭证一起数；日期是记账日期
 EXPECTED_ZIP = [
@@ -55,8 +87,14 @@ EXPECTED_ZIP = [
 ]
 
 
+@pytest.fixture(params=["merged", "lines"])
+def layout(request, monkeypatch):
+    monkeypatch.setattr("app.rules.settle.SUMMARY_LAYOUT", request.param)
+    return request.param
+
+
 @pytest.fixture
-def built(user_a, fake_clock):
+def built(user_a, fake_clock, layout):
     """按样例的录入顺序造 8 笔记账（每录一条时钟走 1 秒）；返回 (客户端, {zip 里的名字: 原文件})。"""
     c = user_a.client
     fake_clock.t = dt.datetime(2026, 11, 27, 9, 0, tzinfo=clock.TZ)
@@ -111,11 +149,14 @@ def built(user_a, fake_clock):
     return c, files
 
 
-def test_sample_structure(built):
+def test_sample_structure(built, layout):
     c, files = built
+    rows = EXPECTED_ROWS[layout]
     p = c.get(f"/api/settle/{MONTH}/preview").json()
     assert [x["client"] for x in p["pending_entries"]] == ["客户丁"]
-    assert [r["region"] for r in p["rows"]] == [r[0] for r in EXPECTED_ROWS]
+    assert [r["region"] for r in p["rows"]] == REGIONS
+    assert p["totals"]["row_count"] == len(rows) and p["totals"]["sheet_count"] == 1
+    assert p["rows"][0]["summary_lines"] == ["出差甲地", "11.3 出差A", "11.18 出差A"]
     assert p["totals"]["invoice_count"] == 11
     r = c.post(
         f"/api/settle/{MONTH}/generate", json={"id": str(uuid.uuid4()), "remark": "", "include_pending_ack": True}
@@ -139,21 +180,26 @@ def test_sample_structure(built):
         for name in t.namelist():
             if name not in ("xl/worksheets/sheet1.xml", "xl/workbook.xml"):
                 assert x.read(name) == t.read(name), name
-        _, cells = parse_cells(x.read("xl/worksheets/sheet1.xml"))
+        sheet_xml = x.read("xl/worksheets/sheet1.xml")
+        _, cells = parse_cells(sheet_xml)
         _, tpl = parse_cells(t.read("xl/worksheets/sheet1.xml"))
 
     def val(ref):
         return cells[ref][3]
 
-    # 3. 第 4–9 行逐格（值和类型），样式号等于模板；第 10–24 行保持模板（没有内容）
-    for i, want in enumerate(EXPECTED_ROWS):
+    # 3. 第 4–13 行逐格（值和类型），样式号等于模板；第 14–24 行保持模板（没有内容）
+    for i, want in enumerate(rows):
         r = 4 + i
         got = tuple(val(f"{col}{r}") for col in "ABCDEFGHI")
         assert got == want, r
         for col in "ABCDEFGHI":
             assert cells[f"{col}{r}"][0] == tpl[f"{col}{r}"][0], f"{col}{r} 样式号"
         assert cells[f"C{r}"][1] == "inlineStr"  # 摘要空也是空字符串，不补字
-    for r in range(10, 25):
+    merges = re.findall(rb'<mergeCell ref="([A-Z0-9:]+)"/>', sheet_xml)
+    assert len(merges) == len(set(merges))
+    assert {m.decode() for m in merges} == TEMPLATE_MERGES | EXPECTED_MERGES[layout]
+    assert re.search(rb'<mergeCells count="(\d+)">', sheet_xml).group(1) == str(len(merges)).encode()  # type: ignore[union-attr]
+    for r in range(4 + len(rows), 25):
         for col in "ABCDEFGHI":
             ref = f"{col}{r}"
             assert cells.get(ref) == tpl.get(ref), ref
@@ -161,9 +207,9 @@ def test_sample_structure(built):
     assert (val("A2"), val("C2"), val("E2"), val("H2")) == ("员工姓名：张三", "26-11-27", "销售部", "11张")
     assert cells.get("C27") == tpl.get("C27")
     # 5. 合计缓存值和总计（D25 = 各行小计之和，独立算出来）
-    total = sum(row[3] for row in EXPECTED_ROWS)
+    total = sum(row[3] for row in rows if row[3] != E)
     assert total == D("1092.30")
     assert val("D25") == total and val("J25") == total
     assert val("A28") == "总计：1092.30"
     # 6. 补贴：三趟各 80；本地行「-」
-    assert [val(f"I{r}") for r in range(4, 10)] == [D("80"), D("80"), "-", "-", "-", D("80")]
+    assert [val(f"I{r}") for r in (4, 7, 9, 10, 11, 12)] == [D("80"), D("80"), "-", "-", "-", D("80")]

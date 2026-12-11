@@ -20,7 +20,8 @@ TEMPLATE_BYTES = TEMPLATE.read_bytes()
 
 
 def new_sheets(sc: scenarios.Scenario, month: str, policy: str = "original"):
-    return build_sheets(month, sc.trips, sc.entries, sc.attachments, policy=policy)  # type: ignore[arg-type]
+    # 原版 v13 是一个行程一行（摘要用「、」连起来）：比对用 legacy 排法（PR-T）
+    return build_sheets(month, sc.trips, sc.entries, sc.attachments, policy=policy, layout="legacy")  # type: ignore[arg-type]
 
 
 def new_xlsx(sc: scenarios.Scenario, month: str) -> list[bytes]:

@@ -6,6 +6,9 @@
 
 和原版的刻意差异：模板第 15 行缺 E15 这个单元格，原版 `set_cell` 找不到就静默跳过，第 12 行的交通费会丢
 （D 列小计里有、E25 合计里没有）。这里按列序补上 `<c r="E15" s="23">`（和 E14 同样式）。
+
+PR-T：出差行可能占几行（行程名 + 每条摘要一行），地区、日期（方案 A 还有金额几列）的纵向合并追加进模板已有的
+`<mergeCells>`；legacy 排法不加合并，输出和改动之前逐字节一致（黄金样本）。
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import re
 from decimal import Decimal
 
 from app.rules.models import ZERO, Header, Sheet
-from app.rules.settle import ROWS_PER_SHEET, money
+from app.rules.settle import ROWS_PER_SHEET, money, row_lines
 
 from .ooxml import rewrite_parts, xml_text
 from .rmb import upper_xlsx_template
@@ -106,6 +109,17 @@ class _SheetXml:
         else:
             self.set_number(ref, value)
 
+    def add_merges(self, refs: list[str]) -> None:
+        """在模板已有的 <mergeCells> 里追加合并区域（PR-T：一个行程占几行时，地区、日期等列纵向合并）。"""
+        if not refs:
+            return
+        m = re.search(r'<mergeCells count="(\d+)">([\s\S]*?)</mergeCells>', self.xml)
+        if m is None:
+            raise ValueError("模板里没有 <mergeCells>")
+        body = m.group(2) + "".join(f'<mergeCell ref="{r}"/>' for r in refs)
+        cell = f'<mergeCells count="{int(m.group(1)) + len(refs)}">{body}</mergeCells>'
+        self.xml = self.xml[: m.start()] + cell + self.xml[m.end() :]
+
     def set_formula_cache(self, ref: str, value: Decimal | str) -> None:
         """保留 `<f>` 原文，写上缓存值。字符串结果加 t="str"。"""
         m = self._find(ref)
@@ -142,21 +156,35 @@ def grand_total_text(total: Decimal) -> str:
     return "总计：" + format(money(total), "f")
 
 
+AMOUNT_COLS = "EFGHI"  # 交通、住宿、招待、办公、补助；D 是小计
+
+
 def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> str:
-    if len(sheet.rows) > ROWS_PER_SHEET:
-        raise ValueError(f"一张报销单最多 {ROWS_PER_SHEET} 行，收到 {len(sheet.rows)} 行")
+    """一行（Row）在报销单上可能占几行（PR-T，见 rules.row_lines）：第一行写地区、日期、行程名，下面每行只写摘要；
+    地区、日期两列按行数纵向合并，方案 A（merged）金额几列也合并、只在第一行写行程总额，方案 B（lines）每行各写各的。"""
+    blocks = [row_lines(row, sheet.layout) for row in sheet.rows]
+    used = sum(len(b) for b in blocks)
+    if used > ROWS_PER_SHEET:
+        raise ValueError(f"一张报销单最多 {ROWS_PER_SHEET} 行，收到 {used} 行")
     sx = _SheetXml(xml)
-    for i, row in enumerate(sheet.rows):
-        r = FIRST_ROW + i
+    merges: list[str] = []
+    r = FIRST_ROW
+    for row, lines in zip(sheet.rows, blocks, strict=True):
         sx.set_text(f"A{r}", row.region)
         sx.set_text(f"B{r}", row.date_text)
-        sx.set_text(f"C{r}", row.summary)
-        sx.set_number(f"D{r}", row.subtotal)
-        sx.set_amount_or_dash(f"E{r}", row.transport)
-        sx.set_amount_or_dash(f"F{r}", row.lodging)
-        sx.set_amount_or_dash(f"G{r}", row.entertain)
-        sx.set_amount_or_dash(f"H{r}", row.office)
-        sx.set_amount_or_dash(f"I{r}", row.subsidy)
+        for k, line in enumerate(lines):
+            sx.set_text(f"C{r + k}", line.summary)
+            if line.amounts is None:
+                continue
+            sx.set_number(f"D{r + k}", money(line.subtotal))  # type: ignore[arg-type]
+            for col, v in zip(AMOUNT_COLS, line.amounts, strict=True):
+                sx.set_amount_or_dash(f"{col}{r + k}", v)
+        if len(lines) > 1:
+            last = r + len(lines) - 1
+            cols = "AB" + ("DEFGHI" if lines[1].amounts is None else "")
+            merges.extend(f"{c}{r}:{c}{last}" for c in cols)
+        r += len(lines)
+    sx.add_merges(merges)
 
     sx.set_text("A2", "员工姓名：" + (header.name or ""))
     sx.set_text("C2", today.strftime("%y-%m-%d"))

@@ -66,7 +66,12 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   await expect(page.getByTestId('settle-total')).toHaveText('¥688.50')
   await expect(page.getByTestId('invoice-count')).toContainText('1 张')
   if (isMobile) await expect(page.getByTestId('preview-row')).toHaveCount(2)
-  else await expect(page.getByTestId('preview-wide').locator('tbody tr')).toHaveCount(3)
+  else {
+    await expect(page.getByTestId('preview-wide').locator('tbody tr')).toHaveCount(3)
+    // PR-T：出差行的摘要按报销单上的样子分行：行程名一行 + 每条摘要一行（没写摘要的那笔不单独占行）
+    const [, mm, dd] = today.split('-').map(Number)
+    await expect(page.getByTestId('preview-summary').first().locator('span')).toHaveText(['出差南京江宁', `${mm}.${dd} 高铁`])
+  }
   await page.getByLabel('本月备注（可选，填到报销单「备注」栏）').fill('e2e 备注')
   await page.screenshot({ path: `${shots}-settle-preview.png`, fullPage: true })
 

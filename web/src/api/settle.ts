@@ -18,6 +18,8 @@ export interface SettleRow {
   entry_ids: string[]
   trip_id: string | null
   sheet: number
+  /** 报销单上这一行实际占的几行的摘要（PR-T：出差行是行程名 + 每条摘要一行）；老存档没有 */
+  summary_lines?: string[]
 }
 
 export interface SubsidyLine {
