@@ -113,6 +113,8 @@ trips = sa.Table(
     sa.Column("end_date", sa.Date, nullable=False),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
     sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    # 选填的行程摘要（PR-U，迁移 0006）：导出时写在这个行程第一行的摘要格
+    sa.Column("summary", sa.Text, nullable=False, server_default=""),
     sa.CheckConstraint("end_date >= start_date", name="trips_dates"),
     sa.CheckConstraint("btrim(region) <> ''", name="trips_region"),
     sa.UniqueConstraint("user_id", "id", name="trips_user_id_id"),

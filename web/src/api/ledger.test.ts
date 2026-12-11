@@ -82,10 +82,14 @@ describe('「自动计算」开关（PR-P）：切了开关算改过', () => {
 })
 
 describe('sameTrip：POST 拿回的是不是这次要存的行程', () => {
-  const t = { region: '南京', start_date: '2026-11-10', end_date: '2026-11-10' }
+  const t = { region: '南京', start_date: '2026-11-10', end_date: '2026-11-10', summary: '设备调试' }
   it('返回日留空等于出发日、地点去空格', () => {
     expect(sameTrip(t, { region: ' 南京 ', start_date: '2026-11-10', end_date: null })).toBe(true)
     expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: '2026-11-11' })).toBe(false)
+  })
+  it('摘要（PR-U）：不带不比，带了去空格后要一样', () => {
+    expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: null, summary: ' 设备调试 ' })).toBe(true)
+    expect(sameTrip(t, { region: '南京', start_date: '2026-11-10', end_date: null, summary: '' })).toBe(false)
   })
 })
 

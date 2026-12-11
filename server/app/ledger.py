@@ -98,7 +98,12 @@ def clean_text(field: str, label: str, raw: str, limit: int, *, required: bool) 
 
 def to_rule_trip(t) -> rules.Trip:
     return rules.Trip(
-        id=str(t.id), region=t.region, start_date=t.start_date, end_date=t.end_date, created_at=t.created_at
+        id=str(t.id),
+        region=t.region,
+        start_date=t.start_date,
+        end_date=t.end_date,
+        created_at=t.created_at,
+        summary=t.summary,
     )
 
 
@@ -120,6 +125,7 @@ def trip_json(t) -> dict:
         "region": t.region,
         "start_date": t.start_date.isoformat(),
         "end_date": t.end_date.isoformat(),
+        "summary": t.summary,
         **subsidy_info(t.start_date, t.end_date),
         "created_at": t.created_at.isoformat(),
         "updated_at": t.updated_at.isoformat(),

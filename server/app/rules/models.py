@@ -38,6 +38,8 @@ class Trip:
     start_date: dt.date
     end_date: dt.date
     created_at: dt.datetime
+    # 选填的行程摘要（PR-U，黄总 12/11）：展开排法下写在这个行程第一行的摘要格
+    summary: str = ""
 
     def __post_init__(self) -> None:
         # 地点去首尾空格（和原版 add_trip 的 strip、本地客户名一致）；空的拒绝
@@ -45,6 +47,7 @@ class Trip:
         if not region:
             raise ValueError("请填出差地点")
         object.__setattr__(self, "region", region)
+        object.__setattr__(self, "summary", (self.summary or "").strip())
         if self.end_date < self.start_date:
             raise ValueError("返回日期不能早于出发日期")
 
@@ -145,6 +148,8 @@ class Row:
     # 出差行（kind="trip"）才有：行程名（「出差长沙」）和写了摘要的那几笔，按日期排好（PR-T）
     title: str = ""
     details: tuple[Detail, ...] = ()
+    # 出差行、只含补贴的行才有：行程上填的摘要（PR-U），展开排法下写在第一行的摘要格
+    trip_summary: str = ""
 
     @property
     def subtotal(self) -> Decimal:

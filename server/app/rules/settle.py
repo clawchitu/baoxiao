@@ -198,6 +198,7 @@ def build_rows(
             trip_id=g.trip.id if g.trip is not None else None,
             title=trip_title(g.region) if g.kind == "trip" else "",
             details=g.detail_rows() if g.kind == "trip" else (),
+            trip_summary=g.trip.summary if g.trip is not None else "",
         )
         keyed.append((row_sort_key(g.trip, tuple(g.entries)), row))
 
@@ -224,6 +225,7 @@ def build_rows(
             entry_ids=(),
             invoice_count=0,
             trip_id=t.id,
+            trip_summary=t.summary,
         )
         keyed.append((row_sort_key(t, ()), row))
 
@@ -255,8 +257,12 @@ def row_lines(row: Row, layout: Layout) -> list[Line]:
     本地记账和只含补贴的行不变，一行。一个行程最多占一张表（21 行），多出来的摘要并进最后一行。
     - merged（A）：地区、日期、金额几列纵向合并，只在第一行写；
     - lines（B，黄总 12/11 定的）：只有地区纵向合并；日期第一行写行程起止、下面每行写自己那天；
-      金额每行各写各的，第一行 = 没写摘要的那几笔 + 出差补助，摘要格默认留空（LINES_HEAD_TITLE）。
+      金额每行各写各的，第一行 = 没写摘要的那几笔 + 出差补助，摘要格写行程上填的摘要，没填留空（PR-U；
+      LINES_HEAD_TITLE 打开时没填写行程名）。
+    只含补贴的行：行程上填了摘要就用它，没填还是「出差补贴」「跨月行程补贴」（legacy 不变）。
     """
+    if layout != "legacy" and row.kind == "subsidy_only" and row.trip_summary:
+        return [Line(row.trip_summary, row.amounts, row.date_text)]
     if layout == "legacy" or row.kind != "trip":
         return [Line(row.summary, row.amounts, row.date_text)]
     if layout not in ("merged", "lines"):
@@ -265,7 +271,8 @@ def row_lines(row: Row, layout: Layout) -> list[Line]:
     if layout == "merged":
         return [Line(row.title, row.amounts, row.date_text), *(Line(t, None, None) for _, t, _ in details)]
     head = tuple(money(row.amounts[i] - sum((a[i] for _, _, a in details), ZERO)) for i in range(4))
-    first = Line(row.title if LINES_HEAD_TITLE else "", (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
+    head_text = row.trip_summary or (row.title if LINES_HEAD_TITLE else "")
+    first = Line(head_text, (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
     return [first, *(Line(t, (*a, ZERO), d) for d, t, a in details)]  # type: ignore[arg-type]
 
 

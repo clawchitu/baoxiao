@@ -328,6 +328,8 @@ def data_hash(data: MonthData, header: Header) -> str:
                     "start": x.start_date.isoformat(),
                     "end": x.end_date.isoformat(),
                     "created": _ts(x.created_at),
+                    # 行程摘要（PR-U）：只在填了时算进去，没填的旧存档不会因为多了这个键变成「有改动」
+                    **({"summary": x.summary} if x.summary else {}),
                 }
                 for x in data.trips
             ),

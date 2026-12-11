@@ -127,13 +127,16 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await page.screenshot({ path: `${shots}-trip-detail.png`, fullPage: true })
 
   // 4. 改返回日：补贴实时变（保存前对话框里就变），保存后详情跟着变
-  await page.getByRole('button', { name: '改日期' }).click()
+  await page.getByRole('button', { name: '改行程' }).click()
   const dlg = page.getByRole('dialog')
   await dlg.getByLabel('返回日期').fill(newEnd)
   await expect(dlg.getByTestId('subsidy-amount')).toHaveText('¥160.00')
   await expect(dlg.getByTestId('subsidy-card')).toContainText('过夜 2 晚')
+  // 选填的行程摘要（PR-U）：填了在详情里显示
+  await dlg.getByLabel('摘要').fill(' 设备安装调试 ')
   await dlg.getByRole('button', { name: '保存' }).click()
   await expect(page.getByTestId('trip-subsidy')).toContainText('补贴 ¥160.00')
+  await expect(page.getByTestId('trip-summary-text')).toHaveText('摘要：设备安装调试')
   await expect(page.getByTestId('trip-summary')).toContainText('¥734.50')
 
   // 5. 本地记一笔，带一张凭证；第一次上传断网（L6-11）：记账已存上，提示「1 张没传上」，点重试后只有一张

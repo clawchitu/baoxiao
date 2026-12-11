@@ -28,6 +28,9 @@ class TripIn(BaseModel):
     start_date: dt.date
     # 留空 = 出发日（当天往返）
     end_date: dt.date | None = None
+    # 选填的行程摘要（PR-U）：导出时写在这个行程第一行的摘要格。改行程时不带 = 不变（旧页面改日期不会把它清掉），
+    # 新建时不带 = 空
+    summary: Str(500) | None = None
 
 
 def _clean(body: TripIn) -> dict:
@@ -36,7 +39,10 @@ def _clean(body: TripIn) -> dict:
     end = ledger.check_date("end_date", "返回日期", body.end_date) if body.end_date is not None else start
     if end < start:
         raise ApiError(422, "invalid", "返回日期不能早于出发日期", fields=["end_date"])
-    return {"region": region, "start_date": start, "end_date": end}
+    values = {"region": region, "start_date": start, "end_date": end}
+    if body.summary is not None:
+        values["summary"] = ledger.clean_text("summary", "摘要", body.summary, ledger.DESCRIPTION_MAX, required=False)
+    return values
 
 
 def _with_totals(conn: sa.Connection, user_id: uuid.UUID, trips: list) -> list[dict]:
