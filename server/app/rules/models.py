@@ -17,8 +17,8 @@ RowKind = Literal["trip", "local", "subsidy_only"]
 # 报销单「摘要」的排法（黄总 12/11，PR-T）：
 # - legacy：一个行程一行，摘要去重后用「、」连起来（原版 v13 的样子，黄金样本比对用）；
 # - merged：方案 A，行程名一行 + 每条摘要一行，地区、日期、金额几列都按行数纵向合并，金额只写一次行程总额；
-# - lines：方案 B，行程名一行 + 每条摘要一行，地区、日期纵向合并，金额每行各记各的，
-#   行程名那行记没写摘要的那几笔和出差补助。
+# - lines：方案 B（黄总 12/11 定），行程名一行 + 每条摘要一行，只有地区纵向合并；日期第一行写行程起止、
+#   下面每行写自己那天；金额每行各记各的，行程名那行记没写摘要的那几笔和出差补助。
 Layout = Literal["legacy", "merged", "lines"]
 
 
@@ -100,8 +100,9 @@ class Header:
 
 @dataclass(frozen=True)
 class Detail:
-    """行程里写了摘要的记账：同一天、同一条摘要的几笔并成一条（PR-T）。"""
+    """行程里写了摘要的一笔记账（PR-T：每笔单独一行，黄总「每笔占一行」「写这一笔自己的金额」）。"""
 
+    entry_id: str
     date: dt.date
     summary: str
     transport: Decimal
@@ -112,10 +113,12 @@ class Detail:
 
 @dataclass(frozen=True)
 class Line:
-    """报销单上实际占的一行（PR-T）。`amounts` 是交通、住宿、招待、办公、补助；None = 被上面合并的格，不写。"""
+    """报销单上实际占的一行（PR-T）。`amounts` 是交通、住宿、招待、办公、补助；`amounts`、`date_text` 为 None
+    = 被上面合并的格，不写。"""
 
     summary: str
     amounts: tuple[Decimal, Decimal, Decimal, Decimal, Decimal] | None
+    date_text: str | None = None
 
     @property
     def subtotal(self) -> Decimal | None:

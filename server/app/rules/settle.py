@@ -23,9 +23,9 @@ CROSS_MONTH_SUMMARY = "跨月行程补贴"
 SAME_MONTH_SUMMARY = "出差补贴"
 
 Policy = Literal["boss", "original"]
-# 生产用的摘要排法（PR-T，黄总 12/11）：行程名一行 + 每条摘要一行。金额怎么排（merged 方案 A / lines 方案 B）
-# 等黄总定，定了只改这一处。
-SUMMARY_LAYOUT: Layout = "merged"
+# 生产用的摘要排法（PR-T，黄总 12/11）：行程名一行 + 每条摘要一行。金额黄总定了方案 B「每一行各写各的」
+# （lines）；方案 A（merged）留着备用，改这一处就能切换。
+SUMMARY_LAYOUT: Layout = "lines"
 TRIP_TITLE_PREFIX = "出差"
 
 
@@ -89,8 +89,8 @@ class _Group:
         self.descs: list[str] = []
         self.cats = [ZERO, ZERO, ZERO, ZERO]
         self.entries: list[Entry] = []
-        # (日期, 摘要) → 四类金额：同一天同一条摘要的几笔并成一条（PR-T）
-        self.details: dict[tuple[dt.date, str], list[Decimal]] = {}
+        # 写了摘要的每一笔（PR-T），按录入先后
+        self.details: list[Detail] = []
 
     def add(self, e: Entry) -> None:
         desc = (e.description or "").strip()
@@ -100,15 +100,12 @@ class _Group:
         for i, v in enumerate(amts):
             self.cats[i] += v
         if desc:
-            d = self.details.setdefault((e.date, desc), [ZERO, ZERO, ZERO, ZERO])
-            for i, v in enumerate(amts):
-                d[i] += v
+            self.details.append(Detail(e.id, e.date, desc, *(money(v) for v in amts)))
         self.entries.append(e)
 
     def detail_rows(self) -> tuple[Detail, ...]:
-        """按日期排；同一天按录入先后（dict 的插入顺序就是录入先后，sorted 是稳定排序）。"""
-        items = sorted(self.details.items(), key=lambda kv: kv[0][0])
-        return tuple(Detail(d, desc, *(money(v) for v in amts)) for (d, desc), amts in items)
+        """按日期排；同一天按录入先后（add 是按录入先后调的，sorted 是稳定排序）。"""
+        return tuple(sorted(self.details, key=lambda d: d.date))
 
 
 def row_sort_key(trip: Trip | None, entries: tuple[Entry, ...]) -> tuple:
@@ -220,15 +217,16 @@ def detail_text(d: Detail) -> str:
     return f"{short_date(d.date)} {d.summary}"
 
 
-def _fold(details: tuple[Detail, ...], keep: int) -> list[tuple[str, tuple[Decimal, ...]]]:
-    """摘要条数太多、一个行程一张表放不下时：前 keep-1 条照排，剩下的并进最后一条（「；」隔开、金额相加）。"""
-    out = [(detail_text(d), (d.transport, d.lodging, d.entertain, d.office)) for d in details]
+def _fold(details: tuple[Detail, ...], keep: int) -> list[tuple[str, str, tuple[Decimal, ...]]]:
+    """(日期, 摘要, 四类金额)。摘要条数太多、一个行程一张表放不下时：前 keep-1 条照排，剩下的并进最后一条
+    （摘要「；」隔开、金额相加，日期写这几条的起止）。"""
+    out = [(short_date(d.date), detail_text(d), (d.transport, d.lodging, d.entertain, d.office)) for d in details]
     if len(out) <= keep:
         return out
-    head, rest = out[: keep - 1], out[keep - 1 :]
-    text = "；".join(t for t, _ in rest)
-    amts = tuple(money(sum((a[i] for _, a in rest), ZERO)) for i in range(4))
-    return [*head, (text, amts)]
+    head, rest = details[: keep - 1], details[keep - 1 :]
+    text = "；".join(detail_text(d) for d in rest)
+    amts = tuple(money(sum((x[2][i] for x in out[keep - 1 :]), ZERO)) for i in range(4))
+    return [*out[: len(head)], (date_range(rest[0].date, rest[-1].date), text, amts)]
 
 
 def row_lines(row: Row, layout: Layout) -> list[Line]:
@@ -236,17 +234,30 @@ def row_lines(row: Row, layout: Layout) -> list[Line]:
 
     只有出差行（kind="trip"）在 merged / lines 下展开：第一行写行程名，下面每条摘要一行。
     本地记账和只含补贴的行不变，一行。一个行程最多占一张表（21 行），多出来的摘要并进最后一行。
+    - merged（A）：地区、日期、金额几列纵向合并，只在第一行写；
+    - lines（B，黄总 12/11 定的）：只有地区纵向合并；日期第一行写行程起止、下面每行写自己那天；
+      金额每行各写各的，行程名那行 = 没写摘要的那几笔 + 出差补助。
     """
     if layout == "legacy" or row.kind != "trip":
-        return [Line(row.summary, row.amounts)]
+        return [Line(row.summary, row.amounts, row.date_text)]
     if layout not in ("merged", "lines"):
         raise ValueError(f"未知的摘要排法：{layout!r}")
     details = _fold(row.details, ROWS_PER_SHEET - 1)
     if layout == "merged":
-        return [Line(row.title, row.amounts), *(Line(t, None) for t, _ in details)]
-    # lines：行程名那行 = 没写摘要的那几笔 + 出差补助
-    head = tuple(money(row.amounts[i] - sum((a[i] for _, a in details), ZERO)) for i in range(4))
-    return [Line(row.title, (*head, row.subsidy)), *(Line(t, (*a, ZERO)) for t, a in details)]  # type: ignore[arg-type]
+        return [Line(row.title, row.amounts, row.date_text), *(Line(t, None, None) for _, t, _ in details)]
+    head = tuple(money(row.amounts[i] - sum((a[i] for _, _, a in details), ZERO)) for i in range(4))
+    first = Line(row.title, (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
+    return [first, *(Line(t, (*a, ZERO), d) for d, t, a in details)]  # type: ignore[arg-type]
+
+
+def line_entry_order(row: Row, layout: Layout) -> tuple[str, ...]:
+    """这一行里的记账，按报销单上的先后（报销包的附件编号跟着它走，PR-N「附件跟着报销单的行走」）。
+    展开的出差行：先是行程名那行（没写摘要的那几笔，按录入先后），再按摘要行的顺序；其他情况就是 entry_ids。"""
+    if layout == "legacy" or row.kind != "trip":
+        return row.entry_ids
+    detailed = [d.entry_id for d in row.details]
+    seen = set(detailed)
+    return (*(i for i in row.entry_ids if i not in seen), *detailed)
 
 
 def line_count(rows: Iterable[Row], layout: Layout) -> int:

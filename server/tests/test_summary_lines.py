@@ -1,5 +1,6 @@
-"""报销单「摘要」按行展开（PR-T，黄总 12/11）：出差行 = 行程名一行 + 每条摘要一行，地区、日期纵向合并；
-金额两种方案：merged（A，金额几列也合并、只写行程总额）、lines（B，每行各记各的，行程名那行记没写摘要的几笔和补助）。
+"""报销单「摘要」按行展开（PR-T，黄总 12/11）：出差行 = 行程名一行 + 每条摘要一行，地区纵向合并；
+两种方案：merged（A，日期、金额几列也合并、只写行程总额）、lines（B，黄总定的：日期、金额每行各写各的，
+行程名那行写行程起止日期、没写摘要的几笔和补助）。
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from app.rules import (
     build_rows,
     build_sheets,
     line_count,
+    line_entry_order,
     row_lines,
     split_sheets,
     trip_title,
@@ -66,19 +68,33 @@ def test_trip_title():
     assert trip_title(" 出差乙地 ") == "出差乙地"
 
 
-def test_details_sorted_by_date_same_day_same_text_merged():
+def test_details_one_line_per_entry_sorted_by_date():
+    """每笔单独一行（同一天同一条摘要也不并，PR-T 第 1 轮 Codex），按日期排，同一天按录入先后。"""
     [r] = rows_of(*changsha())
     assert r.title == "出差长沙"
-    assert [(d.date.day, d.summary) for d in r.details] == [(8, "打车"), (9, "客户餐"), (10, "售后")]
-    assert r.details[0].transport == D("74.50")
+    assert [(d.date.day, d.summary, d.transport) for d in r.details] == [
+        (8, "打车", D("46.50")),
+        (8, "打车", D("28.00")),
+        (9, "客户餐", D("0.00")),
+        (10, "售后", D("32.00")),
+    ]
     # 老的一行摘要不变（legacy）
     assert r.summary == "客户餐、打车、售后"
+
+
+def test_attachment_order_follows_lines():
+    """报销包的附件编号跟着报销单的行走：先行程名那行（没写摘要的几笔，按录入先后），再按摘要行的顺序。"""
+    [r] = rows_of(*changsha())
+    assert r.entry_ids == ("e0", "e1", "e2", "e3", "e4", "e5")
+    for layout in LAYOUTS:
+        assert line_entry_order(r, layout) == ("e2", "e5", "e1", "e4", "e0", "e3")
+    assert line_entry_order(r, "legacy") == r.entry_ids
 
 
 def test_merged_layout():
     [r] = rows_of(*changsha())
     lines = row_lines(r, "merged")
-    assert [x.summary for x in lines] == ["出差长沙", "12.8 打车", "12.9 客户餐", "12.10 售后"]
+    assert [x.summary for x in lines] == ["出差长沙", "12.8 打车", "12.8 打车", "12.9 客户餐", "12.10 售后"]
     assert lines[0].amounts == r.amounts and lines[0].subtotal == r.subtotal == D("1879.50")
     assert all(x.amounts is None for x in lines[1:])
 
@@ -89,11 +105,42 @@ def test_lines_layout_amounts():
     got = [(x.summary, x.amounts) for x in lines]
     assert got == [
         ("出差长沙", (D("553.00"), D("600.00"), D("0.00"), D("0.00"), D("240.00"))),  # 没写摘要的两笔 + 3 晚补助
-        ("12.8 打车", (D("74.50"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
+        ("12.8 打车", (D("46.50"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
+        ("12.8 打车", (D("28.00"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
         ("12.9 客户餐", (D("0.00"), D("0.00"), D("380.00"), D("0.00"), D("0"))),
         ("12.10 售后", (D("32.00"), D("0.00"), D("0.00"), D("0.00"), D("0"))),
     ]
     assert sum(x.subtotal for x in lines) == r.subtotal  # type: ignore[misc]
+    assert [x.date_text for x in lines] == ["12.8-12.11", "12.8", "12.8", "12.9", "12.10"]
+    assert [x.date_text for x in row_lines(r, "merged")] == ["12.8-12.11", None, None, None, None]
+
+
+def test_fold_date_range_spans_folded_days():
+    t = Trip("t1", "长沙", dt.date(2026, 12, 1), dt.date(2026, 12, 30), T0)
+    entries = [
+        Entry(
+            f"e{i}",
+            "trip",
+            dt.date(2026, 12, 1 + i),
+            T0 + dt.timedelta(minutes=i),
+            trip_id="t1",
+            description="售后",
+            amt_office=D(1),
+        )
+        for i in range(25)
+    ]
+    [r] = rows_of(t, entries)
+    lines = row_lines(r, "lines")
+    assert len(lines) == ROWS_PER_SHEET
+    assert lines[-2].date_text == "12.19"
+    assert lines[-1].date_text == "12.20-12.25"
+    assert sum(x.subtotal for x in lines) == r.subtotal  # type: ignore[misc]
+
+
+def test_production_layout_is_b():
+    from app.rules import current_layout
+
+    assert current_layout() == "lines"
 
 
 def test_trip_without_any_summary_is_one_line_with_title():
@@ -149,6 +196,7 @@ def test_too_many_summaries_folded_into_one_sheet(layout):
     lines = row_lines(r, layout)
     assert len(lines) == ROWS_PER_SHEET
     assert lines[-1].summary == "；".join(f"12.1 第{i}条" for i in range(19, 25))
+    assert lines[-1].date_text == ("12.1" if layout == "lines" else None)
     if layout == "lines":
         assert lines[-1].amounts[3] == sum(D(i + 1) for i in range(19, 25))  # type: ignore[index]
         assert sum(x.subtotal for x in lines) == r.subtotal  # type: ignore[misc]
@@ -158,7 +206,7 @@ def test_too_many_summaries_folded_into_one_sheet(layout):
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_split_keeps_a_trip_on_one_sheet(layout):
-    t, entries = changsha()  # 4 行
+    t, entries = changsha()  # 5 行
     locals_ = [
         Entry(
             f"l{i}",
@@ -173,7 +221,7 @@ def test_split_keeps_a_trip_on_one_sheet(layout):
     rows = build_rows("2026-12", [t], [*locals_, *entries], [])
     sheets = split_sheets("2026-12", rows, layout)
     assert [len(s.rows) for s in sheets] == [19, 1]  # 19 + 4 > 21：整个行程挪到第二张
-    assert [line_count(s.rows, layout) for s in sheets] == [19, 4]
+    assert [line_count(s.rows, layout) for s in sheets] == [19, 5]
     assert all(s.layout == layout for s in sheets)
 
 
@@ -231,16 +279,27 @@ def test_xlsx_changsha(layout):
 
     if layout == "merged":
         assert row(4) == ("长沙", "12.8-12.11", "出差长沙", D("1879.5"), D("659.5"), D("600"), D("380"), "-", D("240"))
-        for r, text in ((5, "12.8 打车"), (6, "12.9 客户餐"), (7, "12.10 售后")):
+        for r, text in ((5, "12.8 打车"), (6, "12.8 打车"), (7, "12.9 客户餐"), (8, "12.10 售后")):
             assert row(r) == ("", "", text, "", "", "", "", "", "")
         merged_cols = "ABDEFGHI"
     else:
         assert row(4) == ("长沙", "12.8-12.11", "出差长沙", D("1393"), D("553"), D("600"), "-", "-", D("240"))
-        assert row(5) == ("", "", "12.8 打车", D("74.5"), D("74.5"), "-", "-", "-", "-")
-        assert row(6) == ("", "", "12.9 客户餐", D("380"), "-", "-", D("380"), "-", "-")
-        assert row(7) == ("", "", "12.10 售后", D("32"), D("32"), "-", "-", "-", "-")
-        merged_cols = "AB"
+        assert row(5) == ("", "12.8", "12.8 打车", D("46.5"), D("46.5"), "-", "-", "-", "-")
+        assert row(6) == ("", "12.8", "12.8 打车", D("28"), D("28"), "-", "-", "-", "-")
+        assert row(7) == ("", "12.9", "12.9 客户餐", D("380"), "-", "-", D("380"), "-", "-")
+        assert row(8) == ("", "12.10", "12.10 售后", D("32"), D("32"), "-", "-", "-", "-")
+        merged_cols = "A"
     assert cells["D25"][3] == D("1879.5")
-    refs = set(re.findall(rb'<mergeCell ref="([A-Z]+4:[A-Z]+7)"/>', xml))
-    assert refs == {f"{c}4:{c}7".encode() for c in merged_cols}
+    refs = set(re.findall(rb'<mergeCell ref="([A-Z]+4:[A-Z]+8)"/>', xml))
+    assert refs == {f"{c}4:{c}8".encode() for c in merged_cols}
     assert b'<mergeCells count="%d">' % (6 + len(merged_cols)) in xml
+
+
+def test_xlsx_lines_head_all_zero_writes_dash():
+    """方案 B：每笔都写了摘要、当天来回没有补助时，行程名那行五列都是 0：小计也写「-」（Opus 第 1 轮细节）。"""
+    t = Trip("t1", "苏州", dt.date(2026, 12, 5), dt.date(2026, 12, 5), T0)
+    es = [Entry("e1", "trip", dt.date(2026, 12, 5), T0, trip_id="t1", description="售后", amt_transport=D("20"))]
+    _, cells = parse_cells(sheet_xml("lines", t, es))
+    assert tuple(cells[f"{c}4"][3] for c in "ABCDEFGHI") == ("苏州", "12.5", "出差苏州", "-", "-", "-", "-", "-", "-")
+    assert tuple(cells[f"{c}5"][3] for c in "BCDE") == ("12.5", "12.5 售后", D("20"), D("20"))
+    assert cells["D25"][3] == D("20")

@@ -7,7 +7,7 @@
 和原版的刻意差异：模板第 15 行缺 E15 这个单元格，原版 `set_cell` 找不到就静默跳过，第 12 行的交通费会丢
 （D 列小计里有、E25 合计里没有）。这里按列序补上 `<c r="E15" s="23">`（和 E14 同样式）。
 
-PR-T：出差行可能占几行（行程名 + 每条摘要一行），地区、日期（方案 A 还有金额几列）的纵向合并追加进模板已有的
+PR-T：出差行可能占几行（行程名 + 每条摘要一行），地区（方案 A 还有日期、金额几列）的纵向合并追加进模板已有的
 `<mergeCells>`；legacy 排法不加合并，输出和改动之前逐字节一致（黄金样本）。
 """
 
@@ -160,8 +160,8 @@ AMOUNT_COLS = "EFGHI"  # 交通、住宿、招待、办公、补助；D 是小�
 
 
 def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> str:
-    """一行（Row）在报销单上可能占几行（PR-T，见 rules.row_lines）：第一行写地区、日期、行程名，下面每行只写摘要；
-    地区、日期两列按行数纵向合并，方案 A（merged）金额几列也合并、只在第一行写行程总额，方案 B（lines）每行各写各的。"""
+    """一行（Row）在报销单上可能占几行（PR-T，见 rules.row_lines）：第一行写地区、日期、行程名，下面每行写摘要；
+    地区列按行数纵向合并。方案 A（merged）日期、金额几列也合并、只在第一行写；方案 B（lines）日期、金额每行各写各的。"""
     blocks = [row_lines(row, sheet.layout) for row in sheet.rows]
     used = sum(len(b) for b in blocks)
     if used > ROWS_PER_SHEET:
@@ -171,17 +171,20 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
     r = FIRST_ROW
     for row, lines in zip(sheet.rows, blocks, strict=True):
         sx.set_text(f"A{r}", row.region)
-        sx.set_text(f"B{r}", row.date_text)
         for k, line in enumerate(lines):
+            if line.date_text is not None:
+                sx.set_text(f"B{r + k}", line.date_text)
             sx.set_text(f"C{r + k}", line.summary)
             if line.amounts is None:
                 continue
-            sx.set_number(f"D{r + k}", money(line.subtotal))  # type: ignore[arg-type]
+            # 方案 B 行程名那行可能五列都是 0（每笔都写了摘要、没有补助）：小计也写「-」，和别的列一样。
+            # 原来的一行一个行程不会出现小计为 0（每笔记账至少一项大于 0），legacy 输出不变。
+            sx.set_amount_or_dash(f"D{r + k}", money(line.subtotal))  # type: ignore[arg-type]
             for col, v in zip(AMOUNT_COLS, line.amounts, strict=True):
                 sx.set_amount_or_dash(f"{col}{r + k}", v)
         if len(lines) > 1:
             last = r + len(lines) - 1
-            cols = "AB" + ("DEFGHI" if lines[1].amounts is None else "")
+            cols = "A" + ("B" if lines[1].date_text is None else "") + ("DEFGHI" if lines[1].amounts is None else "")
             merges.extend(f"{c}{r}:{c}{last}" for c in cols)
         r += len(lines)
     sx.add_merges(merges)
