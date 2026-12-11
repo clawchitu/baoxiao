@@ -14,6 +14,12 @@ KM_STEP = Decimal("0.1")
 EntryMode = Literal["trip", "local"]
 AttachmentKind = Literal["invoice", "other", "nav"]
 RowKind = Literal["trip", "local", "subsidy_only"]
+# 报销单「摘要」的排法（黄总 12/11，PR-T）：
+# - legacy：一个行程一行，摘要去重后用「、」连起来（原版 v13 的样子，黄金样本比对用）；
+# - merged：方案 A，行程名一行 + 每条摘要一行，地区、日期、金额几列都按行数纵向合并，金额只写一次行程总额；
+# - lines：方案 B（黄总 12/11 定），行程名一行 + 每条摘要一行，只有地区纵向合并；日期第一行写行程起止、
+#   下面每行写自己那天；金额每行各记各的，行程名那行记没写摘要的那几笔和出差补助。
+Layout = Literal["legacy", "merged", "lines"]
 
 
 def _check_amount(name: str, v: object) -> None:
@@ -93,6 +99,34 @@ class Header:
 
 
 @dataclass(frozen=True)
+class Detail:
+    """行程里写了摘要的记账，报销单上占一行（PR-T）。`entry_ids`：这一行包含的记账（按录入先后）——
+    同一天同一条摘要的几笔并成一行时有几笔，不并时就一笔（见 rules.settle.MERGE_SAME_DAY_SUMMARY）。"""
+
+    entry_ids: tuple[str, ...]
+    date: dt.date
+    summary: str
+    transport: Decimal
+    lodging: Decimal
+    entertain: Decimal
+    office: Decimal
+
+
+@dataclass(frozen=True)
+class Line:
+    """报销单上实际占的一行（PR-T）。`amounts` 是交通、住宿、招待、办公、补助；`amounts`、`date_text` 为 None
+    = 被上面合并的格，不写。"""
+
+    summary: str
+    amounts: tuple[Decimal, Decimal, Decimal, Decimal, Decimal] | None
+    date_text: str | None = None
+
+    @property
+    def subtotal(self) -> Decimal | None:
+        return None if self.amounts is None else sum(self.amounts, Decimal(0))
+
+
+@dataclass(frozen=True)
 class Row:
     """主报销单的一行（第 4–24 行之一）。四类和补贴为 0 时导出写 `-`。"""
 
@@ -108,10 +142,17 @@ class Row:
     entry_ids: tuple[str, ...]
     invoice_count: int
     trip_id: str | None = None
+    # 出差行（kind="trip"）才有：行程名（「出差长沙」）和写了摘要的那几笔，按日期排好（PR-T）
+    title: str = ""
+    details: tuple[Detail, ...] = ()
 
     @property
     def subtotal(self) -> Decimal:
         return self.transport + self.lodging + self.entertain + self.office + self.subsidy
+
+    @property
+    def amounts(self) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
+        return (self.transport, self.lodging, self.entertain, self.office, self.subsidy)
 
 
 @dataclass(frozen=True)
@@ -121,6 +162,7 @@ class Sheet:
     month: str
     index: int  # 从 1 起
     rows: tuple[Row, ...]
+    layout: Layout = "legacy"
 
     @property
     def invoice_count(self) -> int:

@@ -20,7 +20,8 @@ TEMPLATE_BYTES = TEMPLATE.read_bytes()
 
 
 def new_sheets(sc: scenarios.Scenario, month: str, policy: str = "original"):
-    return build_sheets(month, sc.trips, sc.entries, sc.attachments, policy=policy)  # type: ignore[arg-type]
+    # 原版 v13 是一个行程一行（摘要用「、」连起来）：比对用 legacy 排法（PR-T）
+    return build_sheets(month, sc.trips, sc.entries, sc.attachments, policy=policy, layout="legacy")  # type: ignore[arg-type]
 
 
 def new_xlsx(sc: scenarios.Scenario, month: str) -> list[bytes]:
@@ -156,3 +157,21 @@ def test_e15_original_drops_transport_new_keeps_it(tmp_path):
     assert new["E15"] == ("23", "n", None, row12.transport)
     assert new["E14"][0] == "23"
     assert new["E25"][3] == sum(r.transport for r in new_sheets(sc, "2026-11")[0].rows)
+
+
+def test_legacy_xlsx_bytes_unchanged_since_before_pr_t():
+    """legacy 排法（一个行程一行）在 PR-T 之后逐字节不变：黄金场景每个月每张报销单（boss、original 两种口径）的
+    sha256 等于 PR-T 之前的代码（main f8e5ab1）算出来的（Codex 第 2 轮）。"""
+    import hashlib
+    import json
+
+    want = json.loads((Path(__file__).parent / "legacy_xlsx_sha256.json").read_text())
+    got = {}
+    for make in scenarios.ALL:
+        sc = make()
+        for month in sc.months:
+            for pol in ("boss", "original"):
+                for sh in build_sheets(month, sc.trips, sc.entries, sc.attachments, policy=pol, layout="legacy"):  # type: ignore[arg-type]
+                    key = f"{make.__name__}/{month}/{pol}/{sh.index}"
+                    got[key] = hashlib.sha256(fill_xlsx(TEMPLATE_BYTES, sh, sc.header, scenarios.TODAY)).hexdigest()
+    assert got == want

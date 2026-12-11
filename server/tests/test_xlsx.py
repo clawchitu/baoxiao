@@ -182,5 +182,8 @@ def test_end_to_end_with_rules():
     es = [Entry("e1", "trip", dt.date(2026, 11, 2), T0, trip_id="t1", amt_transport=D("96.5"), description="高铁")]
     [s] = build_sheets("2026-11", trips, es, [])
     c = cells_of(fill_xlsx(TPL, s, Header("王小明", "市场部"), TODAY))
-    assert (c["B4"][3], c["D4"][3], c["I4"][3], c["D25"][3]) == ("10.30-11.2", D("336.5"), D("240"), D("336.5"))
+    # PR-T 方案 B：第一行（摘要留空）记补助，「11.2 高铁」单独一行记这一笔
+    assert (c["B4"][3], c["C4"][3], c["D4"][3], c["I4"][3]) == ("10.30-11.2", "", D("240"), D("240"))
+    assert (c["B5"][3], c["C5"][3], c["D5"][3], c["E5"][3]) == ("11.2", "11.2 高铁", D("96.5"), D("96.5"))
+    assert c["D25"][3] == D("336.5")
     assert c["C28"][3] == "叁佰叁拾陆元伍角整"

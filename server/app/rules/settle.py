@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
-from .models import CENT, ZERO, Attachment, Entry, Row, Sheet, Trip
+from .models import CENT, ZERO, Attachment, Detail, Entry, Layout, Line, Row, Sheet, Trip
 
 SUBSIDY_PER_NIGHT = Decimal("80")
 ROWS_PER_SHEET = 21  # 模板第 4–24 行
@@ -23,6 +23,27 @@ CROSS_MONTH_SUMMARY = "跨月行程补贴"
 SAME_MONTH_SUMMARY = "出差补贴"
 
 Policy = Literal["boss", "original"]
+# 生产用的摘要排法（PR-T，黄总 12/11）：行程名一行 + 每条摘要一行。金额黄总定了方案 B「每一行各写各的」
+# （lines）；方案 A（merged）留着备用，改这一处就能切换。
+SUMMARY_LAYOUT: Layout = "lines"
+TRIP_TITLE_PREFIX = "出差"
+# 方案 B 第一行（没写摘要的几笔 + 补助）的摘要格写不写行程名：黄总 12/11「第一行摘要不填行不行」→ 默认留空
+LINES_HEAD_TITLE = False
+# 同一天、同一条摘要的几笔并成一行（金额相加）还是各占一行：黄总 12/11 定「写摘要是想简述这一笔的支出」
+# → 每笔写了摘要的单独一行，不并
+MERGE_SAME_DAY_SUMMARY = False
+
+
+def layout_key() -> str:
+    """排法和两个开关合起来，记进存档的 data_hash：任何一个改了，旧存档都显示「有改动」。"""
+    return f"{current_layout()}|head_title={int(LINES_HEAD_TITLE)}|merge_same_day={int(MERGE_SAME_DAY_SUMMARY)}"
+
+
+def current_layout() -> Layout:
+    """现在用的摘要排法。调用时才读 SUMMARY_LAYOUT（测试可以换着试两种方案）。"""
+    return SUMMARY_LAYOUT
+
+
 _MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
 
@@ -61,8 +82,14 @@ def _check_month(month: str) -> None:
         raise ValueError(f"月份格式应为 YYYY-MM：{month!r}")
 
 
+def trip_title(region: str) -> str:
+    """行程名：「出差」+ 地点（地点本身已经以「出差」开头就不再加）。"""
+    region = region.strip()
+    return region if region.startswith(TRIP_TITLE_PREFIX) else TRIP_TITLE_PREFIX + region
+
+
 class _Group:
-    __slots__ = ("kind", "region", "date_text", "trip", "descs", "cats", "entries")
+    __slots__ = ("kind", "region", "date_text", "trip", "descs", "cats", "entries", "details")
 
     def __init__(self, kind, region, date_text, trip):
         self.kind = kind
@@ -72,14 +99,32 @@ class _Group:
         self.descs: list[str] = []
         self.cats = [ZERO, ZERO, ZERO, ZERO]
         self.entries: list[Entry] = []
+        # 写了摘要的记账（PR-T），按录入先后：[日期, 摘要, 记账 id 们, 四类金额]
+        self.details: list[list] = []
 
     def add(self, e: Entry) -> None:
         desc = (e.description or "").strip()
         if desc and desc not in self.descs:
             self.descs.append(desc)
-        for i, v in enumerate((e.amt_transport, e.amt_lodging, e.amt_entertain, e.amt_office)):
+        amts = (e.amt_transport, e.amt_lodging, e.amt_entertain, e.amt_office)
+        for i, v in enumerate(amts):
             self.cats[i] += v
+        if desc:
+            hit = None
+            if MERGE_SAME_DAY_SUMMARY:
+                hit = next((d for d in self.details if d[0] == e.date and d[1] == desc), None)
+            if hit is None:
+                hit = [e.date, desc, [], [ZERO, ZERO, ZERO, ZERO]]
+                self.details.append(hit)
+            hit[2].append(e.id)
+            for i, v in enumerate(amts):
+                hit[3][i] += v
         self.entries.append(e)
+
+    def detail_rows(self) -> tuple[Detail, ...]:
+        """按日期排；同一天按录入先后（add 是按录入先后调的，sorted 是稳定排序）。"""
+        items = sorted(self.details, key=lambda d: d[0])
+        return tuple(Detail(tuple(ids), d, desc, *(money(v) for v in amts)) for d, desc, ids, amts in items)
 
 
 def row_sort_key(trip: Trip | None, entries: tuple[Entry, ...]) -> tuple:
@@ -151,6 +196,8 @@ def build_rows(
             entry_ids=ids,
             invoice_count=sum(invoices.get(i, 0) for i in ids),
             trip_id=g.trip.id if g.trip is not None else None,
+            title=trip_title(g.region) if g.kind == "trip" else "",
+            details=g.detail_rows() if g.kind == "trip" else (),
         )
         keyed.append((row_sort_key(g.trip, tuple(g.entries)), row))
 
@@ -184,13 +231,73 @@ def build_rows(
     return [r for _, r in keyed]
 
 
-def split_sheets(month: str, rows: list[Row]) -> list[Sheet]:
-    """每张最多 21 行，超出的进第二张、第三张……（plan.md Q3）。没有行时返回空列表。"""
+def detail_text(d: Detail) -> str:
+    """「12.8 打车」"""
+    return f"{short_date(d.date)} {d.summary}"
+
+
+def _fold(details: tuple[Detail, ...], keep: int) -> list[tuple[str, str, tuple[Decimal, ...]]]:
+    """(日期, 摘要, 四类金额)。摘要条数太多、一个行程一张表放不下时：前 keep-1 条照排，剩下的并进最后一条
+    （摘要「；」隔开、金额相加，日期写这几条的起止）。"""
+    out = [(short_date(d.date), detail_text(d), (d.transport, d.lodging, d.entertain, d.office)) for d in details]
+    if len(out) <= keep:
+        return out
+    head, rest = details[: keep - 1], details[keep - 1 :]
+    text = "；".join(detail_text(d) for d in rest)
+    amts = tuple(money(sum((x[2][i] for x in out[keep - 1 :]), ZERO)) for i in range(4))
+    return [*out[: len(head)], (date_range(rest[0].date, rest[-1].date), text, amts)]
+
+
+def row_lines(row: Row, layout: Layout) -> list[Line]:
+    """一行（一个行程、一组本地记账或只含补贴）在报销单上实际占的几行。
+
+    只有出差行（kind="trip"）在 merged / lines 下展开：第一行写行程名，下面每条摘要一行。
+    本地记账和只含补贴的行不变，一行。一个行程最多占一张表（21 行），多出来的摘要并进最后一行。
+    - merged（A）：地区、日期、金额几列纵向合并，只在第一行写；
+    - lines（B，黄总 12/11 定的）：只有地区纵向合并；日期第一行写行程起止、下面每行写自己那天；
+      金额每行各写各的，第一行 = 没写摘要的那几笔 + 出差补助，摘要格默认留空（LINES_HEAD_TITLE）。
+    """
+    if layout == "legacy" or row.kind != "trip":
+        return [Line(row.summary, row.amounts, row.date_text)]
+    if layout not in ("merged", "lines"):
+        raise ValueError(f"未知的摘要排法：{layout!r}")
+    details = _fold(row.details, ROWS_PER_SHEET - 1)
+    if layout == "merged":
+        return [Line(row.title, row.amounts, row.date_text), *(Line(t, None, None) for _, t, _ in details)]
+    head = tuple(money(row.amounts[i] - sum((a[i] for _, _, a in details), ZERO)) for i in range(4))
+    first = Line(row.title if LINES_HEAD_TITLE else "", (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
+    return [first, *(Line(t, (*a, ZERO), d) for d, t, a in details)]  # type: ignore[arg-type]
+
+
+def line_entry_order(row: Row, layout: Layout) -> tuple[str, ...]:
+    """这一行里的记账，按报销单上的先后（报销包的附件编号跟着它走，PR-N「附件跟着报销单的行走」）。
+    展开的出差行：先是行程名那行（没写摘要的那几笔，按录入先后），再按摘要行的顺序；其他情况就是 entry_ids。"""
+    if layout == "legacy" or row.kind != "trip":
+        return row.entry_ids
+    detailed = [i for d in row.details for i in d.entry_ids]
+    seen = set(detailed)
+    return (*(i for i in row.entry_ids if i not in seen), *detailed)
+
+
+def line_count(rows: Iterable[Row], layout: Layout) -> int:
+    return sum(len(row_lines(r, layout)) for r in rows)
+
+
+def split_sheets(month: str, rows: list[Row], layout: Layout | None = None) -> list[Sheet]:
+    """每张最多 21 行（按实际占的行数算），超出的进第二张、第三张……（plan.md Q3）。一个行程的几行不拆到两张表上。
+    没有行时返回空列表。"""
     _check_month(month)
-    return [
-        Sheet(month=month, index=i // ROWS_PER_SHEET + 1, rows=tuple(rows[i : i + ROWS_PER_SHEET]))
-        for i in range(0, len(rows), ROWS_PER_SHEET)
-    ]
+    layout = layout or current_layout()
+    groups: list[list[Row]] = []
+    used = ROWS_PER_SHEET
+    for r in rows:
+        n = len(row_lines(r, layout))
+        if used + n > ROWS_PER_SHEET:
+            groups.append([])
+            used = 0
+        groups[-1].append(r)
+        used += n
+    return [Sheet(month=month, index=i + 1, rows=tuple(g), layout=layout) for i, g in enumerate(groups)]
 
 
 def build_sheets(
@@ -199,5 +306,6 @@ def build_sheets(
     entries: Iterable[Entry],
     attachments: Iterable[Attachment],
     policy: Policy = "boss",
+    layout: Layout | None = None,
 ) -> list[Sheet]:
-    return split_sheets(month, build_rows(month, trips, entries, attachments, policy))
+    return split_sheets(month, build_rows(month, trips, entries, attachments, policy), layout)

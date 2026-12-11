@@ -206,7 +206,7 @@ function MobileTable({ p }: { p: Preview }) {
         </thead>
         <tbody>
           {p.rows.map((r, i) => (
-            <tr key={i} className={cn('border-b border-[#f0f1f3]', i === 21 && 'border-t-2 border-t-[#fbbf24]')} data-testid="preview-row">
+            <tr key={i} className={cn('border-b border-[#f0f1f3]', newSheet(p.rows, i) && 'border-t-2 border-t-[#fbbf24]')} data-testid="preview-row">
               <td className="max-w-[92px] px-[3px] py-2 text-left">
                 <span className="block truncate font-semibold">{r.region}</span>
                 <small className="block text-[12px] text-muted-foreground">
@@ -235,6 +235,11 @@ function MobileTable({ p }: { p: Preview }) {
       </table>
     </div>
   )
+}
+
+/** 这一行是不是拆出来的第二张、第三张表的第一行（一个行程不拆开，所以按 sheet 看，不按第几行） */
+function newSheet(rows: SettleRow[], i: number): boolean {
+  return i > 0 && rows[i].sheet !== rows[i - 1].sheet
 }
 
 /** 手机窄表：0 写「-」，整数不带 .00 */
@@ -268,12 +273,16 @@ function WideTable({ p }: { p: Preview }) {
         </thead>
         <tbody>
           {p.rows.map((r, i) => (
-            <tr key={i} className={cn(i === 21 && 'border-t-2 border-t-[#fbbf24]')}>
+            <tr key={i} className={cn(newSheet(p.rows, i) && 'border-t-2 border-t-[#fbbf24]')}>
               <td className={cn(td, 'text-left text-muted-foreground')}>{i + 1}</td>
               <td className={cn(td, 'text-left')}>{r.region}</td>
               <td className={cn(td, 'text-left')}>{r.date_text}</td>
-              <td className={cn(td, 'min-w-[160px] whitespace-normal text-left text-[#4b5563]')}>
-                {r.summary}
+              <td className={cn(td, 'min-w-[160px] whitespace-normal text-left text-[#4b5563]')} data-testid="preview-summary">
+                {(r.summary_lines ?? [r.summary]).map((x, k) => (
+                  <span key={k} className="block">
+                    {x}
+                  </span>
+                ))}
                 {p.subsidies.some((s) => s.trip_id === r.trip_id && s.cross_month) && (
                   <Badge variant="warn" className="ml-1.5">
                     跨月补贴

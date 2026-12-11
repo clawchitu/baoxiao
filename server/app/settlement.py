@@ -246,8 +246,9 @@ def totals_of(data: MonthData) -> MonthTotals:
         total=rules.money(sum((r.subtotal for r in rows), ZERO)),
         invoice_count=sum(r.invoice_count for r in rows),
         other_count=sum(1 for x in data.attachments if x.kind == "other"),
-        row_count=len(rows),
-        sheet_count=-(-len(rows) // rules.ROWS_PER_SHEET),
+        # 报销单上实际占的行数（PR-T：一个行程可能占几行）；拆成几张按 split_sheets 算，一个行程不拆开
+        row_count=rules.line_count(rows, rules.current_layout()),
+        sheet_count=len(rules.split_sheets(data.month, rows)),
         car_trip_count=len(data.car_trips),
         car_km=km,
         car_rate=data.rate,
@@ -313,7 +314,10 @@ def data_hash(data: MonthData, header: Header) -> str:
     doc: dict = {
         # v2（PR-N）：行按录入先后、工作表名是结算月、zip 带文件夹条目、附件编号跟着行走——同样的数据生成的文件变了，
         # 旧存档一律显示「有改动」，用户能重新生成一版
-        "v": 2,
+        # v3（PR-T）：出差行改成行程名一行 + 每条摘要一行、地区等列纵向合并——旧存档同理显示「有改动」
+        "v": 3,
+        # 摘要排法也算进去：以后换方案（A ↔ B），旧存档同样显示「有改动」（PR-T 两路评审建议）
+        "layout": rules.layout_key(),
         "month": data.month,
         "header": {"name": header.name, "dept": header.dept},
         "trips": sorted(
@@ -416,6 +420,8 @@ def row_json(r: rules.Row, sheet: int) -> dict:
         "entry_ids": list(r.entry_ids),
         "trip_id": r.trip_id,
         "sheet": sheet,
+        # 报销单上这一行实际占的几行的摘要（PR-T：出差行是行程名 + 每条摘要一行）
+        "summary_lines": [x.summary for x in rules.row_lines(r, rules.current_layout())],
     }
 
 
@@ -480,7 +486,7 @@ def sheets_json(data: MonthData) -> list[dict]:
             {
                 "index": sh.index,
                 "filename": sh.filename,
-                "row_count": len(sh.rows),
+                "row_count": rules.line_count(sh.rows, sh.layout),
                 "invoice_count": sh.invoice_count,
                 "totals": {k: ledger.money_str(v) for k, v in t.items()},
                 "total_upper": upper_xlsx_template(t["D"]),
@@ -514,13 +520,13 @@ def totals_json(t: MonthTotals) -> dict:
 
 
 def overflow_message(t: MonthTotals) -> str | None:
-    if t.row_count <= rules.ROWS_PER_SHEET:
+    if t.sheet_count <= 1:
         return None
     return f"本月共 {t.row_count} 行，会拆成 {t.sheet_count} 张（每张最多 {rules.ROWS_PER_SHEET} 行）"
 
 
 def rows_json(data: MonthData) -> list[dict]:
-    return [row_json(r, i // rules.ROWS_PER_SHEET + 1) for i, r in enumerate(data.rows)]
+    return [row_json(r, sh.index) for sh in rules.split_sheets(data.month, data.rows) for r in sh.rows]
 
 
 def preview_json(conn: sa.Connection, user_id: uuid.UUID, month: str) -> dict:
@@ -639,7 +645,8 @@ def busy() -> ApiError:
 
 def _entry_files(data: MonthData) -> list[package.EntryFiles]:
     """报销包里的附件按报销单的行走（PR-N，对齐黄总 11 月样例）：第 1 行的票编号在最前、连续，再第 2 行……；
-    行内按这一行的记账顺序（Row.entry_ids），一笔里按上传先后。超过 21 行拆出去的行也在 data.rows 里，照样打包。"""
+    行内按这一行的记账在报销单上的先后（PR-T：出差行先是行程名那行的几笔，再按摘要行的日期顺序；见
+    rules.line_entry_order），一笔里按上传先后。超过 21 行拆出去的行也在 data.rows 里，照样打包。"""
     trips = {x.id: x for x in data.trips}
     entries = {str(x.id): x for x in data.entries}
     by_entry: dict = {}
@@ -647,8 +654,9 @@ def _entry_files(data: MonthData) -> list[package.EntryFiles]:
         if x.entry_id is not None:
             by_entry.setdefault(x.entry_id, []).append(x)
     out = []
+    layout = rules.current_layout()
     for row in data.rows:
-        for eid in row.entry_ids:
+        for eid in rules.line_entry_order(row, layout):
             e = entries[eid]
             atts = by_entry.get(e.id, [])
             if not atts:
@@ -849,7 +857,7 @@ def _generate(
                     xlsx_keys=xlsx_keys,
                     docx_key=docx_key,
                     zip_key=zip_key,
-                    overflow=t.row_count > rules.ROWS_PER_SHEET,
+                    overflow=t.sheet_count > 1,
                     created_at=now,
                 )
                 .returning(s_t)
