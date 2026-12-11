@@ -100,9 +100,10 @@ class Header:
 
 @dataclass(frozen=True)
 class Detail:
-    """行程里写了摘要的一笔记账（PR-T：每笔单独一行，黄总「每笔占一行」「写这一笔自己的金额」）。"""
+    """行程里写了摘要的记账，报销单上占一行（PR-T）。`entry_ids`：这一行包含的记账（按录入先后）——
+    同一天同一条摘要的几笔并成一行时有几笔，不并时就一笔（见 rules.settle.MERGE_SAME_DAY_SUMMARY）。"""
 
-    entry_id: str
+    entry_ids: tuple[str, ...]
     date: dt.date
     summary: str
     transport: Decimal

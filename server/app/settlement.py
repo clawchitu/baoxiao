@@ -317,7 +317,7 @@ def data_hash(data: MonthData, header: Header) -> str:
         # v3（PR-T）：出差行改成行程名一行 + 每条摘要一行、地区等列纵向合并——旧存档同理显示「有改动」
         "v": 3,
         # 摘要排法也算进去：以后换方案（A ↔ B），旧存档同样显示「有改动」（PR-T 两路评审建议）
-        "layout": rules.current_layout(),
+        "layout": rules.layout_key(),
         "month": data.month,
         "header": {"name": header.name, "dept": header.dept},
         "trips": sorted(

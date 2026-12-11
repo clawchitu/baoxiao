@@ -27,6 +27,15 @@ Policy = Literal["boss", "original"]
 # （lines）；方案 A（merged）留着备用，改这一处就能切换。
 SUMMARY_LAYOUT: Layout = "lines"
 TRIP_TITLE_PREFIX = "出差"
+# 方案 B 第一行（没写摘要的几笔 + 补助）的摘要格写不写行程名：黄总 12/11「第一行摘要不填行不行」→ 默认留空
+LINES_HEAD_TITLE = False
+# 同一天、同一条摘要的几笔并成一行（金额相加）还是各占一行：黄总还没答复，先并（群里的默认）
+MERGE_SAME_DAY_SUMMARY = True
+
+
+def layout_key() -> str:
+    """排法和两个开关合起来，记进存档的 data_hash：任何一个改了，旧存档都显示「有改动」。"""
+    return f"{current_layout()}|head_title={int(LINES_HEAD_TITLE)}|merge_same_day={int(MERGE_SAME_DAY_SUMMARY)}"
 
 
 def current_layout() -> Layout:
@@ -89,8 +98,8 @@ class _Group:
         self.descs: list[str] = []
         self.cats = [ZERO, ZERO, ZERO, ZERO]
         self.entries: list[Entry] = []
-        # 写了摘要的每一笔（PR-T），按录入先后
-        self.details: list[Detail] = []
+        # 写了摘要的记账（PR-T），按录入先后：[日期, 摘要, 记账 id 们, 四类金额]
+        self.details: list[list] = []
 
     def add(self, e: Entry) -> None:
         desc = (e.description or "").strip()
@@ -100,12 +109,21 @@ class _Group:
         for i, v in enumerate(amts):
             self.cats[i] += v
         if desc:
-            self.details.append(Detail(e.id, e.date, desc, *(money(v) for v in amts)))
+            hit = None
+            if MERGE_SAME_DAY_SUMMARY:
+                hit = next((d for d in self.details if d[0] == e.date and d[1] == desc), None)
+            if hit is None:
+                hit = [e.date, desc, [], [ZERO, ZERO, ZERO, ZERO]]
+                self.details.append(hit)
+            hit[2].append(e.id)
+            for i, v in enumerate(amts):
+                hit[3][i] += v
         self.entries.append(e)
 
     def detail_rows(self) -> tuple[Detail, ...]:
         """按日期排；同一天按录入先后（add 是按录入先后调的，sorted 是稳定排序）。"""
-        return tuple(sorted(self.details, key=lambda d: d.date))
+        items = sorted(self.details, key=lambda d: d[0])
+        return tuple(Detail(tuple(ids), d, desc, *(money(v) for v in amts)) for d, desc, ids, amts in items)
 
 
 def row_sort_key(trip: Trip | None, entries: tuple[Entry, ...]) -> tuple:
@@ -236,7 +254,7 @@ def row_lines(row: Row, layout: Layout) -> list[Line]:
     本地记账和只含补贴的行不变，一行。一个行程最多占一张表（21 行），多出来的摘要并进最后一行。
     - merged（A）：地区、日期、金额几列纵向合并，只在第一行写；
     - lines（B，黄总 12/11 定的）：只有地区纵向合并；日期第一行写行程起止、下面每行写自己那天；
-      金额每行各写各的，行程名那行 = 没写摘要的那几笔 + 出差补助。
+      金额每行各写各的，第一行 = 没写摘要的那几笔 + 出差补助，摘要格默认留空（LINES_HEAD_TITLE）。
     """
     if layout == "legacy" or row.kind != "trip":
         return [Line(row.summary, row.amounts, row.date_text)]
@@ -246,7 +264,7 @@ def row_lines(row: Row, layout: Layout) -> list[Line]:
     if layout == "merged":
         return [Line(row.title, row.amounts, row.date_text), *(Line(t, None, None) for _, t, _ in details)]
     head = tuple(money(row.amounts[i] - sum((a[i] for _, _, a in details), ZERO)) for i in range(4))
-    first = Line(row.title, (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
+    first = Line(row.title if LINES_HEAD_TITLE else "", (*head, row.subsidy), row.date_text)  # type: ignore[arg-type]
     return [first, *(Line(t, (*a, ZERO), d) for d, t, a in details)]  # type: ignore[arg-type]
 
 
@@ -255,7 +273,7 @@ def line_entry_order(row: Row, layout: Layout) -> tuple[str, ...]:
     展开的出差行：先是行程名那行（没写摘要的那几笔，按录入先后），再按摘要行的顺序；其他情况就是 entry_ids。"""
     if layout == "legacy" or row.kind != "trip":
         return row.entry_ids
-    detailed = [d.entry_id for d in row.details]
+    detailed = [i for d in row.details for i in d.entry_ids]
     seen = set(detailed)
     return (*(i for i in row.entry_ids if i not in seen), *detailed)
 
