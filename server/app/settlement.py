@@ -149,12 +149,7 @@ OFFICE_LABEL_MAX = 8
 OTHER_HEADERS = ("交通费", "住宿费", "招待费", "出差补助", "小计", "合计", "摘要", "地区", "日期")
 
 
-def office_label(conn: sa.Connection, user_id: uuid.UUID, month: str) -> str:
-    ml = db.month_labels
-    got = conn.execute(
-        sa.select(ml.c.office_label).where(ml.c.user_id == user_id, ml.c.month == month)
-    ).scalar_one_or_none()
-    return got or OFFICE_DEFAULT
+office_label = ledger.office_label
 
 
 def clean_office_label(raw: str) -> str:
@@ -211,6 +206,7 @@ class MonthTotals:
     car_rate: Decimal  # 当前标准
     car_amount: Decimal
     nav_count: int
+    office_label: str  # 「办公费」那一列这个月的显示名（统计页用，PR-V）
 
 
 def _car_rows(data: MonthData) -> list[rules.CarTrip]:
@@ -254,6 +250,7 @@ def totals_of(data: MonthData) -> MonthTotals:
         car_rate=data.rate,
         car_amount=rules.car_amount(km, data.rate),
         nav_count=sum(1 for x in data.attachments if x.kind == "nav"),
+        office_label=data.office_label,
     )
 
 

@@ -78,11 +78,14 @@ export function MonthPicker({ month, onChange, className }: { month: string; onC
   )
 }
 
-export function Stat({ label, value, className }: { label: string; value: ReactNode; className?: string }) {
+export function Stat({ label, value, className, testId }: { label: string; value: ReactNode; className?: string; testId?: string }) {
   return (
-    <div className={cn('rounded-xl bg-muted p-2.5', className)}>
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <b className="mt-0.5 block text-lg tabular-nums">{value}</b>
+    <div className={cn('min-w-0 rounded-xl bg-muted p-2.5', className)} data-testid={testId}>
+      {/* 名字可能是自己改的（最多 8 个字，几个月不一样时更长）：放不下就换行，最多两行；金额自己占一行，不换行不截断 */}
+      <span className="line-clamp-2 text-sm leading-6 break-words text-muted-foreground" title={label}>
+        {label}
+      </span>
+      <b className="mt-0.5 block text-lg whitespace-nowrap tabular-nums">{value}</b>
     </div>
   )
 }

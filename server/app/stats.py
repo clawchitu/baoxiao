@@ -84,6 +84,7 @@ def month_json(s: MonthStats) -> dict:
         "lodging": _money(t.lodging),
         "entertain": _money(t.entertain),
         "office": _money(t.office),
+        "office_label": t.office_label,  # 「办公费」那一列这个月改过的名字（PR-V）
         "subsidy": _money(t.subsidy),
         "car_amount": _money(t.car_amount),
         "car_km": car.plain(t.car_km),

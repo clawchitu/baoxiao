@@ -194,14 +194,14 @@ function MobileTable({ p }: { p: Preview }) {
         <thead>
           <tr className="border-b border-border text-[12px] text-muted-foreground">
             <th className="px-[3px] py-1.5 text-left font-semibold">地区 / 日期</th>
-            <th className="px-[3px] text-right font-semibold">交通</th>
-            <th className="px-[3px] text-right font-semibold">住宿</th>
-            <th className="px-[3px] text-right font-semibold">招待</th>
+            <th className="px-[3px] text-right font-semibold whitespace-nowrap">交通</th>
+            <th className="px-[3px] text-right font-semibold whitespace-nowrap">住宿</th>
+            <th className="px-[3px] text-right font-semibold whitespace-nowrap">招待</th>
             <th className="px-[3px] text-right font-semibold" data-testid="office-head-mobile">
               {officeShort(p.office_label)}
             </th>
-            <th className="px-[3px] text-right font-semibold">补助</th>
-            <th className="px-[3px] text-right font-semibold">小计</th>
+            <th className="px-[3px] text-right font-semibold whitespace-nowrap">补助</th>
+            <th className="px-[3px] text-right font-semibold whitespace-nowrap">小计</th>
           </tr>
         </thead>
         <tbody>
