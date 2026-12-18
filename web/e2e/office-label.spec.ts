@@ -151,6 +151,7 @@ test('行程汇总卡、统计页也用改过的名字；跨月名字不同时�
   await rename(page, '2025-11', '快递费')
   await page.reload()
   await expect(cell.locator('span')).toHaveText('快递费、展会开销')
+  await expect(page.getByTestId('trip-office-names')).toContainText('11 月快递费，12 月展会开销')
   await each('trip-cross', () => expectFits(cell))
 
   // 3. 统计：月度用那个月的名字；年度两个名字都写，并说明各月叫什么
@@ -163,11 +164,28 @@ test('行程汇总卡、统计页也用改过的名字；跨月名字不同时�
   await expect(page.getByText('办公')).toHaveCount(0)
   await each('stats-year', () => expectFits(page.getByTestId('year-office')))
 
-  // 4. 最长的名字（8 个字）也放得下
-  await rename(page, '2025-12', '展会搭建布置物料')
+  // 4. 不刷新页面：年度 → 12 月 → 去结算，用铅笔改名，退回统计，两页都是新名字。改成最长的（8 个字）
+  await page.getByTestId('bar').nth(11).click()
+  await expect(page.getByTestId('month-office')).toContainText('展会开销')
+  await page.getByRole('link', { name: '去结算' }).click()
+  await page.getByTestId('office-pencil').click()
+  await page.getByTestId('office-label-input').fill('展会搭建布置物料')
+  await page.getByTestId('office-label-input').press('Enter')
+  await expect(page.getByTestId('office-label')).toHaveText('展会搭建布置物料')
+  await page.goBack()
+  await expect(page.getByTestId('month-office')).toContainText('展会搭建布置物料')
+  await page.goBack()
+  await expect(page.getByTestId('year-office').locator('span')).toHaveText('快递费、展会搭建布置物料')
+  await expect(page.getByTestId('year-office-names')).toContainText('12 月展会搭建布置物料')
+
+  // 5. 最长的名字也放得下；两个月各一个 8 字的，小格里可能省略，下面那行写全
   await page.goto(`/trips/${nj.id}`)
   await expect(cell.locator('span')).toHaveText('展会搭建布置物料')
   await each('trip-long', () => expectFits(cell))
+  await rename(page, '2025-11', '快递文件印刷杂费')
+  await page.goto(`/trips/${sh.id}`)
+  await expect(page.getByTestId('trip-office-names')).toContainText('11 月快递文件印刷杂费，12 月展会搭建布置物料')
+  await each('trip-cross-long', async () => {})
   // 结算预览、账目明细：长名字不把页面撑出横向滚动
   for (const [name, url] of [['settle', '/settle/2025-12'], ['entries', '/entries?month=2025-12']] as const) {
     await page.goto(url)

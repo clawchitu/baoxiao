@@ -9,12 +9,12 @@ import type { ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useMonthStats, useYearStats, type MonthStats, type MonthStatsDetail, type YearStats } from '@/api/stats'
 import { Icon } from '@/components/Icons'
-import { MonthPicker } from '@/components/ledger/Bits'
+import { MonthPicker, OfficeNames } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
-import { isMonth, monthLabel, monthShort, todayShanghai } from '@/lib/dates'
+import { isMonth, monthLabel, todayShanghai } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
 import { officeLabelOver, officeMonthLabels } from '@/lib/officeLabel'
 import { barHeights, barLabel, isYear } from '@/lib/stats'
@@ -100,11 +100,7 @@ function YearBody({ y }: { y: YearStats }) {
           ))}
           <Cell label="车补" value={formatMoney(t.car_amount, { symbol: false })} testId="year-car_amount" />
         </div>
-        {new Set(offices.map((o) => o.label)).size > 1 && (
-          <CardHint className="mt-2" data-testid="year-office-names">
-            「{office}」是报销单上的同一列，各月名字不一样：{offices.map((o) => `${monthShort(o.month)}${o.label}`).join('，')}。
-          </CardHint>
-        )}
+        <OfficeNames months={offices} className="mt-2" testId="year-office-names" />
         <div className="mt-3 space-y-1 text-[15px] leading-relaxed">
           <div data-testid="year-trips">
             出差 <b>{t.trip_count} 次</b> · 发票 <b>{t.invoice_count} 张</b>

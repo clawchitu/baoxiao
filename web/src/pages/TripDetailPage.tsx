@@ -9,7 +9,7 @@ import { errorMessage, isApiError } from '@/api/client'
 import { AMOUNT_FIELDS, useDeletePreview, useDeleteTrip, useSaveTrip, useTrip, type AmountField, type Entry, type Trip, type TripTotals } from '@/api/ledger'
 import { useOfficeLabelsOf } from '@/api/settle'
 import { Icon } from '@/components/Icons'
-import { AttachCounts, EntryLines, PendingCount, Stat } from '@/components/ledger/Bits'
+import { AttachCounts, EntryLines, OfficeNames, PendingCount, Stat } from '@/components/ledger/Bits'
 import { SubsidyCard, TripFields } from '@/components/ledger/TripFields'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
@@ -141,11 +141,14 @@ function CategoryStats({ entries, totals, subsidyMonth }: { entries: Entry[]; to
   const labels = useOfficeLabelsOf(used.length ? used : [subsidyMonth])
   const short = categoryShort(officeLabelOver(labels))
   return (
-    <div className="mt-2.5 grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-4 lg:grid-cols-2" data-testid="trip-cats">
-      {AMOUNT_FIELDS.map((f: AmountField) => (
-        <Stat key={f} label={short[f]} value={formatShort(totals[f])} className="[&_b]:text-[15px]" testId={`trip-${f}`} />
-      ))}
-    </div>
+    <>
+      <div className="mt-2.5 grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-4 lg:grid-cols-2" data-testid="trip-cats">
+        {AMOUNT_FIELDS.map((f: AmountField) => (
+          <Stat key={f} label={short[f]} value={formatShort(totals[f])} className="[&_b]:text-[15px]" testId={`trip-${f}`} />
+        ))}
+      </div>
+      <OfficeNames months={labels} className="mt-2" testId="trip-office-names" />
+    </>
   )
 }
 
