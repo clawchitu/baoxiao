@@ -38,12 +38,11 @@ def parse_id(raw: str) -> uuid.UUID:
         raise not_found() from None
 
 
-def parse_amount(field: str, raw: str, label: str | None = None) -> Decimal:
+def parse_amount(field: str, raw: str, label: str) -> Decimal:
     """一个金额框：空串算 0；只收不带符号的十进制数，最多两位小数（多了拒绝，plan.md PR7 验收）。"""
     s = raw.strip()
     if s == "":
         return ZERO
-    label = label or AMOUNT_LABELS[field]
     if not _AMOUNT_RE.fullmatch(s):
         if re.fullmatch(r"[0-9]+\.[0-9]{3,}", s):
             msg = f"{label}最多两位小数"
@@ -55,6 +54,22 @@ def parse_amount(field: str, raw: str, label: str | None = None) -> Decimal:
             msg = f"{label}要填数字"
         raise ApiError(422, "invalid", msg, fields=[field])
     return Decimal(s)
+
+
+def office_label(conn: sa.Connection, user_id: uuid.UUID, month: str) -> str:
+    """「办公费」那一列这个结算月的显示名（PR-O）；没改过就是「办公费」。"""
+    ml = db.month_labels
+    got = conn.execute(
+        sa.select(ml.c.office_label).where(ml.c.user_id == user_id, ml.c.month == month)
+    ).scalar_one_or_none()
+    return got or AMOUNT_LABELS["amt_office"]
+
+
+def amount_label(conn: sa.Connection, user_id: uuid.UUID, field: str, date: dt.date) -> str:
+    """这一笔的某一类在页面上叫什么：办公费按这一笔的结算月显示改过的名字（报错也用它，别再写死，PR-V）。"""
+    if field == "amt_office":
+        return office_label(conn, user_id, rules.month_of(date))
+    return AMOUNT_LABELS[field]
 
 
 def money_str(v: Decimal) -> str:
@@ -247,7 +262,8 @@ def recompute_amounts(conn: sa.Connection, user_id: uuid.UUID, entry_id: uuid.UU
     values = {f: rules.money(Decimal(sums.get(f) or ZERO)) for f in AMOUNT_FIELDS}
     for f, v in values.items():
         if v >= AMOUNT_CAP:
-            raise ApiError(422, "invalid", f"这一笔的{AMOUNT_LABELS[f]}加起来太大了", fields=[f])
+            label = amount_label(conn, user_id, f, row.date)
+            raise ApiError(422, "invalid", f"这一笔的{label}加起来太大了", fields=[f])
     same_amounts = all(getattr(row, f) == v for f, v in values.items()) and row.unpriced_count == unpriced
     if same_amounts and row.uploading_count == uploading:
         return row

@@ -85,15 +85,18 @@ def _clean(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields, amount_mo
         )
     # 按附件汇总的记账：金额只由附件来（建的时候还没有附件，就是 0），请求体里的金额不看
     if amount_mode == "manual":
-        values.update(_manual_amounts(body))
+        values.update(_manual_amounts(conn, user_id, body))
     values["description"] = ledger.clean_text(
         "description", "摘要", body.description, ledger.DESCRIPTION_MAX, required=False
     )
     return values
 
 
-def _manual_amounts(body: EntryFields) -> dict:
-    return {f: ledger.parse_amount(f, getattr(body, f)) for f in ledger.AMOUNT_FIELDS}
+def _manual_amounts(conn: sa.Connection, user_id: uuid.UUID, body: EntryFields) -> dict:
+    return {
+        f: ledger.parse_amount(f, getattr(body, f), ledger.amount_label(conn, user_id, f, body.date))
+        for f in ledger.AMOUNT_FIELDS
+    }
 
 
 def _one_json(conn: sa.Connection, user_id: uuid.UUID, row) -> dict:
@@ -240,7 +243,7 @@ def update_entry(entry_id: str, body: EntryFields, user: Me) -> dict:
             raise mode_changed()
         mode = body.amount_mode or locked.amount_mode
         if mode == "manual" and body.amount_mode == "manual":
-            values.update(_manual_amounts(body))
+            values.update(_manual_amounts(conn, user.id, body))
             # 手填：待补只看四个框（和没传完的附件），没金额的票不算（PR-P）
             values["unpriced_count"] = 0
         row = conn.execute(

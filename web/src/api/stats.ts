@@ -11,6 +11,8 @@ export interface MonthStats {
   lodging: string
   entertain: string
   office: string
+  /** 「办公费」那一列这个月改过的名字（没改是「办公费」） */
+  office_label: string
   subsidy: string
   car_amount: string
   car_km: string
@@ -30,7 +32,7 @@ export interface YearStats {
   year: number
   car_rate: string
   months: MonthStats[]
-  totals: Omit<MonthStats, 'month' | 'car_rate'>
+  totals: Omit<MonthStats, 'month' | 'car_rate' | 'office_label'>
 }
 
 export const statsKeys = {

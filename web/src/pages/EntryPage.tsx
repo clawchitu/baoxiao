@@ -23,7 +23,6 @@ import { toast } from 'sonner'
 import { errorMessage, isApiError } from '@/api/client'
 import {
   AMOUNT_FIELDS,
-  AMOUNT_LABELS,
   abandonUploads,
   invalidateLedger,
   keys,
@@ -53,7 +52,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { FieldError, Input, Label } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { OfficeLabelProvider, OfficePencil } from '@/components/ledger/OfficeLabel'
-import { useAmountLabels, useCategoryShort, useOfficeLabelCtx } from '@/lib/officeLabel'
+import { amountLabels, useAmountLabels, useCategoryShort, useOfficeLabelCtx } from '@/lib/officeLabel'
 import { useOfficeLabelOf } from '@/api/settle'
 import { BACK_TO_AUTO, MANUAL_NOTE, attachmentSums, manualFromSums, type Sums } from '@/lib/amountMode'
 import { dateRange, daysBetween, inRange, isDate, monthOf, todayShanghai } from '@/lib/dates'
@@ -184,7 +183,7 @@ function EntryForm({ initial, trips, existing }: { initial: Draft; trips: TripLi
   // 「办公费」那一列按这一笔的结算月叫（PR-Q：记账按日期所在的月结算，和 rules.month_of 一样）
   const labelMonth = isDate(draft.date) ? monthOf(draft.date) : null
   const officeLabel = useOfficeLabelOf(labelMonth)
-  const labels = { ...AMOUNT_LABELS, amt_office: officeLabel }
+  const labels = amountLabels(officeLabel)
 
   // 手填记账的四个框
   const parsed = useMemo(() => Object.fromEntries(AMOUNT_FIELDS.map((f) => [f, parseAmount(draft.amounts[f])])) as Record<AmountField, ReturnType<typeof parseAmount>>, [draft.amounts])

@@ -20,7 +20,7 @@ from app.export.xlsx import fill_xlsx
 from app.rules.models import Header, Sheet
 
 from .conftest import truncate_all
-from .ledger_helpers import local_entry
+from .ledger_helpers import PNG, local_entry, uploaded
 from .test_settle import MONTH, download, generated, set_header
 
 OTHER = "2026-10"
@@ -228,3 +228,53 @@ def test_get_office_label_per_month_and_user(user_a, user_b):
     assert c.get(f"/api/settle/{OTHER}/office-label").json()["office_label"] == "办公费"
     assert user_b.client.get(f"/api/settle/{MONTH}/office-label").json()["office_label"] == "办公费"
     assert c.get("/api/settle/2026-13/office-label").status_code == 422
+
+
+def test_amount_errors_use_renamed_label_of_entry_month(user_a):
+    """PR-V：金额填错的提示按这一笔的结算月叫改过的名字，不写死「办公费」；别的月份照旧。"""
+    c = user_a.client
+    assert put(c, "展会开销").status_code == 200
+
+    def bad(date, method="POST", url="/api/entries", **amt):
+        body = {"mode": "local", "client": "甲公司", "date": date, **amt}
+        if method == "POST":
+            body["id"] = str(uuid.uuid4())
+        r = c.request(method, url, json=body)
+        assert r.status_code == 422 and r.json()["fields"] == [next(iter(amt))], r.text
+        return r.json()["message"]
+
+    assert bad(f"{MONTH}-05", amt_office="abc") == "展会开销要填数字"
+    assert bad(f"{MONTH}-05", amt_office="-1") == "展会开销不能是负数"
+    assert bad(f"{OTHER}-05", amt_office="1.001") == "办公费最多两位小数"
+    assert bad(f"{MONTH}-05", amt_lodging="abc") == "住宿费要填数字"
+    # 改一笔：按改后的日期算月份
+    ent = local_entry(c, date=f"{OTHER}-05", amt_office="1")
+    url = f"/api/entries/{ent['id']}"
+    assert bad(f"{MONTH}-06", "PUT", url, amt_office="abc", amount_mode="manual") == "展会开销要填数字"
+
+
+def test_attachment_sum_error_uses_renamed_label(user_a):
+    """PR-V：按附件加总超上限的提示也叫改过的名字。"""
+    c = user_a.client
+    assert put(c, "展会开销").status_code == 200
+    ent = local_entry(c, date=f"{MONTH}-05", amt_office="", amount_mode="attachments")
+    ids = [uploaded(c, ent["id"], PNG + bytes([i]), name=f"{i}.png")["id"] for i in range(2)]
+    first = {"category": "amt_office", "amount": "99999999"}
+    assert c.patch(f"/api/attachments/{ids[0]}", json=first).status_code == 200
+    r = c.patch(f"/api/attachments/{ids[1]}", json={"category": "amt_office", "amount": "1"})
+    assert r.status_code == 422 and r.json()["message"] == "这一笔的展会开销加起来太大了"
+
+
+def test_stats_carry_label_per_month(user_a, user_b):
+    """PR-V：统计接口每个月带上自己的名字，只认自己的。"""
+    assert put(user_a.client, "展会开销").status_code == 200
+
+    def labels(c):
+        year = c.get(f"/api/stats/year/{MONTH[:4]}").json()
+        return {m["month"]: m["office_label"] for m in year["months"]}
+
+    mine = labels(user_a.client)
+    assert mine.pop(MONTH) == "展会开销" and set(mine.values()) == {"办公费"} and len(mine) == 11
+    assert user_a.client.get(f"/api/stats/month/{MONTH}").json()["office_label"] == "展会开销"
+    assert user_a.client.get(f"/api/stats/month/{OTHER}").json()["office_label"] == "办公费"
+    assert set(labels(user_b.client).values()) == {"办公费"}

@@ -9,13 +9,14 @@ import type { ReactNode } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useMonthStats, useYearStats, type MonthStats, type MonthStatsDetail, type YearStats } from '@/api/stats'
 import { Icon } from '@/components/Icons'
-import { MonthPicker } from '@/components/ledger/Bits'
+import { MonthPicker, OfficeNames } from '@/components/ledger/Bits'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
 import { Button } from '@/components/ui/button'
 import { Card, CardHint, CardTitle } from '@/components/ui/card'
 import { isMonth, monthLabel, todayShanghai } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
+import { officeLabelOver, officeMonthLabels } from '@/lib/officeLabel'
 import { barHeights, barLabel, isYear } from '@/lib/stats'
 import { cn } from '@/lib/utils'
 
@@ -23,9 +24,12 @@ const CATS = [
   { key: 'transport', label: '交通费' },
   { key: 'lodging', label: '住宿费' },
   { key: 'entertain', label: '招待费' },
-  { key: 'office', label: '办公用品' },
+  { key: 'office', label: null }, // 按月改过的名字（PR-V），见 catLabel
   { key: 'subsidy', label: '出差补贴' },
 ] as const
+
+/** 各类的叫法：office 是「办公费」那一列在这个范围里的名字 */
+const catLabel = (c: (typeof CATS)[number], office: string) => c.label ?? office
 
 const RULE_HINT = '补贴和出差次数都算在返回的那个月（当天往返也算一次出差）；车补按结束日算，用现在的车补标准，和结算预览一致。'
 
@@ -75,6 +79,8 @@ function YearPage({ year }: { year: string }) {
 
 function YearBody({ y }: { y: YearStats }) {
   const t = y.totals
+  const offices = officeMonthLabels(y.months)
+  const office = officeLabelOver(offices)
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start lg:gap-4">
       <Card className="mb-3 px-1.5 lg:mb-0 lg:px-3">
@@ -90,10 +96,11 @@ function YearBody({ y }: { y: YearStats }) {
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           {CATS.map((c) => (
-            <Cell key={c.key} label={c.label} value={formatMoney(t[c.key], { symbol: false })} testId={`year-${c.key}`} />
+            <Cell key={c.key} label={catLabel(c, office)} value={formatMoney(t[c.key], { symbol: false })} testId={`year-${c.key}`} />
           ))}
           <Cell label="车补" value={formatMoney(t.car_amount, { symbol: false })} testId="year-car_amount" />
         </div>
+        <OfficeNames months={offices} className="mt-2" testId="year-office-names" />
         <div className="mt-3 space-y-1 text-[15px] leading-relaxed">
           <div data-testid="year-trips">
             出差 <b>{t.trip_count} 次</b> · 发票 <b>{t.invoice_count} 张</b>
@@ -163,9 +170,11 @@ function BarChart({ months }: { months: MonthStats[] }) {
 
 function Cell({ label, value, testId }: { label: string; value: ReactNode; testId?: string }) {
   return (
-    <div className="rounded-xl bg-muted p-2.5" data-testid={testId}>
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <b className="mt-0.5 block text-[17px] tabular-nums">{value}</b>
+    <div className="min-w-0 rounded-xl bg-muted p-2.5" data-testid={testId}>
+      <span className="line-clamp-2 text-sm leading-6 break-words text-muted-foreground" title={label}>
+        {label}
+      </span>
+      <b className="mt-0.5 block text-[17px] whitespace-nowrap tabular-nums">{value}</b>
     </div>
   )
 }
@@ -201,7 +210,7 @@ function MonthBody({ s }: { s: MonthStatsDetail }) {
         </div>
         <ul className="mt-3 border-t border-[#f0f1f3]">
           {CATS.map((c) => (
-            <Line key={c.key} label={c.label} amount={s[c.key]} testId={`month-${c.key}`} />
+            <Line key={c.key} label={catLabel(c, s.office_label)} amount={s[c.key]} testId={`month-${c.key}`} />
           ))}
           <Line
             label="车补"
@@ -225,11 +234,11 @@ function MonthBody({ s }: { s: MonthStatsDetail }) {
 function Line({ label, sub, amount, testId }: { label: string; sub?: string; amount: string; testId?: string }) {
   return (
     <li className="flex items-center justify-between gap-3 border-b border-[#f0f1f3] py-2.5 text-[16px]" data-testid={testId}>
-      <span>
+      <span className="min-w-0 break-words">
         {label}
         {sub && <small className="block text-[13px] text-muted-foreground">{sub}</small>}
       </span>
-      <b className={cn('tabular-nums', /^0+(\.0+)?$/.test(amount) && 'font-normal text-muted-foreground')}>{formatMoney(amount, { symbol: false })}</b>
+      <b className={cn('flex-none tabular-nums', /^0+(\.0+)?$/.test(amount) && 'font-normal text-muted-foreground')}>{formatMoney(amount, { symbol: false })}</b>
     </li>
   )
 }

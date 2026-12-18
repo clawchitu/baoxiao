@@ -6,9 +6,10 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { errorMessage, isApiError } from '@/api/client'
-import { useDeletePreview, useDeleteTrip, useSaveTrip, useTrip, type Trip } from '@/api/ledger'
+import { AMOUNT_FIELDS, useDeletePreview, useDeleteTrip, useSaveTrip, useTrip, type AmountField, type Entry, type Trip, type TripTotals } from '@/api/ledger'
+import { useOfficeLabelsOf } from '@/api/settle'
 import { Icon } from '@/components/Icons'
-import { AttachCounts, EntryLines, PendingCount, Stat } from '@/components/ledger/Bits'
+import { AttachCounts, EntryLines, OfficeNames, PendingCount, Stat } from '@/components/ledger/Bits'
 import { SubsidyCard, TripFields } from '@/components/ledger/TripFields'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
@@ -19,6 +20,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { FieldError } from '@/components/ui/input'
 import { dateRange, dayLabel, monthShort } from '@/lib/dates'
 import { formatMoney, formatShort } from '@/lib/money'
+import { categoryShort, officeLabelOver, officeMonths } from '@/lib/officeLabel'
 import { validateTrip, type TripDraft } from '@/lib/trip'
 
 export function TripDetailPage() {
@@ -78,12 +80,7 @@ export function TripDetailPage() {
                 <PendingCount n={totals.pending_count} />
               </div>
             )}
-            <div className="mt-2.5 grid grid-cols-4 gap-2 text-[13px]">
-              <Stat label="交通" value={formatShort(totals.amt_transport)} className="[&_b]:text-[15px]" />
-              <Stat label="住宿" value={formatShort(totals.amt_lodging)} className="[&_b]:text-[15px]" />
-              <Stat label="招待" value={formatShort(totals.amt_entertain)} className="[&_b]:text-[15px]" />
-              <Stat label="办公" value={formatShort(totals.amt_office)} className="[&_b]:text-[15px]" />
-            </div>
+            <CategoryStats entries={days.flatMap((d) => d.entries)} totals={totals} subsidyMonth={trip.subsidy_month} />
           </Card>
           <Button asChild block className="mb-3 hidden lg:flex">
             <Link to={`/new?mode=trip&trip=${trip.id}`}>
@@ -130,6 +127,27 @@ export function TripDetailPage() {
       </div>
       {editOpen && <EditTripDialog trip={trip} onClose={() => setEditOpen(false)} />}
       <DeleteTripDialog trip={trip} open={delOpen} onOpenChange={setDelOpen} />
+    </>
+  )
+}
+
+/**
+ * 四类小计。「办公」按改过的名字显示（PR-V）：看这个行程的办公类金额记在哪几个月，用那几个月的名字，
+ * 和每笔的标签、各月导出的报销单一致；还没有这类金额时用补贴归属月的。
+ * 手机一行两格：自己起的名字（最多 8 个字）和五位数以上的金额在四分之一宽里放不下。
+ */
+function CategoryStats({ entries, totals, subsidyMonth }: { entries: Entry[]; totals: TripTotals; subsidyMonth: string }) {
+  const used = officeMonths(entries)
+  const labels = useOfficeLabelsOf(used.length ? used : [subsidyMonth])
+  const short = categoryShort(officeLabelOver(labels))
+  return (
+    <>
+      <div className="mt-2.5 grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-4 lg:grid-cols-2" data-testid="trip-cats">
+        {AMOUNT_FIELDS.map((f: AmountField) => (
+          <Stat key={f} label={short[f]} value={formatShort(totals[f])} className="[&_b]:text-[15px]" testId={`trip-${f}`} />
+        ))}
+      </div>
+      <OfficeNames months={labels} className="mt-2" testId="trip-office-names" />
     </>
   )
 }
