@@ -328,7 +328,7 @@ def test_xlsx_changsha(layout):
         assert row(7) == ("", "12.9", "12.9 客户餐", D("380"), "-", "-", D("380"), "-", "-")
         assert row(8) == ("", "12.10", "12.10 售后", D("32"), D("32"), "-", "-", "-", "-")
         merged_cols = "A"
-    assert cells["D25"][3] == D("1879.5") and cells["J25"][3] == D("1879.5")
+    assert cells["D25"][3] == D("1879.5") and "J25" not in cells
     assert cells["C28"][3] == "壹仟捌佰柒拾玖元伍角整"
     refs = set(re.findall(rb'<mergeCell ref="([A-Z]+4:[A-Z]+8)"/>', xml))
     assert refs == {f"{c}4:{c}8".encode() for c in merged_cols}
@@ -368,7 +368,7 @@ def full_border_styles_of(xlsx: bytes) -> tuple[dict[str, tuple], set[str]]:
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_every_detail_cell_has_four_borders(layout):
     """黄总 12/11「第一行右边线框没有」：模板第 4–24 行有的格只有上、左边线（C4、E18 等）。展开的排法下
-    明细区每个格四边都有线；字体、数字格式、对齐照模板（只换边框）。"""
+    明细区每个格四边都有线；字体、数字格式、对齐照模板（只换边框；摘要格另外都打开自动换行，PR-W）。"""
     out = xlsx_of(layout, *changsha())
     grid, full = full_border_styles_of(out)
     missing = sorted(ref for ref, cell in grid.items() if cell[0] not in full)
@@ -388,7 +388,11 @@ def test_every_detail_cell_has_four_borders(layout):
     strip = lambda xf: re.sub(r'\s(borderId|applyBorder)="\d+"', "", xf)  # noqa: E731
     for ref, cell in grid.items():
         tpl_style = tpl_cells[ref][0] if ref in tpl_cells else "23"  # E15 模板缺，补上时用 23（和 E14 一样）
-        assert strip(new_xfs[int(cell[0])]) == strip(old_xfs[int(tpl_style)]), ref
+        got, want = strip(new_xfs[int(cell[0])]), strip(old_xfs[int(tpl_style)])
+        if ref[0] == "C":
+            assert 'wrapText="1"' in got, ref
+            got, want = (x.replace(' wrapText="1"', "") for x in (got, want))
+        assert got == want, ref
 
 
 def test_legacy_keeps_template_styles():

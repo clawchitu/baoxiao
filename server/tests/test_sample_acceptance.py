@@ -214,7 +214,7 @@ def test_sample_structure(built, layout):
     # 5. 合计缓存值和总计（D25 = 各行小计之和，独立算出来）
     total = sum(row[3] for row in rows if row[3] != E)
     assert total == D("1092.30")
-    assert val("D25") == total and val("J25") == total
+    assert val("D25") == total and "J25" not in cells  # 框外的核对数字去掉了（PR-W）
     assert val("A28") == "总计：1092.30"
     # 6. 补贴：三趟各 80；本地行「-」
     assert [val(f"I{r}") for r in (4, 7, 9, 10, 11, 12)] == [D("80"), D("80"), "-", "-", "-", D("80")]

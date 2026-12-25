@@ -1,4 +1,5 @@
-"""合计类公式用 LibreOffice 重算核对（plan.md 3.3）：D25–J25、A28 的重算结果要等于我们写的缓存值。
+"""合计类公式用 LibreOffice 重算核对（plan.md 3.3）：D25–I25、A28 的重算结果要等于我们写的缓存值
+（表格框外的 J25 已去掉，PR-W：重算后也得是空的）。
 
 为确认 LibreOffice 真的重算了而不是读缓存，每份文件另做一份把这些缓存值清空的副本一起转换，两份结果都要对。
 C28 的大写用了 [dbnum2]，LibreOffice 不一定和 Excel 一样，不拿它当依据（只打印出来）。
@@ -26,7 +27,7 @@ from tests.golden.compare import parse_cells
 from tests.golden.original import TEMPLATE
 
 SHEET = "xl/worksheets/sheet1.xml"
-CHECKED = ["D25", "E25", "F25", "G25", "H25", "I25", "J25", "A28"]
+CHECKED = ["D25", "E25", "F25", "G25", "H25", "I25", "A28"]
 # 总是重算（OOXMLRecalcMode 0），不弹框；用独立的用户目录，不读别的配置
 PROFILE_XCU = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema">
@@ -112,6 +113,7 @@ def test_libreoffice_recalc_matches_cached_values(tmp_path: Path):
         for variant in (name, f"{name}__cleared"):
             text = (out / f"{variant}.csv").read_text(encoding="utf-8")
             rows = list(csv.reader(io.StringIO(text)))
+            assert cell_of(rows, "J25") == "", variant
             for ref in CHECKED:
                 got, want = cell_of(rows, ref), ours[ref][3]
                 if ref == "A28":
