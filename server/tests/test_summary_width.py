@@ -65,7 +65,8 @@ def test_text_width_counts_chinese_as_two():
     assert text_width("12.8 打车") == 9
     assert text_width("，（") == 4  # 全角标点也是 2
     assert text_width("") == 0
-    assert text_width("一行\n第二行") == 6  # 多行取最长的
+    assert text_width("W@%") == 6  # Mac 宋体里和汉字差不多宽（Opus 第 1 轮）
+    assert wrapped_lines("12.15 " + "W" * 20, 40) == 3  # 前缀一行，W 断成两行
 
 
 def test_short_summaries_keep_template_geometry():
@@ -126,11 +127,18 @@ def test_wrapped_lines():
     assert wrapped_lines("字" * 19, 40) == 1  # 正好 38
     assert wrapped_lines("字" * 20, 40) == 2
     assert wrapped_lines("字" * 100, 40) == 6  # 每行按 18 个字算
-    assert wrapped_lines("第一行\n第二行", 40) == 2
     # 英文单词不从中间断开：30 + 30 放不进一行；一个词就超宽时才断开
     assert wrapped_lines("a" * 30 + " " + "b" * 30, 40) == 2
     assert wrapped_lines("a" * 100, 40) == 3
     assert wrapped_lines("字" + "a" * 100, 40) == 4  # 超长的词先另起一行
+
+
+def test_line_breaks_become_spaces():
+    """摘要里的换行换成空格：50 个换行不会把行撑高、把列撑到最宽（Opus 第 1 轮）。"""
+    xml = sheet_xml(["a\n" * 49 + "b", "第一段\r\n第二段"])
+    _, cells = parse_cells(xml)
+    assert cells["C5"][3] == "12.15 " + "a " * 49 + "b" and cells["C6"][3] == "12.15 第一段 第二段"
+    assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH and max(heights(xml).values()) <= 46
 
 
 def test_many_long_rows_may_use_more_pages_but_stay_one_page_wide():

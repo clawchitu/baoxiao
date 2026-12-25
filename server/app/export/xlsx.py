@@ -1,7 +1,7 @@
 """主报销单 xlsx：往模板里填空（design.md 第 6 节、plan.md L1）。
 
 只改 `xl/worksheets/sheet1.xml`；其他部件按模板 zip 里的顺序、压缩方式、时间戳原样写回，内容逐字节相同。
-单元格保留模板的样式号 `s`；文字写 `t="inlineStr"`，数字写 `<v>`；第 25 行合计、J25、A28、C28 的公式原样保留，
+单元格保留模板的样式号 `s`；文字写 `t="inlineStr"`，数字写 `<v>`；第 25 行合计、A28、C28 的公式原样保留（J25 见 PR-W），
 同时写上服务端算好的缓存值（手机预览不重算公式），`fullCalcOnLoad` 不动。
 
 和原版的刻意差异：模板第 15 行缺 E15 这个单元格，原版 `set_cell` 找不到就静默跳过，第 12 行的交通费会丢
@@ -193,46 +193,45 @@ ONE_PAGE_EXTRA_HEIGHT = 280
 
 
 def _char_width(ch: str) -> float:
-    if unicodedata.east_asian_width(ch) in "WFA":
+    # 手机、Mac 上宋体的西文是不等宽的：W、@、% 和汉字差不多宽，别的大写字母和 m、w、& 也比数字宽
+    if unicodedata.east_asian_width(ch) in "WFA" or ch in "W@%":
         return 2
-    # 手机、Mac 上宋体的西文是不等宽的，大写字母和这几个字比数字宽
-    return 1.6 if ch.isupper() or ch in "mw@%&" else 1
+    return 1.6 if ch.isupper() or ch in "mw&" else 1
 
 
 def text_width(text: str) -> float:
-    """一段文字（多行取最长的一行）占多宽，单位是半角字符。"""
-    return max((sum(map(_char_width, line)) for line in text.splitlines()), default=0)
+    """一段文字排成一行占多宽，单位是半角字符。"""
+    return sum(map(_char_width, text))
 
 
 def wrapped_lines(text: str, width: float) -> int:
     """文字在 `width` 宽的格子里最多排几行。连着的字母数字当一个词，不从中间断开（一行都放不下才断）；
     每行少算一个汉字，留给「标点不放行首」这类挪字。"""
+    if text_width(text) <= width - SUMMARY_PADDING:
+        return 1
     room = max(width - SUMMARY_PADDING - 2, 2)
-    n = 0
-    for line in text.splitlines() or [""]:
-        n += 1
-        if text_width(line) <= width - SUMMARY_PADDING:
+    n = 1
+    used = 0.0
+    for token in re.findall(r"[!-~]+|[^!-~]", text):
+        w = text_width(token)
+        if used + w <= room:
+            used += w
             continue
-        used = 0.0
-        for token in re.findall(r"[!-~]+|[^!-~]", line):
-            w = text_width(token)
-            if used + w <= room:
-                used += w
-                continue
-            if w <= room:
-                n += 1
-                used = w
-                continue
-            if used:  # 超长的词先另起一行，再从中间断开
+        if used:
+            n += 1
+            used = 0
+        for ch in token:  # 一个词就超宽的，从中间断开
+            w = _char_width(ch)
+            if used + w > room:
                 n += 1
                 used = 0
-            for ch in token:
-                w = _char_width(ch)
-                if used + w > room:
-                    n += 1
-                    used = 0
-                used += w
+            used += w
     return n
+
+
+def _cell_summary(text: str, layout: str) -> str:
+    """写进格子的摘要：里面有换行的换成空格（页面上打不出换行，只有直接调接口才会有），免得白占行高。legacy 原样。"""
+    return text if layout == "legacy" else " ".join(text.splitlines())
 
 
 def row_height(lines: int) -> int:
@@ -293,7 +292,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         for k, line in enumerate(lines):
             if line.date_text is not None:
                 sx.set_text(f"B{r + k}", line.date_text)
-            sx.set_text(f"C{r + k}", line.summary)
+            sx.set_text(f"C{r + k}", _cell_summary(line.summary, sheet.layout))
             if line.amounts is None:
                 continue
             # 方案 B 行程名那行可能五列都是 0（每笔都写了摘要、没有补助）：小计也写「-」，和别的列一样。
@@ -308,7 +307,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         r += len(lines)
     sx.add_merges(merges)
     if sheet.layout != "legacy":
-        sx.xml = apply_summary_fit(sx.xml, [line.summary for b in blocks for line in b])
+        sx.xml = apply_summary_fit(sx.xml, [_cell_summary(line.summary, sheet.layout) for b in blocks for line in b])
 
     sx.set_text("A2", "员工姓名：" + (header.name or ""))
     sx.set_text("C2", today.strftime("%y-%m-%d"))
