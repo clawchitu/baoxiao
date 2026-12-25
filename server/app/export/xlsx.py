@@ -1,7 +1,7 @@
 """主报销单 xlsx：往模板里填空（design.md 第 6 节、plan.md L1）。
 
 只改 `xl/worksheets/sheet1.xml`；其他部件按模板 zip 里的顺序、压缩方式、时间戳原样写回，内容逐字节相同。
-单元格保留模板的样式号 `s`；文字写 `t="inlineStr"`，数字写 `<v>`；第 25 行合计、J25、A28、C28 的公式原样保留，
+单元格保留模板的样式号 `s`；文字写 `t="inlineStr"`，数字写 `<v>`；第 25 行合计、A28、C28 的公式原样保留（J25 见 PR-W），
 同时写上服务端算好的缓存值（手机预览不重算公式），`fullCalcOnLoad` 不动。
 
 和原版的刻意差异：模板第 15 行缺 E15 这个单元格，原版 `set_cell` 找不到就静默跳过，第 12 行的交通费会丢
@@ -9,13 +9,20 @@
 
 PR-T：出差行可能占几行（行程名 + 每条摘要一行），地区（方案 A 还有日期、金额几列）的纵向合并追加进模板已有的
 `<mergeCells>`；legacy 排法不加合并，输出和改动之前逐字节一致（黄金样本）。
+
+PR-W：「摘要」列按本张表最长的摘要定宽（SUMMARY_MIN_WIDTH–SUMMARY_MAX_WIDTH），到上限还放不下的换行并加高那一行
+（见 fit_summary）。摘要都放得下时列宽、行高、打印设置和模板一样；legacy 不动。
+模板在表格框外的 J25 有一个核对用的 SUM(E25:I25)（和 D25 相等，没有别的公式引用它），黄总 12/25 让去掉：整格删掉，
+legacy 照旧保留。
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import io
+import math
 import re
+import unicodedata
 import zipfile
 from decimal import Decimal
 
@@ -33,6 +40,8 @@ _SHEET_TAG = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"')
 FIRST_ROW = 4
 LAST_ROW = FIRST_ROW + ROWS_PER_SHEET - 1  # 24
 TOTAL_ROW = 25
+# 模板自带的核对格，在表格框外（见文件开头 PR-W）
+CHECK_CELL = "J25"
 # 「办公费」那一列的表头格（PR-O：按结算月改名）
 OFFICE_HEADER = "H3"
 OFFICE_DEFAULT = "办公费"
@@ -111,6 +120,13 @@ class _SheetXml:
         else:
             self.set_number(ref, value)
 
+    def remove(self, ref: str) -> None:
+        """删掉一个格子（连同公式）。模板里没有就报错。"""
+        m = self._find(ref)
+        if m is None:
+            raise ValueError(f"模板里没有单元格 {ref}")
+        self.xml = self.xml[: m.start()] + self.xml[m.end() :]
+
     def add_merges(self, refs: list[str]) -> None:
         """在模板已有的 <mergeCells> 里追加合并区域（PR-T：一个行程占几行时，地区、日期等列纵向合并）。"""
         if not refs:
@@ -161,6 +177,106 @@ def grand_total_text(total: Decimal) -> str:
 AMOUNT_COLS = "EFGHI"  # 交通、住宿、招待、办公、补助；D 是小计
 
 
+# ---- 「摘要」列宽、行高（PR-W，黄总 12/25「摘要这一栏可不可以根据文字自动改变宽度」）----
+# 宽度单位和 Excel 列宽一样：大约一个半角数字。汉字按 2 算，比实际（约 1.7–1.9）略宽，各家软件字体不同也放得下。
+SUMMARY_COL = 3  # C
+SUMMARY_MIN_WIDTH = 15.8796296296296  # 模板原来的宽度，不会更窄
+# 上限：表已经靠「缩放到一页宽」打印，再宽字就太小了；40 约等于一行 19 个汉字
+SUMMARY_MAX_WIDTH = 40
+SUMMARY_PADDING = 2  # 格子左右留白
+ROW_HEIGHT = 16  # 模板第 4–24 行的行高（磅）
+LINE_HEIGHT = 15  # 换行后每多一行加的高度；字号最大 10 磅，宋体实际行距约 14
+MAX_ROW_HEIGHT = 409  # Excel 的行高上限
+MAX_COL_WIDTH = 255  # Excel 的列宽上限
+# 加高的总量超过这个数，再压在一页里字就太小了：改成宽度仍缩到一页、高度可以续页
+ONE_PAGE_EXTRA_HEIGHT = 280
+
+
+def _char_width(ch: str) -> float:
+    # 手机、Mac 上宋体的西文是不等宽的：W、@、% 和汉字差不多宽，别的大写字母和 m、w、& 也比数字宽
+    if unicodedata.east_asian_width(ch) in "WFA" or ch in "W@%":
+        return 2
+    return 1.6 if ch.isupper() or ch in "mw&" else 1
+
+
+def text_width(text: str) -> float:
+    """一段文字排成一行占多宽，单位是半角字符。"""
+    return sum(map(_char_width, text))
+
+
+def wrapped_lines(text: str, width: float) -> int:
+    """文字在 `width` 宽的格子里最多排几行。连着的字母数字当一个词，不从中间断开（一行都放不下才断）；
+    每行少算一个汉字，留给「标点不放行首」这类挪字。"""
+    if text_width(text) <= width - SUMMARY_PADDING:
+        return 1
+    room = max(width - SUMMARY_PADDING - 2, 2)
+    n = 1
+    used = 0.0
+    for token in re.findall(r"[!-~]+|[^!-~]", text):
+        w = text_width(token)
+        if used + w <= room:
+            used += w
+            continue
+        if used:
+            n += 1
+            used = 0
+        for ch in token:  # 一个词就超宽的，从中间断开
+            w = _char_width(ch)
+            if used + w > room:
+                n += 1
+                used = 0
+            used += w
+    return n
+
+
+def _cell_summary(text: str, layout: str) -> str:
+    """写进格子的摘要：里面有换行的换成空格（页面上打不出换行，只有直接调接口才会有），免得白占行高。legacy 原样。"""
+    return text if layout == "legacy" else " ".join(text.splitlines())
+
+
+def row_height(lines: int) -> int:
+    return ROW_HEIGHT + LINE_HEIGHT * (lines - 1)
+
+
+def fit_summary(texts: list[str]) -> tuple[float, list[int]]:
+    """(「摘要」列宽, 每行的行高)。`texts` 是第 4 行起每行的摘要。"""
+    longest = max(map(text_width, texts), default=0) + SUMMARY_PADDING
+    width: float = min(max(math.ceil(longest), SUMMARY_MIN_WIDTH), SUMMARY_MAX_WIDTH)
+    heights = [row_height(wrapped_lines(t, width)) for t in texts]
+    # 摘要特别多、并进最后一行的（rules._fold），行高会超过 Excel 的上限，超出的字就看不见了：这时才突破列宽上限。
+    # 一格约 3600 个汉字以上，Excel 自己也显示不全，不再处理
+    while max(heights, default=0) > MAX_ROW_HEIGHT and width < MAX_COL_WIDTH:
+        width = min(width + 5, MAX_COL_WIDTH)
+        heights = [row_height(wrapped_lines(t, width)) for t in texts]
+    return width, [min(h, MAX_ROW_HEIGHT) for h in heights]
+
+
+def _sub_once(pattern: str, repl: str, xml: str, what: str) -> str:
+    xml, n = re.subn(pattern, repl, xml)
+    if n != 1:
+        raise ValueError(f"报销单模板的{what}不是预期的样子（找到 {n} 处）")
+    return xml
+
+
+def apply_summary_fit(xml: str, texts: list[str]) -> str:
+    """把 fit_summary 的结果写进工作表：<cols> 里 C 列的宽、各行的 ht，必要时允许打印续页。"""
+    width, heights = fit_summary(texts)
+    if width != SUMMARY_MIN_WIDTH:
+        xml = _sub_once(
+            rf'<col width="[^"]*"([^>]*\bmin="{SUMMARY_COL}" max="{SUMMARY_COL}"/>)',
+            rf'<col width="{width:g}"\1',
+            xml,
+            "摘要列",
+        )
+    for r, h in enumerate(heights, start=FIRST_ROW):
+        if h != ROW_HEIGHT:
+            xml = _sub_once(rf'(<row r="{r}" ht=")[^"]*(")', rf"\g<1>{h}\2", xml, f"第 {r} 行")
+    if sum(heights) - ROW_HEIGHT * len(heights) > ONE_PAGE_EXTRA_HEIGHT:
+        # 模板是 fitToPage，宽、高默认都是 1 页；高设成 0 = 不限页数，宽仍是一页
+        xml = _sub_once(r"<pageSetup ", '<pageSetup fitToHeight="0" ', xml, "打印设置")
+    return xml
+
+
 def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> str:
     """一行（Row）在报销单上可能占几行（PR-T，见 rules.row_lines）：第一行写地区、日期、行程名，下面每行写摘要；
     地区列按行数纵向合并。方案 A（merged）日期、金额几列也合并、只在第一行写；方案 B（lines）日期、金额每行各写各的。"""
@@ -176,7 +292,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         for k, line in enumerate(lines):
             if line.date_text is not None:
                 sx.set_text(f"B{r + k}", line.date_text)
-            sx.set_text(f"C{r + k}", line.summary)
+            sx.set_text(f"C{r + k}", _cell_summary(line.summary, sheet.layout))
             if line.amounts is None:
                 continue
             # 方案 B 行程名那行可能五列都是 0（每笔都写了摘要、没有补助）：小计也写「-」，和别的列一样。
@@ -190,6 +306,8 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
             merges.extend(f"{c}{r}:{c}{last}" for c in cols)
         r += len(lines)
     sx.add_merges(merges)
+    if sheet.layout != "legacy":
+        sx.xml = apply_summary_fit(sx.xml, [_cell_summary(line.summary, sheet.layout) for b in blocks for line in b])
 
     sx.set_text("A2", "员工姓名：" + (header.name or ""))
     sx.set_text("C2", today.strftime("%y-%m-%d"))
@@ -202,7 +320,9 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         sx.set_text("C27", header.remark)
 
     t = totals(sheet)
-    for col in "DEFGHIJ":
+    if sheet.layout != "legacy":
+        sx.remove(CHECK_CELL)
+    for col in "DEFGHIJ" if sheet.layout == "legacy" else "DEFGHI":
         sx.set_formula_cache(f"{col}{TOTAL_ROW}", t[col])
     sx.set_formula_cache("A28", grand_total_text(t["D"]))
     sx.set_formula_cache("C28", upper_xlsx_template(t["D"]))
@@ -235,9 +355,10 @@ def _full_border_ok(styles: str) -> bool:
     return all(re.search(rf'<{side} style="thin"', b) for side in ("left", "right", "top", "bottom"))
 
 
-def full_border_styles(styles: str, style_ids: set[str]) -> tuple[str, dict[str, str]]:
+def full_border_styles(styles: str, style_ids: set[str], wrap_ids: set[str]) -> tuple[str, dict[str, str]]:
     """给 `style_ids` 里每个单元格样式各加一个「同样的字体、格式、对齐，边框换成四边细线」的副本，
-    追加在 <cellXfs> 末尾。返回新的 styles.xml 和 旧样式号 → 新样式号（本来就四边细线的映射到自己）。"""
+    追加在 <cellXfs> 末尾。返回新的 styles.xml 和 旧样式号 → 新样式号（本来就四边细线的映射到自己）。
+    `wrap_ids`（摘要格的样式）的副本同时打开自动换行：模板第 17–24 行的摘要格没开（PR-W）。"""
     if not _full_border_ok(styles):
         raise ValueError(f"报销单模板的第 {FULL_BORDER_ID + 1} 个边框不是四边细线，模板变了")
     m = re.search(r'<cellXfs count="(\d+)">([\s\S]*?)</cellXfs>', styles)
@@ -261,17 +382,23 @@ def full_border_styles(styles: str, style_ids: set[str]) -> tuple[str, dict[str,
             new_head = new_head.replace("<xf ", '<xf applyBorder="1" ', 1)
         mapping[sid] = str(len(xfs) + len(added))
         added.append(new_head + xf[len(head) :])
+    for sid in wrap_ids:
+        i = int(mapping[sid]) - len(xfs)
+        if i < 0 or added[i].count("<alignment ") != 1:
+            raise ValueError("报销单模板的摘要格样式不是预期的样子")
+        if 'wrapText="1"' not in added[i]:
+            added[i] = added[i].replace("<alignment ", '<alignment wrapText="1" ')
     if not added:
         return styles, mapping
     block = f'<cellXfs count="{len(xfs) + len(added)}">{m.group(2)}{"".join(added)}</cellXfs>'
     return styles[: m.start()] + block + styles[m.end() :], mapping
 
 
-def _grid_style_ids(sheet_xml: str) -> set[str]:
-    """第 4–24 行 A–I 用到的样式号（模板缺的 E15 补上时用的样式也算进去）。"""
-    ids = set(MISSING_CELL_STYLES.values())
+def _style_ids(sheet_xml: str, cols: str) -> set[str]:
+    """第 4–24 行 `cols` 这几列用到的样式号。"""
+    ids = set()
     for r in range(FIRST_ROW, LAST_ROW + 1):
-        for col in GRID_COLS:
+        for col in cols:
             m = re.search(rf'<c r="{col}{r}"[^>]*?\bs="(\d+)"', sheet_xml)
             if m:
                 ids.add(m.group(1))
@@ -301,7 +428,8 @@ def restyle_grid(xml: str, mapping: dict[str, str]) -> str:
 
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
     """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名；
-    展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线。legacy 不动样式。"""
+    展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线、摘要格自动换行。
+    legacy 不动样式。"""
     transforms = {
         SHEET_PART: lambda xml: fill_sheet_xml(xml, sheet, header, today),
         WORKBOOK_PART: lambda xml: rename_sheet_xml(xml, sheet.month),
@@ -310,7 +438,9 @@ def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.dat
         with zipfile.ZipFile(io.BytesIO(template_bytes)) as z:
             tpl_sheet = z.read(SHEET_PART).decode("utf-8")
             styles = z.read(STYLES_PART).decode("utf-8")
-        new_styles, mapping = full_border_styles(styles, _grid_style_ids(tpl_sheet))
+        # 模板缺的 E15 补上时用的样式也算进去
+        grid_ids = _style_ids(tpl_sheet, GRID_COLS) | set(MISSING_CELL_STYLES.values())
+        new_styles, mapping = full_border_styles(styles, grid_ids, _style_ids(tpl_sheet, "C"))
         transforms[SHEET_PART] = lambda xml: restyle_grid(fill_sheet_xml(xml, sheet, header, today), mapping)
         transforms[STYLES_PART] = lambda _xml: new_styles
     return rewrite_parts(template_bytes, transforms)
