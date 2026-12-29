@@ -291,6 +291,10 @@ def test_long_name_and_dept_wrap():
     _, cells = parse_cells(xml)
     assert all('wrapText="1"' in xfs[int(cells[ref][0])] for ref in ("A2", "E2"))
     assert heights(xml) == BASE_HEIGHTS | {2: 35}
+    # 里面敲了换行的换成空格（PR #31 Codex 第 2 轮）
+    xml = sheet_xml(["打车"], header=Header("张\n三", "华东\n市场"))
+    _, cells = parse_cells(xml)
+    assert (cells["A2"][3], cells["E2"][3], heights(xml)) == ("员工姓名：张 三", "华东 市场", BASE_HEIGHTS)
 
 
 def test_remark_with_many_line_breaks_stays_visible():

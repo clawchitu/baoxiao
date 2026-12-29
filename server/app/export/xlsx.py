@@ -398,12 +398,14 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         r += len(lines)
     sx.add_merges(merges)
     t = totals(sheet)
-    name_text = "员工姓名：" + (header.name or "")
+    name_text, dept = "员工姓名：" + (header.name or ""), header.dept or ""
+    if sheet.layout != "legacy":  # 姓名、部门里敲的换行换成空格，行高才算得准
+        name_text, dept = " ".join(name_text.splitlines()), " ".join(dept.splitlines())
     if sheet.layout != "legacy":
         sx.xml = apply_layout(
             sx.xml,
             name_text,
-            header.dept or "",
+            dept,
             [(row.region, len(b)) for row, b in zip(sheet.rows, blocks, strict=True)],
             [_cell_summary(line.summary, sheet.layout) for b in blocks for line in b],
             t,
@@ -413,7 +415,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
 
     sx.set_text("A2", name_text)
     sx.set_text("C2", today.strftime("%y-%m-%d"))
-    sx.set_text("E2", header.dept or "")
+    sx.set_text("E2", dept)
     sx.set_text("H2", f"{sheet.invoice_count}张")
     # 没改名时不碰这一格：和改名功能之前的输出逐字节一致
     if header.office_label and header.office_label != OFFICE_DEFAULT:

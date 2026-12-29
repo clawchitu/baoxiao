@@ -98,11 +98,13 @@ def test_wide_contents_are_complete_in_print(pdfs):
 
 
 def test_renamed_office_label_takes_the_lines_its_row_has(pdfs):
-    """金额小、「办公费」列没被撑宽时：4 个字印成一行，8 个字印成两行，和行高对得上，不会被裁掉半截；
+    """金额小、「办公费」列没被撑宽时：4 个字印成一行，8 个字最多印成两行，和行高对得上，不会被裁掉半截；
     长姓名、长部门名也一个字不少（PR #31 两路评审第 1 轮）。被裁的字在 PDF 里仍抽得出来，所以要看分了几行。"""
     [four], [eight] = PAGES["label4.xlsx"], PAGES["label8.xlsx"]
     assert "耗材费用" in four
-    assert len([w for w in eight if set(w) & set("含耗材")]) == 2, eight
+    label = "办公费（含耗材）"  # 每行断在哪个字，各家字体不一样
+    parts = [w for w in eight if set(w) <= set(label)]
+    assert len(parts) <= 2 and "".join(parts) == label, eight
     text = "".join(four)
     assert text.count("张") == 13 + 1  # 还有「0张」
     assert all(ch in text for ch in "华东区域市场营销部")
