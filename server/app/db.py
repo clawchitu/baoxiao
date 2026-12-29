@@ -311,6 +311,8 @@ settlements = sa.Table(
     sa.Column("xlsx_keys", JSONB, nullable=False, server_default=sa.text("'[]'::jsonb")),
     sa.Column("docx_key", sa.Text),
     sa.Column("zip_key", sa.Text, nullable=False),
+    # 发票打印版 PDF（PR-Y）；这个月没有附件、没排出来、或是更早的存档时为空
+    sa.Column("print_key", sa.Text),
     sa.Column("overflow", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("created_at", TS, nullable=False, server_default=sa.func.now()),
     sa.CheckConstraint("month ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'", name="settlements_month"),

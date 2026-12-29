@@ -198,7 +198,7 @@ def test_generate_end_to_end_matches_direct_export(user_a, fake_clock):
 
     s = generated(c, remark="贵阳机票上个月已报完")
     assert s["version"] == 1 and s["changed"] is False
-    assert [f["file"] for f in s["files"]] == ["zip", "xlsx", "docx"]
+    assert [f["file"] for f in s["files"]] == ["zip", "xlsx", "docx", "pdf"]
     z = unzip(download(c, s["id"]).content)
 
     # xlsx、docx 和直接调 fill_xlsx / fill_car_docx 的结果逐字节一致（today = 生成当天，上海时区）
@@ -239,6 +239,7 @@ def test_generate_end_to_end_matches_direct_export(user_a, fake_clock):
     assert list(z) == [
         "科希家报销单_2026-11.xlsx",
         "车补报销单_2026-11.docx",
+        "发票打印版_2026-11.pdf",
         "发票/",
         "其他凭证/",
         "导航截图/",
@@ -281,7 +282,7 @@ def test_overflow_splits_into_two_sheets_all_in_zip(user_a, fake_clock):
     assert [x["row_count"] for x in p["sheets"]] == [21, 2]
     assert [x["invoice_count"] for x in p["sheets"]] == [21, 2]
     s = generated(c)
-    assert [f["file"] for f in s["files"]] == ["zip", "xlsx", "xlsx2"]
+    assert [f["file"] for f in s["files"]] == ["zip", "xlsx", "xlsx2", "pdf"]
     z = unzip(download(c, s["id"]).content)
     trips, entries, atts, _ = rules_input(user_a.id)
     sheets = rules.build_sheets(MONTH, trips, entries, atts)

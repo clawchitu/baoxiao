@@ -99,7 +99,7 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   await dl.saveAs(saved)
   const files = zipListing(saved)
   // 文件夹条目照原版（PR-N，对齐黄总 11 月样例）：发票 / 其他凭证总是有
-  expect(Object.keys(files)).toEqual([`科希家报销单_${month}.xlsx`, '发票/', '其他凭证/', `发票/01_南京江宁_${today}_1.jpg`])
+  expect(Object.keys(files)).toEqual([`科希家报销单_${month}.xlsx`, `发票打印版_${month}.pdf`, '发票/', '其他凭证/', `发票/01_南京江宁_${today}_1.jpg`])
   expect(files[`发票/01_南京江宁_${today}_1.jpg`]).toBe(createHash('sha256').update(JPEG).digest('hex'))
   if (isMobile) await expect(page.getByTestId('download-hint')).toContainText('「文件」App')
   // 单独下载的 xlsx 和 zip 里的是同一份
@@ -108,6 +108,20 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   const xlsxPath = test.info().outputPath('single.xlsx')
   await dx.saveAs(xlsxPath)
   expect(createHash('sha256').update(readFileSync(xlsxPath)).digest('hex')).toBe(files[`科希家报销单_${month}.xlsx`])
+  // 发票打印版（PR-Y）：能在页面里预览、能单独下；这张 JPEG 是坏的，要写明是哪一笔
+  const card = page.getByTestId('print-card')
+  await expect(card).toContainText('共 1 页')
+  await expect(page.getByTestId('print-skipped')).toContainText(`南京江宁 ${today} 高铁：图片打不开`)
+  await page.getByTestId('print-preview').click()
+  await expect(page.getByTestId('full-viewer').locator('canvas').first()).toBeVisible()
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  const [dp] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download-pdf').click()])
+  expect(dp.suggestedFilename()).toBe(`发票打印版_${month}.pdf`)
+  const pdfPath = test.info().outputPath('print.pdf')
+  await dp.saveAs(pdfPath)
+  expect(createHash('sha256').update(readFileSync(pdfPath)).digest('hex')).toBe(files[`发票打印版_${month}.pdf`])
+  await card.screenshot({ path: `${shots}-print-card.png` })
 
   // 5. 电脑：复制下载链接 → 不登录也能下
   if (!isMobile) {

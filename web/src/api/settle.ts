@@ -63,6 +63,8 @@ export interface SettleTotals {
   car_rate: string
   car_amount: string
   car_amount_upper: string
+  /** 发票打印版（PR-Y）：页数、没排进来的附件；failed = 整份没排出来。没有附件的月份、以前的存档没有 */
+  print?: { pages?: number; skipped?: { name: string; label: string; reason: string }[]; failed?: boolean } | null
 }
 
 export interface CarRow {
@@ -288,6 +290,7 @@ export function downloadUrl(id: string, file: string): string {
 export function fileLabel(f: SettleFile): string {
   if (f.file === 'zip') return '报销包.zip'
   if (f.file === 'docx') return '车补单.docx'
+  if (f.file === 'pdf') return '发票打印版.pdf'
   const n = f.file.slice(4)
   return n ? `报销单（第 ${n} 张）.xlsx` : '报销单.xlsx'
 }

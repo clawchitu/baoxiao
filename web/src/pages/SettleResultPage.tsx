@@ -12,11 +12,12 @@
  * 不能分享文件的老系统才退回免登录链接在新窗口打开（PR #8 Opus 建议 2）。
  * 分享时不带 title：带了 iOS「存储到文件」会多存一个 text.txt。
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { errorMessage, isApiError } from '@/api/client'
 import { createLink, downloadUrl, fileLabel, usePublicLinks, useSettlement, type SettlementDetail } from '@/api/settle'
 import { Icon } from '@/components/Icons'
+import { FullViewer } from '@/components/ledger/FullViewer'
 import { ArchiveTag, WechatBar } from '@/components/settle/Bits'
 import { PageHeader } from '@/components/Shell'
 import { ErrorCard, Loading } from '@/components/States'
@@ -54,7 +55,8 @@ type HrefOf = (file: string) => string | undefined
 function Result({ s }: { s: SettlementDetail }) {
   const env = currentEnv()
   const zip = s.files.find((f) => f.file === 'zip')!
-  const singles = s.files.filter((f) => f.file !== 'zip')
+  const print = s.files.find((f) => f.file === 'pdf')
+  const singles = s.files.filter((f) => f.file !== 'zip' && f.file !== 'pdf')
   const [hint, setHint] = useState<string | null>(null)
   const onDownload = () => setHint(afterDownloadHint(env))
   // 独立窗口里能分享文件：所有按钮都走分享（见文件头）；手机浏览器里只有「分享文件」用预取的 zip
@@ -185,8 +187,22 @@ function Result({ s }: { s: SettlementDetail }) {
           </p>
         )}
       </Card>
+      <PrintCard s={s}>
+        {print &&
+          (saveMode ? (
+            <SaveButton state={pre.pdf} kind="ghost" testId="download-pdf" onSaved={() => setHint(SAVED_HINT)}>
+              <Icon name="dl" size={18} />
+              保存 PDF
+            </SaveButton>
+          ) : (
+            <DlLink href={hrefOf('pdf')} env={env} onClick={onDownload} className={btn('ghost')} testId="download-pdf">
+              <Icon name="dl" size={18} />
+              下载 PDF
+            </DlLink>
+          ))}
+      </PrintCard>
       <CardHint className="text-center">
-        报销包 ＝ 报销单.xlsx{s.has_docx ? ' ＋ 车补报销单.docx' : ''} ＋ 发票/ ＋ 其他凭证/{s.has_docx ? ' ＋ 导航截图/' : ''}。
+        报销包 ＝ 报销单.xlsx{s.has_docx ? ' ＋ 车补报销单.docx' : ''}{print ? ' ＋ 发票打印版.pdf' : ''} ＋ 发票/ ＋ 其他凭证/{s.has_docx ? ' ＋ 导航截图/' : ''}。
         <br />
         已存进
         <Link to="/settle/history" className="font-semibold text-primary">
@@ -195,6 +211,57 @@ function Result({ s }: { s: SettlementDetail }) {
         ，以后随时能再下载这一份（和现在下的一字不差）。
       </CardHint>
     </>
+  )
+}
+
+/**
+ * 发票打印版（PR-Y，黄总 12/29「后面能直接帮排版成这样吗」）：发票一页四张、截图另起页，排好的 PDF。
+ * 在页面里直接预览（pdf.js，主屏独立窗口也能看），也能单独存。没排进来的逐个写明是哪一笔，不悄悄漏掉。
+ * 以前的存档没有这个文件，整块不显示。
+ */
+function PrintCard({ s, children }: { s: SettlementDetail; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
+  const file = s.files.find((f) => f.file === 'pdf')
+  const p = s.totals.print
+  const source = useMemo(() => (file ? { name: file.name, doc: true, url: downloadUrl(s.id, 'pdf') } : null), [file, s.id])
+  if (!p) return null
+  return (
+    <Card className="mb-3" data-testid="print-card">
+      <b className="text-[17px]">发票打印版</b>
+      {source && open && <FullViewer source={source} onClose={close} />}
+      {file ? (
+        <>
+          <p className="mt-1 text-[14.5px] leading-relaxed text-muted-foreground">
+            A4 横向排好，发票一页四张，截图另外排在后面，共 {p.pages} 页{file.size != null ? ` · ${sizeText(file.size)}` : ''}。
+          </p>
+          <div className="mt-2.5 grid grid-cols-2 items-start gap-2.5">
+            <button type="button" className={btn('soft')} onClick={() => setOpen(true)} data-testid="print-preview">
+              <Icon name="file" size={18} />
+              预览
+            </button>
+            {children}
+          </div>
+        </>
+      ) : (
+        <p role="alert" className="mt-1.5 rounded-lg bg-[#fffbeb] px-3 py-2 text-[14.5px] text-[#92400e]" data-testid="print-failed">
+          这次没排出来，发票原件都在报销包的「发票」文件夹里，请单独打印。
+        </p>
+      )}
+      {!!p.skipped?.length && (
+        <div className="mt-2.5 rounded-lg bg-[#fffbeb] px-3 py-2 text-[14.5px] leading-relaxed text-[#92400e]" data-testid="print-skipped">
+          这 {p.skipped.length} 个没排进来，请从报销包里单独打印：
+          <ul className="mt-1 list-disc pl-5">
+            {p.skipped.map((x) => (
+              <li key={x.name} className="break-words">
+                {x.label}：{x.reason}
+                <span className="block break-all text-[13px] opacity-80">{x.name}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
   )
 }
 
@@ -255,6 +322,7 @@ const TYPES: Record<string, string> = {
   zip: 'application/zip',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pdf: 'application/pdf',
 }
 
 /**

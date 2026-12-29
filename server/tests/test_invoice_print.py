@@ -1,0 +1,299 @@
+"""发票打印版 PDF（PR-Y，黄总 12/29）：2×2 排版、顺序、转正、多页、截图另起页、排不进来的写明，二维码真扫。"""
+
+from __future__ import annotations
+
+import io
+import re
+import shutil
+import subprocess
+import zipfile
+
+import pikepdf
+import pytest
+import zxingcpp
+from PIL import Image
+
+from app.export import invoice_print as ip
+
+from . import print_fixtures as fx
+from .invoice_fixtures import make_ofd, make_pdf
+from .ledger_helpers import local_entry, new_car_trip, new_trip, trip_entry, upload_nav, uploaded
+from .test_settle import MONTH, download, generated, set_header, unzip
+
+NO = "2632000000000000{:04d}"
+
+
+def item(tmp, k: int, data: bytes, ext: str, group=ip.INVOICE, label=None) -> ip.PrintItem:
+    p = tmp / f"{group}{k}.{ext}"
+    p.write_bytes(data)
+    return ip.PrintItem(group, str(p), ext, f"{group}/{k:02d}.{ext}", f"{k:02d}", label or f"测试客户{k} 2026-12-09")
+
+
+def run(tmp, items) -> tuple[dict, list[Image.Image], list[str]]:
+    """排好 → (结果, 每页 200 dpi 的图, 每页文字)。"""
+    if not shutil.which("pdftoppm"):
+        pytest.skip("本机没装 poppler")
+    out = tmp / "out.pdf"
+    info = ip.make(items, out, tmp)
+    subprocess.run(["pdftoppm", "-r", "200", str(out), str(tmp / "pg")], check=True)
+    imgs = [Image.open(p).convert("RGB") for p in sorted(tmp.glob("pg-*.ppm"))]
+    texts = [
+        subprocess.run(
+            ["pdftotext", "-f", str(i + 1), "-l", str(i + 1), str(out), "-"], capture_output=True, text=True
+        ).stdout
+        for i in range(len(imgs))
+    ]  # fmt: skip
+    with pikepdf.open(out) as pdf:
+        assert len(pdf.pages) == info["pages"] == len(imgs)
+        for page in pdf.pages:
+            assert [round(float(v)) for v in page.mediabox] == [0, 0, 842, 595]  # A4 横向
+    return info, imgs, texts
+
+
+def codes(img: Image.Image) -> list[tuple[str, int, float, float]]:
+    """这一页扫出来的发票二维码：[(号码, 朝向, 中心 x, 中心 y)]，坐标是占页宽、页高的比例。"""
+    out = []
+    for c in zxingcpp.read_barcodes(img, formats=zxingcpp.BarcodeFormat.QRCode):
+        q = c.position
+        xs = [p.x for p in (q.top_left, q.top_right, q.bottom_left, q.bottom_right)]
+        ys = [p.y for p in (q.top_left, q.top_right, q.bottom_left, q.bottom_right)]
+        out.append(
+            (c.text.split(",")[3], round(c.rotation / 90) % 4, sum(xs) / 4 / img.width, sum(ys) / 4 / img.height)
+        )
+    return out
+
+
+def quadrant(x: float, y: float) -> int:
+    return (y > 0.5) * 2 + (x > 0.5)
+
+
+def test_four_per_page_in_order_and_qr_scans(tmp_path):
+    """6 张：第 1 页左上、右上、左下、右下各一张，第 2 页接着放；顺序不变，二维码都扫得出、都是正的。"""
+    items = [item(tmp_path, k, fx.invoice_pdf(NO.format(k)), "pdf") for k in range(1, 7)]
+    info, imgs, texts = run(tmp_path, items)
+    assert info == {"pages": 2, "skipped": []}
+    got = [{quadrant(x, y): (no, o) for no, o, x, y in codes(im)} for im in imgs]
+    assert got == [{q: (NO.format(q + 1), 0) for q in range(4)}, {0: (NO.format(5), 0), 1: (NO.format(6), 0)}]
+    assert "发票 01 测试客户1 2026-12-09" in texts[0] and "发票 06" in texts[1]
+
+
+def test_pdf_stays_vector_and_ratio_kept(tmp_path):
+    """PDF 发票是矢量嵌进去的（文字还能抽出来，没有整页的大图），等比缩放，不出纸边 8 毫米。"""
+    info, [img], [text] = run(tmp_path, [item(tmp_path, 1, fx.invoice_pdf(NO.format(1)), "pdf")])
+    assert "电子发票（普通发票）" in text and NO.format(1) in text and "*生产生活服务*住宿费" in text
+    lst = subprocess.run(["pdfimages", "-list", str(tmp_path / "out.pdf")], capture_output=True, text=True).stdout
+    assert all(int(r.split()[3]) < 400 for r in lst.splitlines()[2:] if r.strip())  # 只有二维码那张小图
+    # 二维码在票面上是 68 磅见方：缩放后宽高仍相等，比例 = 格宽 / 票宽
+    [c] = zxingcpp.read_barcodes(img, formats=zxingcpp.BarcodeFormat.QRCode)
+    q, dpi = c.position, 200 / 72
+    w, h = (q.top_right.x - q.top_left.x) / dpi, (q.bottom_left.y - q.top_left.y) / dpi
+    assert abs(w - h) < 1
+    ink = Image.eval(img.convert("L"), lambda v: 255 if v < 200 else 0).getbbox()
+    margin = 8 / 25.4 * 200 - 2
+    assert ink[0] >= margin and ink[1] >= margin
+
+
+@pytest.mark.parametrize("rotate", [90, 180, 270])
+def test_pdf_rotate_flag(tmp_path, rotate):
+    info, [img], _ = run(tmp_path, [item(tmp_path, 1, fx.invoice_pdf(NO.format(1), rotate=rotate), "pdf")])
+    [(no, o, x, y)] = codes(img)
+    assert (no, o, quadrant(x, y)) == (NO.format(1), 0, 0)
+    assert x < 0.15 and y < 0.2  # 二维码在票的左上角
+
+
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_sideways_photo_is_turned_upright(tmp_path, turn):
+    """照片横着、倒着拍，没有 EXIF：按二维码的朝向转正。"""
+    info, [img], _ = run(tmp_path, [item(tmp_path, 1, fx.photo(NO.format(1), turn=turn), "jpg")])
+    [(no, o, x, y)] = codes(img)
+    assert (no, o, quadrant(x, y)) == (NO.format(1), 0, 0) and x < 0.15 and y < 0.2
+
+
+@pytest.mark.parametrize(("exif", "turn"), [(6, 90), (8, 270), (3, 180), (6, 0)])
+def test_photo_exif(tmp_path, exif, turn):
+    """EXIF 说的方向；最后一例是 EXIF 乱写（像素本来就是正的）：听二维码的。"""
+    info, [img], _ = run(tmp_path, [item(tmp_path, 1, fx.photo(NO.format(1), turn=turn, exif=exif), "jpg")])
+    [(no, o, x, y)] = codes(img)
+    assert (no, o) == (NO.format(1), 0) and x < 0.15 and y < 0.2
+
+
+@pytest.mark.parametrize("exif", [6, 8, 3])
+def test_screenshot_exif_without_qr(tmp_path, exif):
+    """没有二维码的照片只看 EXIF：转正后标题条在上面。"""
+    turn = {6: 90, 8: 270, 3: 180}[exif]
+    im = Image.open(io.BytesIO(fx.screenshot(["标题", "一行"]))).rotate(turn, expand=True)
+    e, b = Image.Exif(), io.BytesIO()
+    e[0x0112] = exif
+    im.save(b, "JPEG", exif=e)
+    _, [img], _ = run(tmp_path, [item(tmp_path, 1, b.getvalue(), "jpg", ip.OTHER)])
+    green = Image.eval(img.split()[0], lambda v: 255 if v < 60 else 0).getbbox()  # 标题条 #0f7b64 的红色通道
+    assert green[1] < img.height * 0.3 and green[3] < img.height * 0.35 and green[2] - green[0] > green[3] - green[1]
+
+
+def test_sideways_scan_pdf(tmp_path):
+    """扫描件 PDF 横着放、自己没标旋转：也转正。"""
+    info, [img], _ = run(tmp_path, [item(tmp_path, 1, fx.scan_pdf(NO.format(1), 90), "pdf")])
+    [(no, o, x, y)] = codes(img)
+    assert (no, o, quadrant(x, y)) == (NO.format(1), 0, 0)
+
+
+def test_every_page_of_multipage_pdf(tmp_path):
+    items = [
+        item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=3), "pdf"),
+        item(tmp_path, 2, fx.invoice_pdf(NO.format(9)), "pdf"),
+    ]
+    info, [img], [text] = run(tmp_path, items)
+    assert {quadrant(x, y): int(no[-4:]) for no, _, x, y in codes(img)} == {0: 1, 1: 2, 2: 3, 3: 9}
+    assert "第 3/3 页" in text
+
+
+def test_seal_in_signature_annotation_is_kept(tmp_path):
+    """电子签章是「签名」批注时也印得出来（夹具里是一块绿色）。"""
+    _, [img], _ = run(tmp_path, [item(tmp_path, 1, fx.invoice_pdf(NO.format(1), sig=True), "pdf")])
+    r, g, b = img.split()
+    small = img.resize((img.width // 4, img.height // 4))
+    assert sum(1 for p in small.get_flattened_data() if p[1] > 120 and p[0] < 60 and p[2] < 60) > 50
+
+
+def test_portrait_a4_invoice_takes_half_a_page(tmp_path):
+    """竖版 A4 发票占半页，二维码照样扫得出；后面的横版接着放，顺序不倒。"""
+    items = [
+        item(tmp_path, 1, fx.invoice_pdf(NO.format(1)), "pdf"),
+        item(tmp_path, 2, fx.invoice_pdf(NO.format(2), a4=True), "pdf"),
+        item(tmp_path, 3, fx.invoice_pdf(NO.format(3)), "pdf"),
+        item(tmp_path, 4, fx.invoice_pdf(NO.format(4), a4=True), "pdf"),
+    ]
+    _, imgs, _ = run(tmp_path, items)
+    assert [{int(no[-4:]) for no, *_ in codes(im)} for im in imgs] == [{1, 2, 3}, {4}]
+
+
+def test_screenshots_on_their_own_pages(tmp_path):
+    """截图不和发票混排：发票 1 张占一页，5 张截图另起两页（4 + 1）；导航截图再另起。"""
+    shot = fx.screenshot(["付款", "一行字"])
+    items = [item(tmp_path, k, shot, "jpg", ip.OTHER) for k in range(1, 6)]
+    items.append(item(tmp_path, 1, fx.invoice_pdf(NO.format(1)), "pdf"))
+    items.append(item(tmp_path, 1, fx.screenshot(["导航"], (1600, 900), "PNG"), "png", ip.NAV))
+    info, imgs, texts = run(tmp_path, items)
+    kinds = [set(re.findall(r"^(发票|凭证|导航) \d\d", t, re.M)) for t in texts]
+    assert kinds == [{"发票"}, {"凭证"}, {"凭证"}, {"导航"}]
+    assert info["skipped"] == []
+    # 印出来的宽度不小于手机屏幕（约 65 毫米）
+    green = Image.eval(imgs[1].split()[0], lambda v: 255 if v < 60 else 0).crop(
+        (0, 0, imgs[1].width // 4, imgs[1].height)
+    )
+    x0, _, x1, _ = green.getbbox()
+    assert (x1 - x0) / 200 * 25.4 > 60
+
+
+def test_unreadable_files_are_named_in_place(tmp_path):
+    """OFD、坏图、半截图、坏 PDF、有密码的 PDF：原位置写明哪一笔、为什么，结果里也列出来；别的照排。"""
+    ok = fx.invoice_pdf(NO.format(1))
+    bad = [
+        (make_ofd(), "ofd", "OFD 格式排不进来"),
+        (b"\xff\xd8\xff\xe0" + b"\x00" * 200, "jpg", "图片打不开，可能传坏了"),
+        (fx.photo(NO.format(2))[:20000], "jpg", "图片打不开，可能传坏了"),
+        (b"%PDF-1.4\n" + b"junk" * 50, "pdf", "PDF 打不开，可能传坏了"),
+        (fx.invoice_pdf(NO.format(3), password="x"), "pdf", "PDF 有密码"),
+    ]
+    items = [item(tmp_path, 1, ok, "pdf")]
+    items += [item(tmp_path, k, d, ext) for k, (d, ext, _) in enumerate(bad, 2)]
+    items.append(item(tmp_path, 9, fx.invoice_pdf(NO.format(9)), "pdf"))
+    info, imgs, texts = run(tmp_path, items)
+    assert [(x["name"], x["reason"]) for x in info["skipped"]] == [
+        (i.name, b[2]) for i, b in zip(items[1:6], bad, strict=True)
+    ]
+    assert info["pages"] == 2
+    text = "".join(texts)
+    assert text.count("这一张没排进来，请单独打印") == 5
+    for i, b in zip(items[1:6], bad, strict=True):
+        assert i.name in text and b[2] in text and text.count(i.label) == 2  # 上方标注一次、框里一次
+    assert {no for im in imgs for no, *_ in codes(im)} == {NO.format(1), NO.format(9)}
+
+
+def test_page_that_breaks_while_drawing_is_reported(tmp_path, monkeypatch):
+    """看着能打开、嵌的时候才出错的那一张换成说明，同一页别的照排。"""
+    items = [item(tmp_path, k, fx.invoice_pdf(NO.format(k)), "pdf") for k in (1, 2)]
+    real = ip._open_pdf
+    calls = []
+
+    def flaky(path):
+        calls.append(path)
+        if path == items[1].path and calls.count(path) > 1:  # 第一次是数页数
+            raise RuntimeError("boom")
+        return real(path)
+
+    monkeypatch.setattr(ip, "_open_pdf", flaky)
+    work = tmp_path / "w"
+    work.mkdir()
+    info = ip.build(items, tmp_path / "o.pdf", work)
+    assert info == {
+        "pages": 1,
+        "skipped": [{"name": items[1].name, "label": items[1].label, "reason": "文件内容有问题，排版时出错"}],
+    }
+
+
+def test_unembedded_chinese_font_and_long_label(tmp_path):
+    """铁路电子客票那种中文字体不嵌入的 PDF 能排；标注太长就截短，不压到旁边。"""
+    it = item(tmp_path, 1, make_pdf(gb1=True), "pdf", label="很长的客户名" * 20)
+    info, _, [text] = run(tmp_path, [it])
+    assert info["skipped"] == [] and "…" in text
+
+
+# ---- 接到生成报销包里 ----
+
+
+def test_generated_package_has_print_pdf(user_a):
+    """zip 里有一份，单独下载是同一份；顺序跟 zip 里发票的编号一样；发票张数口径不变。"""
+    c = user_a.client
+    set_header(c)
+    t = new_trip(c)
+    late = trip_entry(c, t["id"], date="2026-11-12", description="住宿")
+    early = trip_entry(c, t["id"], date="2026-11-11", description="高铁")
+    uploaded(c, late["id"], fx.invoice_pdf(NO.format(2)), name="a.pdf")
+    uploaded(c, early["id"], fx.invoice_pdf(NO.format(1)), name="b.pdf")
+    uploaded(c, early["id"], fx.screenshot(["付款", "行"]), kind="other")
+    uploaded(c, local_entry(c)["id"], make_ofd(), name="c.ofd")
+    upload_nav(c, new_car_trip(c)["id"], fx.screenshot(["导航"], fmt="PNG"))
+    s = generated(c)
+    pdf = download(c, s["id"], "pdf")
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert "fapiao_2026-11.pdf" in pdf.headers["content-disposition"]
+    z = unzip(download(c, s["id"]).content)
+    assert z[f"发票打印版_{MONTH}.pdf"] == pdf.content
+    assert s["invoice_count"] == 3
+    p = s["totals"]["print"]
+    assert p["pages"] == 3
+    [skip] = p["skipped"]
+    assert skip["reason"] == "OFD 格式排不进来" and skip["name"] in z and "无锡测试公司 2026-11-05" in skip["label"]
+    out = subprocess.run(["pdftotext", "-", "-"], input=pdf.content, capture_output=True).stdout.decode()
+    names = [n for n in z if n.startswith("发票/") and n != "发票/"]
+    labels = re.findall(r"^发票 (\d\d) (.*)$", out, re.M)
+    assert [n for n, _ in labels] == [n[3:5] for n in names]
+    # 每个编号上印的那一笔，就是 zip 里同一编号的那一笔
+    for (_, label), name in zip(labels, names, strict=True):
+        assert label.split()[1] == name.split("_")[-2]
+    link = c.post(f"/api/settlements/{s['id']}/link", json={"file": "pdf"})
+    assert link.status_code == 201 and link.json()["name"] == f"发票打印版_{MONTH}.pdf"
+
+
+def test_no_attachments_no_print(user_a):
+    c = user_a.client
+    set_header(c)
+    local_entry(c)
+    s = generated(c)
+    assert s["totals"]["print"] is None and "pdf" not in [f["file"] for f in s["files"]]
+    assert download(c, s["id"], "pdf").status_code == 404
+
+
+def test_print_failure_does_not_block_the_package(user_a, monkeypatch, files_dir):
+    """整份排不出来（子进程超时、被杀）：报销包照常生成，存档里记下失败，页面会写明；不留半截文件。"""
+    c = user_a.client
+    set_header(c)
+    uploaded(c, local_entry(c)["id"], fx.invoice_pdf(NO.format(1)), name="a.pdf")
+    monkeypatch.setattr(ip, "TIMEOUT", 0.01)
+    s = generated(c)
+    assert s["totals"]["print"] == {"failed": True}
+    assert "pdf" not in [f["file"] for f in s["files"]]
+    with zipfile.ZipFile(io.BytesIO(download(c, s["id"]).content)) as z:
+        assert not [n for n in z.namelist() if "打印版" in n]
+    assert not list((files_dir / "tmp").iterdir())
