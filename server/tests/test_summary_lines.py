@@ -386,9 +386,10 @@ def test_every_detail_cell_has_four_borders(layout):
         re.search(r"<cellXfs[^>]*>([\s\S]*?)</cellXfs>", new_styles).group(1),
     )  # type: ignore[union-attr]
     strip = lambda xf: re.sub(r'\s(borderId|applyBorder|fontId)="\d+"', "", xf)  # noqa: E731
-    remark = int(tpl_cells["C27"][0])  # 备注格打开了自动换行（PR-X），别的原有样式除字体外一个不动
-    assert [strip(x) for i, x in enumerate(new_xfs[: len(old_xfs)]) if i != remark] == [
-        strip(x) for i, x in enumerate(old_xfs) if i != remark
+    # 备注格、第 2 行姓名部门格打开了自动换行（PR-X、PR-AA），别的原有样式除字体外一个不动
+    wrapped = {int(tpl_cells[ref][0]) for ref in ("C27", "E2")}
+    assert [strip(x) for i, x in enumerate(new_xfs[: len(old_xfs)]) if i not in wrapped] == [
+        strip(x) for i, x in enumerate(old_xfs) if i not in wrapped
     ]
     for ref, cell in grid.items():
         tpl_style = tpl_cells[ref][0] if ref in tpl_cells else "23"  # E15 模板缺，补上时用 23（和 E14 一样）
