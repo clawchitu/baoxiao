@@ -9,6 +9,8 @@
 清成空串；超过 13 行时复制最后一个明细行的 `<w:tr>` 往下加，格式不变（复制出来的行去掉 `w14:paraId`，
 免得和原行重复）。
 
+字号比样例大一档（PR-X，在模板里调好的）。姓名、部门、职务三格窄，内容在 16 号下一行放不下时用回 14 号。
+
 和样例的刻意差异（plan.md L6-2）：「其他说明」开头写「往返」或「单程」，样例里那一格是空的；地点只写
 「起点-终点」，不带「往返」字样。
 """
@@ -25,7 +27,7 @@ from app.rules.models import CarHeader, CarTrip
 
 from .ooxml import rewrite_part, xml_text
 from .rmb import upper_car_form
-from .xlsx import num_text
+from .xlsx import num_text, text_width
 
 DOCUMENT_PART = "word/document.xml"
 DETAIL_ROWS = 13
@@ -102,6 +104,22 @@ def _fill(xml: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(sub, xml)
 
 
+# 表头里会放不下的三格：格子里能写字的宽度（磅，格宽减左右边距）
+HEADER_CELLS = {"name": 70, "title": 70, "dept": 76}
+HEADER_SIZE, HEADER_SMALL = 16, 14
+
+
+def _fit_header(xml: str, values: dict[str, str]) -> str:
+    """16 号一行放不下的，这一格用回原来的 14 号。"""
+    for field, room in HEADER_CELLS.items():
+        if text_width(values[field]) * HEADER_SIZE / 2 <= room:
+            continue
+        run = re.compile(r"<w:r>(?:(?!</w:r>)[\s\S])*?<w:t>\{\{" + field + r"\}\}</w:t></w:r>")
+        old, new = f'w:val="{HEADER_SIZE * 2}"', f'w:val="{HEADER_SMALL * 2}"'
+        xml = run.sub(lambda m, old=old, new=new: m.group(0).replace(old, new), xml)
+    return xml
+
+
 def _count(xml: str, field: str) -> int:
     return xml.count("<w:t>{{" + field + "}}</w:t>")
 
@@ -159,7 +177,7 @@ def fill_document_xml(xml: str, header: CarHeader, car_rows: Sequence[CarTrip], 
         "sign_name": header.name.strip(),
         "sign_date": sign_date_text(today),
     }
-    return _fill(before, values) + "".join(out_rows) + _fill(after, values)
+    return _fill(_fit_header(before, values), values) + "".join(out_rows) + _fill(after, values)
 
 
 def fill_car_docx(

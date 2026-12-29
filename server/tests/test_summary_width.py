@@ -1,7 +1,9 @@
-"""「摘要」列按文字自动定宽、放不下换行加高；去掉表格框外的核对数字（PR-W，黄总 12/25）。"""
+"""「摘要」列按文字自动定宽、放不下换行加高；去掉表格框外的核对数字（PR-W，黄总 12/25）。
+字号调大一号，列宽行高跟着放大（PR-X，黄总 12/29「生成表格的字号再调大一号」）。"""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import io
 import re
@@ -36,9 +38,9 @@ def month_sheets(descs: list[str], layout="lines") -> list[Sheet]:
     return build_sheets("2026-12", [t], entries, [], layout=layout)
 
 
-def sheet_xml(descs: list[str], layout="lines") -> str:
+def sheet_xml(descs: list[str], layout="lines", header=Header("测试甲", "测试部")) -> str:  # noqa: B008
     [sh] = month_sheets(descs, layout)
-    data = fill_xlsx(TPL, sh, Header("测试甲", "测试部"), dt.date(2026, 12, 25))
+    data = fill_xlsx(TPL, sh, header, dt.date(2026, 12, 25))
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         return z.read("xl/worksheets/sheet1.xml").decode()
 
@@ -60,6 +62,10 @@ def heights(xml: str) -> dict[int, float]:
     return {int(m[1]): float(m[2]) for m in re.finditer(r'<row r="(\d+)" ht="([\d.]+)"', xml)}
 
 
+# 字号调大以后，第 2–29 行都是 17 磅，标题行不动
+BASE_HEIGHTS = {1: 25.0} | dict.fromkeys(range(2, 30), 17.0)
+
+
 def test_text_width_counts_chinese_as_two():
     assert text_width("打车") == 4
     assert text_width("12.8 打车") == 9
@@ -70,28 +76,30 @@ def test_text_width_counts_chinese_as_two():
 
 
 def test_short_summaries_keep_template_geometry():
-    """都放得下：列宽、行高、打印设置和模板一个字不差。"""
-    xml, tpl = sheet_xml(["打车", "客户餐"]), tpl_xml()
-    for pat in (r"<cols>.*?</cols>", r"<row [^>]*>", r"<sheetPr>.*?</sheetPr>", r"<pageSetup[^>]*>"):
+    """都放得下：列宽、打印设置和模板一个字不差；行高一律 17。"""
+    xml, tpl = sheet_xml(["打车", "买水"]), tpl_xml()
+    for pat in (r"<cols>.*?</cols>", r"<sheetPr>.*?</sheetPr>", r"<pageSetup[^>]*>"):
         assert re.findall(pat, xml) == re.findall(pat, tpl)
+    assert heights(xml) == BASE_HEIGHTS
+    assert '<pageMargins left="0.5" right="0.5" top="0.5" bottom="0.5" ' in xml
 
 
 def test_column_grows_to_longest_summary():
     """黄总截图里被截断的那几条：一行放得下，列宽跟着最长的一条走，别的列和行高不变。"""
     descs = ["展会，晚餐和酒水", "南京展会买水", "打车"]
     xml = sheet_xml(descs)
-    want = text_width("12.15 展会，晚餐和酒水") + X.SUMMARY_PADDING
-    assert cols(xml)[3] == want == 24
+    assert text_width("12.15 展会，晚餐和酒水") == 22
+    assert cols(xml)[3] == 27  # 22 × 1.1（11 号字）+ 2，进位
     assert {k: v for k, v in cols(xml).items() if k != 3} == {k: v for k, v in cols(tpl_xml()).items() if k != 3}
-    assert heights(xml) == heights(tpl_xml())
+    assert heights(xml) == BASE_HEIGHTS
 
 
 def test_over_cap_wraps_and_only_that_row_grows():
     xml = sheet_xml(["打车", LONG])
     assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH
-    h, tpl = heights(xml), heights(tpl_xml())
-    assert h[6] == X.row_height(wrapped_lines(f"12.15 {LONG}", X.SUMMARY_MAX_WIDTH)) == 46  # 三行
-    assert {k: v for k, v in h.items() if k != 6} == {k: v for k, v in tpl.items() if k != 6}
+    h = heights(xml)
+    assert h[6] == X.row_height(wrapped_lines(f"12.15 {LONG}", X.SUMMARY_MAX_WIDTH)) == 49  # 三行
+    assert h == BASE_HEIGHTS | {6: 49}
     assert "fitToHeight" not in xml  # 仍是一页
 
 
@@ -101,12 +109,12 @@ def test_everything_else_in_the_sheet_is_untouched():
     hdr, day = Header("测试甲", "测试部"), dt.date(2026, 12, 25)
     fitted = X.fill_sheet_xml(tpl_xml(), sh, hdr, day)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(X, "apply_summary_fit", lambda xml, texts: xml)
+        mp.setattr(X, "apply_layout", lambda xml, *a: xml)
         plain = X.fill_sheet_xml(tpl_xml(), sh, hdr, day)
     assert fitted != plain
-    restored = fitted.replace('<col width="40"', '<col width="15.8796296296296"').replace(
-        '<row r="6" ht="46"', '<row r="6" ht="16"'
-    )
+    restored = fitted.replace('<col width="44"', '<col width="15.8796296296296"')
+    restored = re.sub(r'(<row r="\d+" ht=")(17|49)"', r'\g<1>16"', restored)
+    restored = restored.replace(X.PAGE_MARGINS, '<pageMargins left="0.75" right="0.75" top="1" bottom="1"')
     assert restored == plain
 
 
@@ -123,14 +131,14 @@ def test_wrap_enabled_on_every_summary_cell(n):
 
 
 def test_wrapped_lines():
-    assert wrapped_lines("", 40) == wrapped_lines("打车", 40) == 1
-    assert wrapped_lines("字" * 19, 40) == 1  # 正好 38
-    assert wrapped_lines("字" * 20, 40) == 2
-    assert wrapped_lines("字" * 100, 40) == 6  # 每行按 18 个字算
+    assert wrapped_lines("", 44) == wrapped_lines("打车", 44) == 1
+    assert wrapped_lines("字" * 19, 44) == 1  # 正好 38
+    assert wrapped_lines("字" * 20, 44) == 2
+    assert wrapped_lines("字" * 100, 44) == 6  # 每行按 18 个字算
     # 英文单词不从中间断开：30 + 30 放不进一行；一个词就超宽时才断开
-    assert wrapped_lines("a" * 30 + " " + "b" * 30, 40) == 2
-    assert wrapped_lines("a" * 100, 40) == 3
-    assert wrapped_lines("字" + "a" * 100, 40) == 4  # 超长的词先另起一行
+    assert wrapped_lines("a" * 30 + " " + "b" * 30, 44) == 2
+    assert wrapped_lines("a" * 100, 44) == 3
+    assert wrapped_lines("字" + "a" * 100, 44) == 4  # 超长的词先另起一行
 
 
 def test_line_breaks_become_spaces():
@@ -138,7 +146,7 @@ def test_line_breaks_become_spaces():
     xml = sheet_xml(["a\n" * 49 + "b", "第一段\r\n第二段"])
     _, cells = parse_cells(xml)
     assert cells["C5"][3] == "12.15 " + "a " * 49 + "b" and cells["C6"][3] == "12.15 第一段 第二段"
-    assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH and max(heights(xml).values()) <= 46
+    assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH and max(heights(xml).values()) <= 49
 
 
 def test_many_long_rows_may_use_more_pages_but_stay_one_page_wide():
@@ -164,8 +172,78 @@ def test_legacy_layout_untouched():
 
 
 def test_template_change_is_reported():
-    with pytest.raises(ValueError, match="摘要列"):
-        X.apply_summary_fit(tpl_xml().replace('min="3" max="3"', 'min="3" max="4"'), [LONG])
+    [sh] = month_sheets([LONG])
+
+    def fill(xml):
+        X.fill_sheet_xml(xml, sh, Header("测试甲", "测试部"), dt.date(2026, 12, 25))
+
+    fill(tpl_xml())
+    with pytest.raises(ValueError, match="列宽"):
+        fill(re.sub(r'<col [^>]*min="3" max="3"/>', "", tpl_xml()))
+    with pytest.raises(ValueError, match="第 9 行"):
+        fill(tpl_xml().replace('<row r="9" ht="16"', '<row r="9" ht="18"'))
+    with pytest.raises(ValueError, match="页边距"):
+        fill(tpl_xml().replace('top="1"', 'top="2"'))
+
+
+# ---- 字号调大一号（PR-X）----
+
+
+def font_sizes(data: bytes) -> tuple[dict[str, float], list[str]]:
+    """每个格子的字号；默认样式（第 0 个）的 <xf> 和它的字体。"""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        _, cells = parse_cells(z.read("xl/worksheets/sheet1.xml"))
+        styles = z.read("xl/styles.xml").decode()
+    fonts = re.findall(r"<font>[\s\S]*?</font>", re.search(r"<fonts[\s\S]*?</fonts>", styles)[0])  # type: ignore[index]
+    _, xfs = X._cell_xfs(styles)
+    font = lambda i: fonts[int(re.search(r'fontId="(\d+)"', xfs[i])[1])]  # type: ignore[index]  # noqa: E731
+    size = lambda f: float(re.search(r'<sz val="([\d.]+)"', f)[1])  # type: ignore[index]  # noqa: E731
+    return {ref: size(font(int(c[0]))) for ref, c in cells.items()}, [xfs[0], font(0)]
+
+
+def test_every_cell_is_one_size_bigger():
+    """每个格的字号都按 Excel 下拉往上一档；默认样式不动（列宽单位按它算）；legacy 不变。"""
+    [sh], hdr, day = month_sheets(["打车", LONG]), Header("测试甲", "测试部"), dt.date(2026, 12, 29)
+    old, old_default = font_sizes(TPL)
+    new, new_default = font_sizes(fill_xlsx(TPL, sh, hdr, day))
+    step = {9: 10, 10: 11, 11: 12, 14: 16}
+    assert new == {ref: step[v] for ref, v in old.items() if ref != "J25"} | {"E15": 10}
+    assert new_default == old_default
+    assert font_sizes(fill_xlsx(TPL, month_sheets(["打车"], "legacy")[0], hdr, day))[0] == old
+
+
+def test_amount_columns_widen_so_numbers_never_become_hashes():
+    [sh] = month_sheets(["大额"])
+    row = dataclasses.replace(sh.rows[0], details=(), entertain=D("99999999.99"), office=D("99999999.99"))
+    sh = dataclasses.replace(sh, rows=(row,) * 3)
+    xml = X.fill_sheet_xml(tpl_xml(), sh, Header("测试甲", "测试部"), dt.date(2026, 12, 29))
+    w, tpl = cols(xml), cols(tpl_xml())
+    assert (w[7], w[8]) == (12.4, 12.4)  # 299999999.97：12 位 × 10/11 + 1.5
+    assert w[4] == 14.6  # 小计 12 号字，合计 600001199.94
+    assert (w[1], w[2], w[5], w[9]) == (tpl[1], tpl[2], tpl[5], tpl[9])
+    assert re.search(r'<col width="9" [^>]*min="12" max="16384"/>', xml)  # 后面的列还在
+    # 只有一列要加宽时，和它共用一个 <col> 的另一列不动
+    row = dataclasses.replace(row, entertain=D(10))
+    only_h = X.fill_sheet_xml(tpl_xml(), dataclasses.replace(sh, rows=(row,) * 3), Header("甲", "乙"), T0.date())
+    assert (cols(only_h)[7], cols(only_h)[8]) == (9, 12.4)
+
+
+def test_long_region_remark_and_office_label_wrap():
+    """字大了更容易放不下的三处：换行，那一行加高。"""
+    hdr = Header("测试甲", "测试部", "备" * 100, "办公和耗材费用")
+    [sh] = month_sheets(["打车"])
+    long_region = dataclasses.replace(sh.rows[0], region="区" * 50)
+    data = fill_xlsx(TPL, dataclasses.replace(sh, rows=(long_region,)), hdr, dt.date(2026, 12, 29))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("xl/worksheets/sheet1.xml").decode()
+        _, xfs = X._cell_xfs(z.read("xl/styles.xml").decode())
+    _, cells = parse_cells(xml)
+    for ref in ("A4", "A5", "A10", "A20", "C27", "H3"):
+        assert 'wrapText="1"' in xfs[int(cells[ref][0])], ref
+    h = heights(xml)
+    assert h[3] == 33 and h[27] == 49
+    assert h[4] + h[5] == X.row_height(wrapped_lines("区" * 50, cols(xml)[1])) == 65  # 两行合起来够高
+    assert heights(sheet_xml(["打车"], header=Header("测试甲", "测试部", "备注一句", "耗材费用"))) == BASE_HEIGHTS
 
 
 def test_no_check_number_outside_the_frame():
@@ -193,5 +271,5 @@ def test_xlsx_in_zip_is_the_same_file(user_a):
     assert unzip(download(c, s["id"]).content)[f"科希家报销单_{MONTH}.xlsx"] == alone
     with zipfile.ZipFile(io.BytesIO(alone)) as z:
         xml = z.read("xl/worksheets/sheet1.xml").decode()
-    assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH and max(heights(xml).values()) == 46
+    assert cols(xml)[3] == X.SUMMARY_MAX_WIDTH and max(heights(xml).values()) == 49
     assert 'r="J25"' not in xml

@@ -368,7 +368,8 @@ def full_border_styles_of(xlsx: bytes) -> tuple[dict[str, tuple], set[str]]:
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_every_detail_cell_has_four_borders(layout):
     """黄总 12/11「第一行右边线框没有」：模板第 4–24 行有的格只有上、左边线（C4、E18 等）。展开的排法下
-    明细区每个格四边都有线；字体、数字格式、对齐照模板（只换边框；摘要格另外都打开自动换行，PR-W）。"""
+    明细区每个格四边都有线；字体、数字格式、对齐照模板（只换边框；摘要、地区格另外都打开自动换行，PR-W；
+    字号大一档由 test_summary_width 核对，这里不比字体号）。"""
     out = xlsx_of(layout, *changsha())
     grid, full = full_border_styles_of(out)
     missing = sorted(ref for ref, cell in grid.items() if cell[0] not in full)
@@ -384,12 +385,15 @@ def test_every_detail_cell_has_four_borders(layout):
         r"<xf\b[^>]*?/>|<xf\b[^>]*?>[\s\S]*?</xf>",
         re.search(r"<cellXfs[^>]*>([\s\S]*?)</cellXfs>", new_styles).group(1),
     )  # type: ignore[union-attr]
-    assert new_xfs[: len(old_xfs)] == old_xfs  # 原有样式一个不动，只在后面追加
-    strip = lambda xf: re.sub(r'\s(borderId|applyBorder)="\d+"', "", xf)  # noqa: E731
+    strip = lambda xf: re.sub(r'\s(borderId|applyBorder|fontId)="\d+"', "", xf)  # noqa: E731
+    remark = int(tpl_cells["C27"][0])  # 备注格打开了自动换行（PR-X），别的原有样式除字体外一个不动
+    assert [strip(x) for i, x in enumerate(new_xfs[: len(old_xfs)]) if i != remark] == [
+        strip(x) for i, x in enumerate(old_xfs) if i != remark
+    ]
     for ref, cell in grid.items():
         tpl_style = tpl_cells[ref][0] if ref in tpl_cells else "23"  # E15 模板缺，补上时用 23（和 E14 一样）
         got, want = strip(new_xfs[int(cell[0])]), strip(old_xfs[int(tpl_style)])
-        if ref[0] == "C":
+        if ref[0] in "AC":
             assert 'wrapText="1"' in got, ref
             got, want = (x.replace(' wrapText="1"', "") for x in (got, want))
         assert got == want, ref
