@@ -15,8 +15,9 @@ PR-W：「摘要」列按本张表最长的摘要定宽（SUMMARY_MIN_WIDTH–SU
 模板在表格框外的 J25 有一个核对用的 SUM(E25:I25)（和 D25 相等，没有别的公式引用它），黄总 12/25 让去掉：整格删掉，
 legacy 照旧保留。
 
-PR-X（黄总 12/29「生成表格的字号再调大一号」）：每个格的字号按 Excel 字号下拉往上一档（NEXT_FONT_SIZE），摘要列宽、
-行高跟着放大；字大了以后可能放不下的几处（地区、备注、改过名的办公费表头）换行加高，金额列不够宽就加宽。
+PR-X（黄总 12/29「生成表格的字号再调大一号」）：标题 14→16，表里其余的格一律宋体 12 磅（PR-AA：模板里 9、10、11 磅
+混用、日期列是 Arial，各调一档后同一列还是有大有小，干脆统一）。摘要列宽、行高跟着放大；字大了以后可能放不下的
+几处（地区、备注、改过名的办公费表头）换行加高，金额列不够宽就加宽。
 打印的四边页边距收到 0.5 英寸：打印是「缩放到一页宽」，表变大后不收页边距，字会被缩回去一截。模板的默认字体
 （第 0 个样式）不动：Excel 的列宽单位是按它算的。legacy 不动。
 """
@@ -186,19 +187,19 @@ AMOUNT_COLS = "EFGHI"  # 交通、住宿、招待、办公、补助；D 是小�
 # 宽度单位和 Excel 列宽一样：大约一个 11 磅的半角数字。10 磅的汉字按 2 算，比实际（约 1.7–1.9）略宽，各家软件字体
 # 不同也放得下；别的字号按比例放大。
 SUMMARY_COL = 3  # C
-SUMMARY_FONT = 11  # 调大以后的字号；模板里摘要格 9、10 磅混用，按大的算
+TABLE_FONT = 12  # 表里除标题外统一的字号
 SUMMARY_MIN_WIDTH = 15.8796296296296  # 模板原来的宽度，不会更窄
-# 上限：表已经靠「缩放到一页宽」打印，再宽字就太小了；44 约等于一行 19 个汉字（和字号调大之前一样多）
-SUMMARY_MAX_WIDTH = 44
+# 上限：表已经靠「缩放到一页宽」打印，再宽字就太小了；48 约等于一行 19 个汉字（和字号调大之前一样多）
+SUMMARY_MAX_WIDTH = 48
 SUMMARY_PADDING = 2  # 格子左右留白
 TITLE_HEIGHT = 25  # 模板第 1 行的行高（磅），16 磅的标题放得下，不动
 TEMPLATE_ROW_HEIGHT = 16  # 模板第 2–29 行的行高
-ROW_HEIGHT = 17  # 字号调大后的行高：最大 12 磅，手机、Mac 上宋体的行距是字号的 1.4 倍
-LINE_HEIGHT = 16  # 换行后每多一行加的高度；会换行的格最大 11 磅
+ROW_HEIGHT = 18  # 字号调大后的行高：12 磅的字，手机、Mac 上宋体的行距是字号的 1.4 倍
+LINE_HEIGHT = 17  # 换行后每多一行加的高度
 MAX_ROW_HEIGHT = 409  # Excel 的行高上限
 MAX_COL_WIDTH = 255  # Excel 的列宽上限
 # 加高的总量超过这个数，再压在一页里字就太小了：改成宽度仍缩到一页、高度可以续页
-ONE_PAGE_EXTRA_HEIGHT = 300
+ONE_PAGE_EXTRA_HEIGHT = 320
 PAGE_MARGINS = '<pageMargins left="0.5" right="0.5" top="0.5" bottom="0.5"'
 HEADER_ROW = 3
 REMARK_ROW = 27
@@ -217,10 +218,10 @@ def text_width(text: str) -> float:
     return sum(map(_char_width, text))
 
 
-def wrapped_lines(text: str, width: float, size: float = SUMMARY_FONT) -> int:
-    """`size` 磅的文字在 `width` 宽的格子里最多排几行。连着的字母数字当一个词，不从中间断开（一行都放不下才断）；
+def wrapped_lines(text: str, width: float) -> int:
+    """文字（TABLE_FONT 磅）在 `width` 宽的格子里最多排几行。连着的字母数字当一个词，不从中间断开（一行都放不下才断）；
     每行少算一个汉字，留给「标点不放行首」这类挪字。"""
-    room = (width - SUMMARY_PADDING) * 10 / size
+    room = (width - SUMMARY_PADDING) * 10 / TABLE_FONT
     if text_width(text) <= room:
         return 1
     room = max(room - 2, 2)
@@ -254,7 +255,7 @@ def row_height(lines: int) -> int:
 
 def fit_summary(texts: list[str]) -> tuple[float, list[int]]:
     """(「摘要」列宽, 每行的行高)。`texts` 是第 4 行起每行的摘要。"""
-    longest = max(map(text_width, texts), default=0) * SUMMARY_FONT / 10 + SUMMARY_PADDING
+    longest = max(map(text_width, texts), default=0) * TABLE_FONT / 10 + SUMMARY_PADDING
     width: float = min(max(math.ceil(longest), SUMMARY_MIN_WIDTH), SUMMARY_MAX_WIDTH)
     heights = [row_height(wrapped_lines(t, width)) for t in texts]
     # 摘要特别多、并进最后一行的（rules._fold），行高会超过 Excel 的上限，超出的字就看不见了：这时才突破列宽上限。
@@ -296,13 +297,9 @@ def _set_column_width(xml: str, col: str, width: float) -> str:
     raise ValueError(f"报销单模板里没有 {col} 列")
 
 
-# 金额各列调大以后的字号（每列里最大的那个）：小计、补助 12，住宿 11，交通、招待、办公 10；合计行都是 10
-AMOUNT_FONTS = {"D": 12, "E": 10, "F": 11, "G": 10, "H": 10, "I": 12}
-
-
-def amount_width(value: Decimal, size: float) -> float:
+def amount_width(value: Decimal) -> float:
     """金额不显示成 #### 至少要多宽：按两位小数的写法算位数、按字号比例放大，左右留 1.5。"""
-    return len(f"{money(value):f}") * size / 11 + 1.5
+    return len(f"{money(value):f}") * TABLE_FONT / 11 + 1.5
 
 
 def apply_layout(
@@ -318,8 +315,8 @@ def apply_layout(
     before = _column_widths(xml)
     widths = dict(before)
     widths["C"], heights = fit_summary(summaries)
-    for col, size in AMOUNT_FONTS.items():
-        widths[col] = max(widths[col], round(amount_width(cols_total[col], size), 1))
+    for col in "D" + AMOUNT_COLS:
+        widths[col] = max(widths[col], round(amount_width(cols_total[col]), 1))
     for col, w in widths.items():
         if w != before[col]:
             xml = _set_column_width(xml, col, w)
@@ -331,9 +328,9 @@ def apply_layout(
         need = row_height(wrapped_lines(region, widths["A"]))
         rows[r] += max(0, need - sum(rows[r + k] for k in range(n)))
         r += n
-    rows[HEADER_ROW] = row_height(math.ceil(text_width(office_label) / (widths["H"] - 1)) or 1)  # 10 磅、最多 8 个字
+    rows[HEADER_ROW] = row_height(math.ceil(text_width(office_label) * TABLE_FONT / 11 / (widths["H"] - 0.25)))
     room = sum(widths[c] for c in "CDEFGHI")
-    rows[REMARK_ROW] = row_height(sum(wrapped_lines(t, room, 10) for t in remark.splitlines()) or 1)
+    rows[REMARK_ROW] = row_height(sum(wrapped_lines(t, room) for t in remark.splitlines()) or 1)
     for r, h in rows.items():
         xml = _sub_once(
             rf'(<row r="{r}" ht="){TEMPLATE_ROW_HEIGHT}(")', rf"\g<1>{min(h, MAX_ROW_HEIGHT)}\2", xml, f"第 {r} 行"
@@ -416,8 +413,9 @@ def rename_sheet_xml(xml: str, month: str) -> str:
 
 
 STYLES_PART = "xl/styles.xml"
-# 「再调大一号」（PR-X）：Excel 字号下拉里的下一档
-NEXT_FONT_SIZE = {"9": "10", "10": "11", "11": "12", "14": "16"}
+# 「再调大一号」（PR-X）：标题按 Excel 字号下拉往上一档，其余统一成 TABLE_FONT
+NEXT_FONT_SIZE = {"9": str(TABLE_FONT), "10": str(TABLE_FONT), "11": str(TABLE_FONT), "14": "16"}
+TABLE_FONT_NAME = "宋体"
 # 模板里四边都是细线的那个边框（<borders> 第 7 个）。模板第 4–24 行有些格只有上、左边线（比如 C4、E18），
 # 平时靠旁边的格补上；一个行程占几行、地区合并以后就露出缺线（黄总 12/11「第一行右边线框没有」）。
 FULL_BORDER_ID = 6
@@ -437,7 +435,8 @@ def _cell_xfs(styles: str) -> tuple[re.Match, list[str]]:
 
 
 def bigger_fonts(styles: str) -> str:
-    """每个单元格样式的字号往上一档（PR-X）：字体各加一个大一号的副本追加在 <fonts> 末尾，样式改指副本，样式号不变。
+    """标题 16 磅，别的单元格样式都是宋体 12 磅（颜色、粗细照旧，PR-X、PR-AA）：字体各加一个改好的副本追加在 <fonts>
+    末尾，样式改指副本，样式号不变。
     第 0 个样式和它的字体不动——那是工作簿的默认字体，Excel 按它换算列宽。"""
     m = re.search(r'<fonts count="(\d+)"([^>]*)>([\s\S]*?)</fonts>', styles)
     fonts = re.findall(r"<font>[\s\S]*?</font>", m.group(3)) if m else []
@@ -455,7 +454,8 @@ def bigger_fonts(styles: str) -> str:
             if size is None or size.group(1) not in NEXT_FONT_SIZE:
                 raise ValueError(f"报销单模板第 {fid} 个字体的字号不是预期的样子")
             new_ids[fid] = str(len(fonts) + len(added))
-            added.append(font.replace(size.group(0), f'<sz val="{NEXT_FONT_SIZE[size.group(1)]}"/>'))
+            font = font.replace(size.group(0), f'<sz val="{NEXT_FONT_SIZE[size.group(1)]}"/>')
+            added.append(re.sub(r'<name val="[^"]*"/>', f'<name val="{TABLE_FONT_NAME}"/>', font))
         return f'fontId="{new_ids[fid]}"'
 
     body = xfs[0] + "".join(re.sub(r'\bfontId="(\d+)"', bigger, xf) for xf in xfs[1:])
@@ -559,7 +559,7 @@ def restyle_grid(xml: str, mapping: dict[str, str]) -> str:
 
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
     """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名；
-    展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线，字号大一档，
+    展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线，字号放大统一，
     摘要、地区、备注格自动换行。
     legacy 不动样式。"""
     transforms = {

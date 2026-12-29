@@ -311,7 +311,8 @@ def _s(v) -> str | None:
 # v4（PR-W）：摘要列按文字定宽、去掉表格框外的核对数字
 # v5（PR-X）：导出的字号调大一号
 # v6（PR-Z）：车补单恢复成调大之前的样子
-HASH_VERSION = 6
+# v7（PR-AA）：报销单里字体字号统一
+HASH_VERSION = 7
 
 
 def data_hash(data: MonthData, header: Header) -> str:
