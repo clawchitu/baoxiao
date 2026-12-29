@@ -9,9 +9,6 @@
 - 明细行（表格第 5–17 行，13 行）：样例只有第 5 行填了字，第 6–17 行是空段落且格式不一（第 14–17 行左对齐、
   14 号字）。13 行一律照第 5 行的段落和字体（每行保留自己的 `w14:paraId`），每格一段占位符：
   `{{time}}`、`{{place}}`、`{{km}}`、`{{work}}`、`{{note}}`；行高 `w:hRule="exact"` 改成 `atLeast`，字多时换行。
-- 字号往上调一档（PR-X，黄总 12/29「生成表格的字号再调大一号」，按 Word 字号下拉）：11→12、12→14、14→16，
-  标题 22→24。联系电话留在 12：那一格放 11 位数字，14 号会折成两行。段落行距按同样比例收小、不对齐网格，
-  上下页边距从 2.54 厘米收到 1.6 厘米，免得字大了把签字栏挤到第二页。
 - 其他部件和样例逐字节相同（`docProps` 在样例里已经清过作者）。
 每处替换都断言恰好命中一次；样例变了就报错，不静默生成。
 """
@@ -81,54 +78,6 @@ def _detail_row(row5: str) -> str:
     return _once(tr, 'w:hRule="exact"', 'w:hRule="atLeast"', "明细第 5 行行高")
 
 
-# 半磅为单位：11→12、12→14、14→16、22→24
-NEXT_SIZE = {"22": "24", "24": "28", "28": "32", "44": "48"}
-
-
-def _bigger(xml: str) -> str:
-    """整张表字号往上一档，行距、首行缩进、页边距跟着收（PR-X）。"""
-    phone = re.findall(r"<w:r>(?:(?!</w:r>)[\s\S])*?<w:t>\{\{phone\}\}</w:t></w:r>", xml)
-    if len(phone) != 1:
-        raise ValueError("找不到联系电话那一段")
-    head, tail = xml.split(phone[0])
-
-    def bump(part: str) -> str:
-        return re.sub(r'(<w:sz(?:Cs)? w:val=")(\d+)(")', lambda m: m[1] + NEXT_SIZE[m[2]] + m[3], part)
-
-    xml = bump(head) + phone[0] + bump(tail)
-    # 表头几行的行距是字号的倍数：按 12/14 收小，行高和原来一样
-    xml = re.sub(
-        r'<w:spacing w:line="(480|360|720)" w:lineRule="auto"/>',
-        lambda m: f'<w:spacing w:line="{int(m[1]) * 6 // 7}" w:lineRule="auto"/>',
-        xml,
-    )
-    # 首行缩进按「几个字」算，字大了会缩得更多：填表日期、金额两段少缩几个字，位置和原来差不多
-    xml = _once(
-        xml, 'w:firstLine="4560" w:firstLineChars="1900"', 'w:firstLine="4200" w:firstLineChars="1500"', "填表日期"
-    )
-    xml = _once(xml, 'w:firstLine="1400" w:firstLineChars="500"', 'w:firstLine="1280" w:firstLineChars="400"', "金额")
-    # 签字行：姓名后面少两个空格，名字长一点也不折行
-    xml = _once(xml, ">" + " " * 12 + "日期：</w:t>", ">" + " " * 10 + "日期：</w:t>", "签字行")
-
-    # 明细行（超过 13 行时复制的也是它）：行距固定 16 磅，两行字的行高和原来一样，不随各家软件的字体变；
-    # 一行不拆到两页（PR #29 两路评审第 1 轮）
-    def detail(m: re.Match) -> str:
-        tr = m[0]
-        if "{{time}}" not in tr:
-            return tr
-        tr = _once(tr, "<w:trPr>", "<w:trPr><w:cantSplit/>", "明细行")
-        if tr.count("<w:pPr><w:jc ") != len(DETAIL_FIELDS):
-            raise ValueError("明细行的段落格式不是预期的样子")
-        return tr.replace("<w:pPr><w:jc ", '<w:pPr><w:spacing w:line="320" w:lineRule="exact"/><w:jc ')
-
-    xml = _TR.sub(detail, xml)
-    # 关掉「行对齐到网格」：网格是 15.6 磅一行，苹果宋体的 12 号字要 16.8 磅，对齐后每行占两格，行高翻倍
-    xml = _once(xml, '<w:docGrid w:type="lines" w:linePitch="312"', '<w:docGrid w:linePitch="312"', "行网格")
-    return _once(
-        xml, 'w:top="1440" w:right="1800" w:bottom="1440"', 'w:top="900" w:right="1800" w:bottom="900"', "页边距"
-    )
-
-
 def make_document_xml(xml: str) -> str:
     # 段落「填表日期：____年__月__日」：年、月、日本来就各自一段
     m = re.search(r'<w:p w14:paraId="5C89E598">[\s\S]*?</w:p>', xml)
@@ -161,8 +110,6 @@ def make_document_xml(xml: str) -> str:
     new[17] = _split_run(r18, "<w:t>车补标准：1.5元/公里</w:t>", ["车补标准：", "{{rate}}", "元/公里"], "第 18 行")
     r19 = _split_run(trs[18], '<w:t xml:space="preserve"> 贰佰零伍元伍角</w:t>', [" ", "{{amount_upper}}"], "第 19 行")
     new[18] = _once(r19, "<w:t>205.5</w:t>", "<w:t>{{amount}}</w:t>", "第 19 行")
-    # 大写金额长了会折行，别在页尾把这一行拆到两页（PR-X）
-    new[18] = _once(new[18], "<w:trPr>", "<w:trPr><w:cantSplit/>", "第 19 行")
     r20 = _once(trs[19], "<w:t>张三</w:t>", "<w:t>{{sign_name}}</w:t>", "第 20 行")
     new[19] = _once(r20, "<w:t>2026.11.30</w:t>", "<w:t>{{sign_date}}</w:t>", "第 20 行")
 
@@ -179,7 +126,7 @@ def make_document_xml(xml: str) -> str:
     for leftover in ("张三", "13800000000", "137", "205.5", "贰佰", "2026", "拜访客户", "无锡"):
         if leftover in texts:
             raise ValueError(f"模板里还留着样例数据：{leftover!r}")
-    return _bigger(result)
+    return result
 
 
 def build(sample_bytes: bytes) -> bytes:
