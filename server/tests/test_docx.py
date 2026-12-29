@@ -171,7 +171,7 @@ def test_detail_rows_at_least_height_and_same_format():
     rows = _rows(xml)
     for tr in rows[4:17]:
         assert '<w:trHeight w:val="510" w:hRule="atLeast"/>' in tr
-    assert "exact" not in "".join(rows[4:17])
+    assert 'w:hRule="exact"' not in "".join(rows[4:17])
 
 
 def test_escape_illegal_chars_and_preserve_spaces():

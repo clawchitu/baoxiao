@@ -96,7 +96,7 @@ def _bigger(xml: str) -> str:
         return re.sub(r'(<w:sz(?:Cs)? w:val=")(\d+)(")', lambda m: m[1] + NEXT_SIZE[m[2]] + m[3], part)
 
     xml = bump(head) + phone[0] + bump(tail)
-    # 行距是字号的倍数：按 12/14 收小，每行的高度和原来一样
+    # 表头几行的行距是字号的倍数：按 12/14 收小，行高和原来一样
     xml = re.sub(
         r'<w:spacing w:line="(480|360|720)" w:lineRule="auto"/>',
         lambda m: f'<w:spacing w:line="{int(m[1]) * 6 // 7}" w:lineRule="auto"/>',
@@ -109,6 +109,19 @@ def _bigger(xml: str) -> str:
     xml = _once(xml, 'w:firstLine="1400" w:firstLineChars="500"', 'w:firstLine="1280" w:firstLineChars="400"', "金额")
     # 签字行：姓名后面少两个空格，名字长一点也不折行
     xml = _once(xml, ">" + " " * 12 + "日期：</w:t>", ">" + " " * 10 + "日期：</w:t>", "签字行")
+
+    # 明细行（超过 13 行时复制的也是它）：行距固定 16 磅，两行字的行高和原来一样，不随各家软件的字体变；
+    # 一行不拆到两页（PR #29 两路评审第 1 轮）
+    def detail(m: re.Match) -> str:
+        tr = m[0]
+        if "{{time}}" not in tr:
+            return tr
+        tr = _once(tr, "<w:trPr>", "<w:trPr><w:cantSplit/>", "明细行")
+        if tr.count("<w:pPr><w:jc ") != len(DETAIL_FIELDS):
+            raise ValueError("明细行的段落格式不是预期的样子")
+        return tr.replace("<w:pPr><w:jc ", '<w:pPr><w:spacing w:line="320" w:lineRule="exact"/><w:jc ')
+
+    xml = _TR.sub(detail, xml)
     # 关掉「行对齐到网格」：网格是 15.6 磅一行，苹果宋体的 12 号字要 16.8 磅，对齐后每行占两格，行高翻倍
     xml = _once(xml, '<w:docGrid w:type="lines" w:linePitch="312"', '<w:docGrid w:linePitch="312"', "行网格")
     return _once(
