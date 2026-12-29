@@ -300,6 +300,20 @@ def test_overflow_splits_into_two_sheets_all_in_zip(user_a, fake_clock):
 # 有改动、重新生成、旧版字节不变（Q2、L6-13）
 
 
+def test_archive_from_big_car_form_version_shows_changed(user_a, monkeypatch):
+    """车补单调大那一版（v5）生成的存档：账没动也显示「有改动」，重新生成后不再显示（PR-Z）。"""
+    c = user_a.client
+    scenario(c)
+    with monkeypatch.context() as mp:
+        mp.setattr(settlement, "HASH_VERSION", 5)
+        old = generated(c)
+        assert old["changed"] is False
+    assert c.get(f"/api/settlements/{old['id']}").json()["changed"] is True
+    assert c.get("/api/settlements").json()["months"][0]["latest"]["changed"] is True
+    assert generated(c)["changed"] is False
+    assert c.get("/api/settlements").json()["months"][0]["latest"]["changed"] is False
+
+
 def test_edit_marks_changed_old_version_unchanged_regenerate_v2(user_a, admin):
     c = user_a.client
     scenario(c)
