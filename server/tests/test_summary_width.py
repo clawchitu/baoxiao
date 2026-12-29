@@ -203,7 +203,7 @@ def cell_fonts(data: bytes) -> tuple[dict[str, tuple[str, float, str]], list[str
     def parts(f: str) -> tuple[str, float, str]:
         name, size = re.search(r'<name val="([^"]*)"/>', f), re.search(r'<sz val="([\d.]+)"/>', f)
         assert name and size
-        return name[1], float(size[1]), f.replace(name[0], "").replace(size[0], "")
+        return name[1], float(size[1]), re.sub(r"<scheme [^>]*/>", "", f.replace(name[0], "").replace(size[0], ""))
 
     return {ref: parts(font(int(c[0]))) for ref, c in cells.items()}, [xfs[0], font(0)]
 
@@ -216,6 +216,12 @@ def test_every_cell_has_the_same_font_and_size():
     new, new_default = cell_fonts(fill_xlsx(TPL, sh, hdr, day))
     assert {v[:2] for ref, v in new.items() if not re.fullmatch(r"[A-Z]+1", ref)} == {("宋体", 12)}
     assert new["A1"][:2] == ("宋体", 16)
+    # 主题字体（<scheme>）比字体名优先，留着的话 Excel 里数字还是 Calibri（PR #31 Codex 第 1 轮）
+    with zipfile.ZipFile(io.BytesIO(fill_xlsx(TPL, sh, hdr, day))) as z:
+        styles = z.read("xl/styles.xml").decode()
+    used = {int(x) for x in re.findall(r'fontId="(\d+)"', "".join(X._cell_xfs(styles)[1][1:]))}
+    fonts = re.findall(r"<font>[\s\S]*?</font>", styles)
+    assert used and not any("<scheme" in fonts[i] for i in used)
     assert set(new) == set(old) - {"J25"} | {"E15"}
     for ref in set(new) & set(old):
         assert new[ref][1] > old[ref][1] and new[ref][2] == old[ref][2], ref
@@ -255,6 +261,48 @@ def test_long_region_remark_and_office_label_wrap():
     assert h[3] == 35 and h[27] == 52
     assert h[4] + h[5] == X.row_height(wrapped_lines("区" * 50, cols(xml)[1])) == 69  # 两行合起来够高
     assert heights(sheet_xml(["打车"], header=Header("测试甲", "测试部", "备注一句", "耗材费用"))) == BASE_HEIGHTS
+
+
+@pytest.mark.parametrize(
+    ("label", "width", "height"),
+    [
+        ("办公费", 9, 18),
+        ("耗材费用", 10.5, 18),
+        ("办公用品费", 12.7, 35),
+        ("办公费（含耗材）", 12.7, 35),
+        ("AB12", 9, 18),
+    ],
+)
+def test_office_label_column_and_row_fit(label, width, height):
+    """改名后的表头：4 个字加宽到一行，5–8 个字两行；没改名时列宽不变（PR #31 两路评审第 1 轮）。"""
+    xml = sheet_xml(["打车"], header=Header("测试甲", "测试部", "", label))
+    w = cols(xml)
+    assert (w.get(8, w[7]), heights(xml)[3]) == (width, height)  # 没改时 G、H 共用一个 <col>
+    assert w[7] == 9  # 和它共用一个 <col> 的招待费列不动
+
+
+def test_long_name_and_dept_wrap():
+    """第 2 行：姓名、部门长了换行、加高，不会被旁边的格盖住。"""
+    [sh] = month_sheets(["打车"])
+    data = fill_xlsx(TPL, sh, Header("张" * 13, "华东区域市场营销部"), dt.date(2026, 12, 29))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("xl/worksheets/sheet1.xml").decode()
+        _, xfs = X._cell_xfs(z.read("xl/styles.xml").decode())
+    _, cells = parse_cells(xml)
+    assert all('wrapText="1"' in xfs[int(cells[ref][0])] for ref in ("A2", "E2"))
+    assert heights(xml) == BASE_HEIGHTS | {2: 35}
+
+
+def test_remark_with_many_line_breaks_stays_visible():
+    """备注敲 22 个以内的换行原样；再多行高会超过 Excel 上限，换行改成空格，一个字不少。"""
+
+    def remark(text):
+        xml = sheet_xml(["打车"], header=Header("测试甲", "测试部", text))
+        return parse_cells(xml)[1]["C27"][3], heights(xml)[27]
+
+    assert remark("\n".join("一" * 22)) == ("\n".join("一" * 22), 18 + 21 * 17)
+    assert remark("\n".join("一" * 22) + "长" * 57)[1] <= X.MAX_ROW_HEIGHT
+    assert remark("\n".join("一" * 25)) == (" ".join("一" * 25), 35)
 
 
 def test_no_check_number_outside_the_frame():

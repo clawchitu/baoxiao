@@ -17,7 +17,7 @@ legacy 照旧保留。
 
 PR-X（黄总 12/29「生成表格的字号再调大一号」）：标题 14→16，表里其余的格一律宋体 12 磅（PR-AA：模板里 9、10、11 磅
 混用、日期列是 Arial，各调一档后同一列还是有大有小，干脆统一）。摘要列宽、行高跟着放大；字大了以后可能放不下的
-几处（地区、备注、改过名的办公费表头）换行加高，金额列不够宽就加宽。
+几处（地区、备注、姓名、部门、改过名的办公费表头）换行加高，金额列不够宽就加宽。
 打印的四边页边距收到 0.5 英寸：打印是「缩放到一页宽」，表变大后不收页边距，字会被缩回去一截。模板的默认字体
 （第 0 个样式）不动：Excel 的列宽单位是按它算的。legacy 不动。
 """
@@ -201,8 +201,10 @@ MAX_COL_WIDTH = 255  # Excel 的列宽上限
 # 加高的总量超过这个数，再压在一页里字就太小了：改成宽度仍缩到一页、高度可以续页
 ONE_PAGE_EXTRA_HEIGHT = 320
 PAGE_MARGINS = '<pageMargins left="0.5" right="0.5" top="0.5" bottom="0.5"'
+NAME_ROW = 2
 HEADER_ROW = 3
 REMARK_ROW = 27
+REMARK_MAX_LINES = 22  # 24 行正好 409 磅，留两行给备注里太长自动换行的（备注最多 100 字）
 LAST_FORM_ROW = 29  # 签字行
 
 
@@ -302,8 +304,27 @@ def amount_width(value: Decimal) -> float:
     return len(f"{money(value):f}") * TABLE_FONT / 11 + 1.5
 
 
+def remark_text(remark: str) -> str:
+    """备注原样写；敲了很多个换行、行高会超过 Excel 上限的，换行改成空格，不然最后几行看不见。"""
+    lines = remark.splitlines()
+    return " ".join(lines) if len(lines) > REMARK_MAX_LINES else remark
+
+
+def office_header_size(label: str) -> tuple[float, int]:
+    """「办公费」那一列改名以后（最多 8 个字）表头要的（列宽, 行数）：模板的宽度只放得下 3 个 12 磅的汉字，4 个字的
+    加宽到一行放得下；再长的排两行，每行放 5 个字，留一个字给括号这类不能放在行首、行尾的标点。"""
+    units = text_width(label)
+    if units <= 6:
+        return 0, 1
+    if units <= 8:
+        return 10.5, 1
+    return 12.7, math.ceil(units / 8)
+
+
 def apply_layout(
     xml: str,
+    name_text: str,
+    dept: str,
     regions: list[tuple[str, int]],
     summaries: list[str],
     cols_total: dict[str, Decimal],
@@ -311,12 +332,15 @@ def apply_layout(
     remark: str,
 ) -> str:
     """按内容定列宽、行高和打印设置（非 legacy）。`regions` 是每个行程（地区名，占几行）；`summaries` 是第 4 行起
-    每行的摘要；`cols_total` 是各金额列的合计（比列里任何一个数都长，按它定宽）。"""
+    每行的摘要；`name_text`、`dept` 是第 2 行的姓名、部门；`cols_total` 是各金额列的合计（比列里任何一个数都长，
+    按它定宽）。"""
     before = _column_widths(xml)
     widths = dict(before)
     widths["C"], heights = fit_summary(summaries)
     for col in "D" + AMOUNT_COLS:
         widths[col] = max(widths[col], round(amount_width(cols_total[col]), 1))
+    office_width, office_lines = office_header_size(office_label)
+    widths["H"] = max(widths["H"], office_width)
     for col, w in widths.items():
         if w != before[col]:
             xml = _set_column_width(xml, col, w)
@@ -328,9 +352,10 @@ def apply_layout(
         need = row_height(wrapped_lines(region, widths["A"]))
         rows[r] += max(0, need - sum(rows[r + k] for k in range(n)))
         r += n
-    rows[HEADER_ROW] = row_height(math.ceil(text_width(office_label) * TABLE_FONT / 11 / (widths["H"] - 0.25)))
+    rows[NAME_ROW] = row_height(max(wrapped_lines(name_text, widths["A"]), wrapped_lines(dept, widths["E"])))
+    rows[HEADER_ROW] = row_height(office_lines)
     room = sum(widths[c] for c in "CDEFGHI")
-    rows[REMARK_ROW] = row_height(sum(wrapped_lines(t, room) for t in remark.splitlines()) or 1)
+    rows[REMARK_ROW] = row_height(sum(wrapped_lines(t, room) for t in remark_text(remark).splitlines()) or 1)
     for r, h in rows.items():
         xml = _sub_once(
             rf'(<row r="{r}" ht="){TEMPLATE_ROW_HEIGHT}(")', rf"\g<1>{min(h, MAX_ROW_HEIGHT)}\2", xml, f"第 {r} 行"
@@ -373,9 +398,12 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
         r += len(lines)
     sx.add_merges(merges)
     t = totals(sheet)
+    name_text = "员工姓名：" + (header.name or "")
     if sheet.layout != "legacy":
         sx.xml = apply_layout(
             sx.xml,
+            name_text,
+            header.dept or "",
             [(row.region, len(b)) for row, b in zip(sheet.rows, blocks, strict=True)],
             [_cell_summary(line.summary, sheet.layout) for b in blocks for line in b],
             t,
@@ -383,7 +411,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
             header.remark,
         )
 
-    sx.set_text("A2", "员工姓名：" + (header.name or ""))
+    sx.set_text("A2", name_text)
     sx.set_text("C2", today.strftime("%y-%m-%d"))
     sx.set_text("E2", header.dept or "")
     sx.set_text("H2", f"{sheet.invoice_count}张")
@@ -391,7 +419,7 @@ def fill_sheet_xml(xml: str, sheet: Sheet, header: Header, today: dt.date) -> st
     if header.office_label and header.office_label != OFFICE_DEFAULT:
         sx.set_text(OFFICE_HEADER, header.office_label)
     if header.remark:
-        sx.set_text("C27", header.remark)
+        sx.set_text("C27", header.remark if sheet.layout == "legacy" else remark_text(header.remark))
 
     if sheet.layout != "legacy":
         sx.remove(CHECK_CELL)
@@ -420,8 +448,8 @@ TABLE_FONT_NAME = "宋体"
 # 平时靠旁边的格补上；一个行程占几行、地区合并以后就露出缺线（黄总 12/11「第一行右边线框没有」）。
 FULL_BORDER_ID = 6
 GRID_COLS = "ABCDEFGHI"
-# 要打开自动换行的格（模板没开）：备注
-REMARK_CELL = "C27"
+# 要打开自动换行的格（模板没开）：备注；第 2 行姓名、部门那几格（共用一个样式，别处没用到它）
+WRAP_CELLS = ("C27", "E2")
 
 
 def _cell_xfs(styles: str) -> tuple[re.Match, list[str]]:
@@ -455,6 +483,8 @@ def bigger_fonts(styles: str) -> str:
                 raise ValueError(f"报销单模板第 {fid} 个字体的字号不是预期的样子")
             new_ids[fid] = str(len(fonts) + len(added))
             font = font.replace(size.group(0), f'<sz val="{NEXT_FONT_SIZE[size.group(1)]}"/>')
+            # <scheme> 是「跟着主题字体走」，Excel 里比 <name> 优先（数字、西文会变成 Calibri），一起去掉
+            font = re.sub(r"<scheme [^>]*/>", "", font)
             added.append(re.sub(r'<name val="[^"]*"/>', f'<name val="{TABLE_FONT_NAME}"/>', font))
         return f'fontId="{new_ids[fid]}"'
 
@@ -494,7 +524,7 @@ def _with_wrap(xf: str) -> str:
 
 
 def wrap_style(styles: str, sid: str) -> str:
-    """把第 `sid` 个样式改成自动换行（只给单独一个格用的样式，比如备注）。"""
+    """把第 `sid` 个样式改成自动换行（只给明细区以外的格用的样式，见 WRAP_CELLS）。"""
     m, xfs = _cell_xfs(styles)
     xfs[int(sid)] = _with_wrap(xfs[int(sid)])
     return styles[: m.start(2)] + "".join(xfs) + styles[m.end(2) :]
@@ -560,7 +590,7 @@ def restyle_grid(xml: str, mapping: dict[str, str]) -> str:
 def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.date) -> bytes:
     """填一张报销单。`today` 由调用方按 Asia/Shanghai 给（C2 填表日期）。只改 sheet1.xml 和 workbook.xml 里的表名；
     展开的排法（PR-T，merged / lines）另外改 styles.xml：明细区第 4–24 行每个格四边都有线，字号放大统一，
-    摘要、地区、备注格自动换行。
+    摘要、地区、备注、姓名、部门格自动换行。
     legacy 不动样式。"""
     transforms = {
         SHEET_PART: lambda xml: fill_sheet_xml(xml, sheet, header, today),
@@ -572,7 +602,9 @@ def fill_xlsx(template_bytes: bytes, sheet: Sheet, header: Header, today: dt.dat
             styles = z.read(STYLES_PART).decode("utf-8")
         # 模板缺的 E15 补上时用的样式也算进去
         grid_ids = _style_ids(tpl_sheet, GRID_COLS) | set(MISSING_CELL_STYLES.values())
-        styles = wrap_style(bigger_fonts(styles), _SheetXml(tpl_sheet)._style(REMARK_CELL))
+        styles = bigger_fonts(styles)
+        for ref in WRAP_CELLS:
+            styles = wrap_style(styles, _SheetXml(tpl_sheet)._style(ref))
         new_styles, mapping = full_border_styles(styles, grid_ids, _style_ids(tpl_sheet, "AC"))
         transforms[SHEET_PART] = lambda xml: restyle_grid(fill_sheet_xml(xml, sheet, header, today), mapping)
         transforms[STYLES_PART] = lambda _xml: new_styles

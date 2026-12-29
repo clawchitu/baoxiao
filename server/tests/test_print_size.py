@@ -39,6 +39,10 @@ def wide_sheet() -> bytes:
     return fill_xlsx(TPL, dataclasses.replace(sh, rows=(row,)), Header("测试甲", "测试部", REMARK, LABEL), DAY)
 
 
+def label_sheet(header: Header) -> bytes:
+    return fill_xlsx(TPL, month_sheets(["打车"])[0], header, DAY)
+
+
 @pytest.fixture(scope="module")
 def pdfs(tmp_path_factory) -> dict[str, tuple[int, dict[str, float]]]:
     """{名字: (页数, {词: 打印高度（磅）})}"""
@@ -49,6 +53,8 @@ def pdfs(tmp_path_factory) -> dict[str, tuple[int, dict[str, float]]]:
         "short.xlsx": fill_xlsx(TPL, month_sheets(["打车"])[0], HEADER, DAY),
         "long.xlsx": fill_xlsx(TPL, month_sheets(["打车", LONG, LONG])[0], HEADER, DAY),
         "wide.xlsx": wide_sheet(),
+        "label4.xlsx": label_sheet(Header("张" * 13, "华东区域市场营销部", "", "耗材费用")),
+        "label8.xlsx": label_sheet(Header("甲", "乙", "", "办公费（含耗材）")),
     }
     for name, data in files.items():
         (tmp / name).write_bytes(data)
@@ -89,3 +95,14 @@ def test_wide_contents_are_complete_in_print(pdfs):
     for part in (REGION, REMARK, LABEL):
         for ch in set(part):
             assert text.count(ch) >= part.count(ch), (part, ch)
+
+
+def test_renamed_office_label_takes_the_lines_its_row_has(pdfs):
+    """金额小、「办公费」列没被撑宽时：4 个字印成一行，8 个字印成两行，和行高对得上，不会被裁掉半截；
+    长姓名、长部门名也一个字不少（PR #31 两路评审第 1 轮）。被裁的字在 PDF 里仍抽得出来，所以要看分了几行。"""
+    [four], [eight] = PAGES["label4.xlsx"], PAGES["label8.xlsx"]
+    assert "耗材费用" in four
+    assert len([w for w in eight if set(w) & set("含耗材")]) == 2, eight
+    text = "".join(four)
+    assert text.count("张") == 13 + 1  # 还有「0张」
+    assert all(ch in text for ch in "华东区域市场营销部")
