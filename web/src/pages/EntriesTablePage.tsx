@@ -132,7 +132,7 @@ export function EntriesTablePage() {
           )
         })()
       )}
-      <p className="mt-3 text-[13.5px] text-muted-foreground">费用合计不含补贴；补贴和报销单合计以「月度结算」为准。</p>
+      <p className="mt-3 text-[13.5px] text-muted-foreground">费用合计不含补贴和车补；补贴和报销单合计以「月度结算」为准。</p>
     </>
   )
 }

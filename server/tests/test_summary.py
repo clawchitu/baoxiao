@@ -7,7 +7,7 @@ from decimal import Decimal
 from app import db, rules
 
 from .conftest import assert_cross_user_404  # noqa: F401 —— 概览不带资源 id，隔离用列表为空来验
-from .ledger_helpers import local_entry, new_trip, trip_entry, uploaded
+from .ledger_helpers import local_entry, new_car_trip, new_trip, trip_entry, uploaded
 
 
 def _scenario(c):
@@ -102,10 +102,31 @@ def test_summary_ongoing_trips_and_recent(user_a, fake_clock):
     assert s["today"] == "2026-12-01" and [t["region"] for t in s["ongoing"]] == ["还没去"]
 
 
+def test_grand_total_adds_car(user_a, fake_clock):
+    """首页大数 = 费用 + 补贴 + 车补（黄总 12/30）；报销单那张的合计不变。车补按结束日归属月。"""
+    c = user_a.client
+    _scenario(c)
+    before = c.get("/api/summary", params={"month": "2026-11"}).json()
+    assert before["grand_total"] == before["total"] == "2909.10" and before["recent_cars"] == []
+    for _ in range(6):
+        fake_clock.advance(minutes=1)
+        last = new_car_trip(c, km="10")
+    new_car_trip(c, km="100", start_date="2026-11-30", end_date="2026-12-01")
+    s = c.get("/api/summary", params={"month": "2026-11"}).json()
+    assert (s["expense"], s["subsidy"], s["total"]) == ("2269.10", "640.00", "2909.10")
+    assert (s["car_km"], s["car_amount"], s["grand_total"]) == ("60", "90.00", "2999.10")
+    assert [k["id"] for k in s["recent"]] == [k["id"] for k in before["recent"]]
+    assert len(s["recent_cars"]) == 5 and last["id"] in [x["id"] for x in s["recent_cars"]]
+    dec = c.get("/api/summary", params={"month": "2026-12"}).json()
+    assert (dec["total"], dec["car_amount"], dec["grand_total"]) == ("160.00", "150.00", "310.00")
+
+
 def test_summary_is_per_user(user_a, user_b):
     _scenario(user_a.client)
+    new_car_trip(user_a.client)
     s = user_b.client.get("/api/summary", params={"month": "2026-11"}).json()
     assert (s["total"], s["invoice_count"], s["ongoing"], s["recent"]) == ("0.00", 0, [], [])
+    assert (s["grand_total"], s["car_amount"], s["recent_cars"]) == ("0.00", "0.00", [])
 
 
 def test_summary_bad_month(user_a):

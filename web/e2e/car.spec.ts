@@ -116,10 +116,13 @@ test('记往返车补带过路费 → 账本出现「来自车补」的交通费
   await expect(page.getByText('这个月还没有本地费用。')).toBeVisible()
   await expect(page.getByText('来自车补')).toHaveCount(0)
 
-  // 6. 首页：车补单独算，不进主报销单合计
+  // 6. 首页：大数含车补，车补单独一格，小字写清两张单各多少；最近记的里有这条车补
   await page.goto('/')
-  await expect(page.getByTestId('home-car')).toContainText('另有车补 279 公里 ¥418.50')
-  await expect(page.getByTestId('month-total')).toHaveText('¥0.00')
+  await expect(page.getByTestId('month-total')).toHaveText('¥418.50')
+  await expect(page.getByTestId('home-car')).toContainText('418.50')
+  await expect(page.getByTestId('home-split')).toHaveText('报销单 ¥0.00，车补单 ¥418.50（279 公里）')
+  await expect(page.getByTestId('recent-car')).toContainText('279 公里')
+  await expect(page.getByTestId('recent-car')).toContainText('¥418.50')
   await page.screenshot({ path: `${shots}-car-home.png`, fullPage: true })
 })
 

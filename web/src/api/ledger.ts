@@ -1,6 +1,7 @@
 /** 记账相关接口（server/app/routes/trips.py、entries.py、attachments.py、suggest.py、summary.py）和 TanStack Query 钩子。
  *  金额全部是字符串（"450.50"），补贴、合计、发票张数都由服务端算好。 */
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import type { CarTrip } from './car'
 import { api, ApiError, NETWORK_MESSAGE } from './client'
 
 export type AmountField = 'amt_transport' | 'amt_lodging' | 'amt_entertain' | 'amt_office'
@@ -163,6 +164,9 @@ export interface OngoingTrip extends Trip {
 export interface Summary {
   month: string
   today: string
+  /** 首页大数：报销单合计 + 车补金额（服务端加好） */
+  grand_total: string
+  /** 报销单那张的合计（费用 + 补贴，不含车补） */
   total: string
   expense: string
   subsidy: string
@@ -177,6 +181,7 @@ export interface Summary {
   car_rate: string
   ongoing: OngoingTrip[]
   recent: Entry[]
+  recent_cars: CarTrip[]
 }
 
 export interface DeletePreview {

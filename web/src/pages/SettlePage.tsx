@@ -130,7 +130,7 @@ function Body({ p }: { p: Preview }) {
       )}
       {p.rows.length > 0 && (
         <Card className="order-5 mb-3 lg:mb-0 lg:[grid-area:total]">
-          <div className="text-sm text-muted-foreground">主报销单合计</div>
+          <div className="text-sm text-muted-foreground">主报销单合计（不含车补）</div>
           <div className="text-[30px] font-bold tabular-nums" data-testid="settle-total">
             {formatMoney(t.total)}
           </div>
@@ -299,7 +299,7 @@ function WideTable({ p }: { p: Preview }) {
           ))}
           <tr className="bg-muted font-bold">
             <td className={cn(td, 'text-left')} colSpan={4}>
-              合计（报销单共 {t.row_count} 行{t.sheet_count > 1 ? `，拆成 ${t.sheet_count} 张` : ' / 21 行'}）
+              合计（报销单共 {t.row_count} 行{t.sheet_count > 1 ? `，拆成 ${t.sheet_count} 张` : ' / 21 行'}，不含车补）
             </td>
             <td className={td}>{formatCell(t.total)}</td>
             <td className={td}>{formatCell(t.transport)}</td>
