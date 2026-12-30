@@ -4,7 +4,7 @@ import datetime as dt
 import uuid
 from decimal import Decimal
 
-from app import db, rules
+from app import db, ledger, rules
 
 from .conftest import assert_cross_user_404  # noqa: F401 —— 概览不带资源 id，隔离用列表为空来验
 from .ledger_helpers import local_entry, new_car_trip, new_trip, trip_entry, uploaded
@@ -111,14 +111,33 @@ def test_grand_total_adds_car(user_a, fake_clock):
     for _ in range(6):
         fake_clock.advance(minutes=1)
         last = new_car_trip(c, km="10")
+    fake_clock.advance(minutes=1)
     new_car_trip(c, km="100", start_date="2026-11-30", end_date="2026-12-01")
     s = c.get("/api/summary", params={"month": "2026-11"}).json()
     assert (s["expense"], s["subsidy"], s["total"]) == ("2269.10", "640.00", "2909.10")
     assert (s["car_km"], s["car_amount"], s["grand_total"]) == ("60", "90.00", "2999.10")
     assert [k["id"] for k in s["recent"]] == [k["id"] for k in before["recent"]]
-    assert len(s["recent_cars"]) == 5 and last["id"] in [x["id"] for x in s["recent_cars"]]
+    assert len(s["recent_cars"]) == 5 and s["recent_cars"][1]["id"] == last["id"]  # 新的在前，最多 5 条
     dec = c.get("/api/summary", params={"month": "2026-12"}).json()
     assert (dec["total"], dec["car_amount"], dec["grand_total"]) == ("160.00", "150.00", "310.00")
+
+
+def test_grand_total_reads_one_snapshot(user_a, monkeypatch):
+    """取完记账、还没取车补时，别处存了一条带过路费的车补：要么都算，要么都不算，不会只算车补漏掉过路费。"""
+    c = user_a.client
+    real = ledger.month_rows
+
+    def then_add_car(*a):
+        rows = real(*a)
+        monkeypatch.setattr(ledger, "month_rows", real)
+        new_car_trip(c, km="10", toll_amount="35")
+        return rows
+
+    monkeypatch.setattr(ledger, "month_rows", then_add_car)
+    s = c.get("/api/summary", params={"month": "2026-11"}).json()
+    assert (s["grand_total"], s["car_amount"], s["recent"], s["recent_cars"]) == ("0.00", "0.00", [], [])
+    s = c.get("/api/summary", params={"month": "2026-11"}).json()
+    assert (s["total"], s["car_amount"], s["grand_total"]) == ("35.00", "15.00", "50.00")
 
 
 def test_summary_is_per_user(user_a, user_b):

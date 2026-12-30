@@ -9,5 +9,6 @@ export function mergeRecent(entries: Entry[], cars: CarTrip[], limit = 5): Recen
     ...entries.map((entry) => ({ kind: 'entry' as const, at: entry.created_at, entry })),
     ...cars.map((car) => ({ kind: 'car' as const, at: car.created_at, car })),
   ]
-  return all.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, limit)
+  // Date.parse 只到毫秒；同一毫秒的再比原文（服务端给的是同一时区、带微秒的 ISO 时间）
+  return all.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, limit)
 }

@@ -13,7 +13,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from fastapi import APIRouter
 
-from .. import car, clock, db, ledger
+from .. import car, clock, db, ledger, settlement
 from ..auth.sessions import Me
 from ..errors import ApiError
 
@@ -26,7 +26,8 @@ def summary(user: Me, month: str | None = None) -> dict:
     today = clock.today()
     month_v = ledger.parse_month(month, today)
     e, t = db.entries, db.trips
-    with db.tx() as conn:
+    # 一个快照里取数：记账和车补是分开查的，中间别处存了一条带过路费的车补，大数会只算进一半（PR #33 Codex 第 1 轮）
+    with settlement.snapshot_tx() as conn:
         rows = ledger.month_rows(conn, user.id, month_v)
         pending = ledger.month_pending(conn, user.id, month_v)
         rate = car.get_rate(conn)

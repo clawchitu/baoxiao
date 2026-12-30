@@ -13,6 +13,9 @@ describe('mergeRecent 首页最近记的', () => {
     const cars = [c('c1', '2026-12-28T09:00:00.123456+00:00'), c('c2', '2026-12-26T09:00:00+00:00'), c('c3', '2026-12-24T09:00:00+00:00')]
     expect(ids(mergeRecent(entries, cars))).toEqual(['e1', 'c1', 'e2', 'c2', 'e3'])
   })
+  it('同一毫秒里按微秒排', () => {
+    expect(ids(mergeRecent([e('e1', '2026-12-29T09:00:00.123100+00:00')], [c('c1', '2026-12-29T09:00:00.123900+00:00')], 1))).toEqual(['c1'])
+  })
   it('只有一种、都没有', () => {
     expect(ids(mergeRecent([], [c('c1', '2026-12-28T09:00:00+00:00')]))).toEqual(['c1'])
     expect(mergeRecent([], [])).toEqual([])

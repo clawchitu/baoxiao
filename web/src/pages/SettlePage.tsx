@@ -223,7 +223,10 @@ function MobileTable({ p }: { p: Preview }) {
             </tr>
           ))}
           <tr className="bg-muted font-bold">
-            <td className="px-[3px] py-2 text-left">合计</td>
+            <td className="px-[3px] py-2 text-left">
+              合计
+              <small className="block text-[12px] font-normal text-muted-foreground">不含车补</small>
+            </td>
             <td className={cell}>{short(t.transport)}</td>
             <td className={cell}>{short(t.lodging)}</td>
             <td className={cell}>{short(t.entertain)}</td>
