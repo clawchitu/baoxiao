@@ -164,9 +164,7 @@ export interface OngoingTrip extends Trip {
 export interface Summary {
   month: string
   today: string
-  /** 首页大数：报销单合计 + 车补金额（服务端加好） */
-  grand_total: string
-  /** 报销单那张的合计（费用 + 补贴，不含车补） */
+  /** 首页大数，也是报销单那张的合计（费用 + 补贴，不含车补） */
   total: string
   expense: string
   subsidy: string

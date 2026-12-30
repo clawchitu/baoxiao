@@ -2,7 +2,7 @@
 
 合计、费用、补贴、发票张数一律由 PR3 的 `build_rows` 算（policy 用生产默认 boss），不另写一套：
 total == 该月主报销单所有行的小计之和（tests/test_summary.py 断言）。
-首页大数是 grand_total = total + 车补金额（黄总 12/30，plan.md D26）：只是首页怎么显示，两张单各自的算法和导出不变。
+首页大数就是 total，不含车补；车补金额单独给，页面上另列一格（黄总 12/30 改回来的，plan.md D26）。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def summary(user: Me, month: str | None = None) -> dict:
     today = clock.today()
     month_v = ledger.parse_month(month, today)
     e, t = db.entries, db.trips
-    # 一个快照里取数：记账和车补是分开查的，中间别处存了一条带过路费的车补，大数会只算进一半（PR #33 Codex 第 1 轮）
+    # 一个快照里取数：记账和车补是分开查的，中间别处存了一条带过路费的车补，会漏掉过路费（PR #33 Codex 第 1 轮）
     with settlement.snapshot_tx() as conn:
         rows = ledger.month_rows(conn, user.id, month_v)
         pending = ledger.month_pending(conn, user.id, month_v)
@@ -72,10 +72,10 @@ def summary(user: Me, month: str | None = None) -> dict:
     return {
         "month": month_v,
         "today": today.isoformat(),
-        # 首页大数：报销单 + 车补单
-        "grand_total": ledger.money_str(total + Decimal(car_totals["amount"])),
-        # 报销单那张的合计（不含车补）
+        # 首页大数，也是报销单那张的合计（不含车补）
         "total": ledger.money_str(total),
+        # 新页面不读。手机上一直开着的上一版页面还拿它当大数，没有这一项会显示 ¥0.00；下次改这里时可以删
+        "grand_total": ledger.money_str(total),
         "expense": ledger.money_str(expense),
         "subsidy": ledger.money_str(subsidy),
         "invoice_count": sum(r.invoice_count for r in rows),
