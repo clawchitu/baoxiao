@@ -66,7 +66,7 @@ export function TripDetailPage() {
             )}
             <div className="mt-2 flex items-end justify-between">
               <div>
-                <div className="text-sm text-muted-foreground">行程合计（含补贴）</div>
+                <div className="text-sm text-muted-foreground">行程合计（含补贴，不含车补）</div>
                 <div className="text-[28px] font-bold tabular-nums">{formatMoney(totals.total)}</div>
               </div>
               <div className="text-right text-sm text-muted-foreground">

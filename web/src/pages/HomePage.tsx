@@ -1,9 +1,10 @@
 /*
- * 首页（设计稿 02）：本月概览（合计 / 费用 / 补贴 / 发票张数 / 另算的车补，全部来自 /api/summary，用 PR3 的规则算）、
- * 进行中的行程卡 →「记今天的账」、快捷入口、最近记的 5 笔。
+ * 首页（设计稿 02）：本月概览（合计 = 费用 + 补贴 + 车补，和发票张数一起全部来自 /api/summary，用 PR3 的规则算）、
+ * 进行中的行程卡 →「记今天的账」、快捷入口、最近记的 5 笔（记账和车补）。
  */
 import { Link } from 'react-router-dom'
 import type { Me } from '@/api/account'
+import type { CarTrip } from '@/api/car'
 import { pendingReasonText, useSummary, type Entry, type OngoingTrip } from '@/api/ledger'
 import { useOfficeLabelOf } from '@/api/settle'
 import { Icon, type IconName } from '@/components/Icons'
@@ -13,16 +14,19 @@ import { ErrorCard, Loading } from '@/components/States'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardTitle } from '@/components/ui/card'
+import { placeText } from '@/lib/car'
 import { dateRange, dayLabel, monthOf, monthShort, shortDate } from '@/lib/dates'
 import { entryTitle } from '@/lib/entryText'
 import { categoryShort } from '@/lib/officeLabel'
 import { formatMoney, formatShort } from '@/lib/money'
+import { mergeRecent } from '@/lib/recent'
 import { cn } from '@/lib/utils'
 
 export function HomePage({ me }: { me: Me }) {
   const greeting = me.name ? `你好，${me.name}` : '你好'
   const q = useSummary()
   const s = q.data
+  const recent = s ? mergeRecent(s.recent, s.recent_cars) : []
   return (
     <>
       <PageHeader title={greeting} right={s && <Badge variant="gray">{monthShort(s.month)}</Badge>} />
@@ -39,20 +43,21 @@ export function HomePage({ me }: { me: Me }) {
             <Card className="mb-3" data-testid="overview">
               <div className="text-sm text-muted-foreground">本月可报销合计</div>
               <div className="text-[34px] font-bold tabular-nums tracking-wide" data-testid="month-total">
-                {formatMoney(s!.total)}
+                {formatMoney(s!.grand_total)}
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-2">
+              <div className="mt-3 grid grid-cols-2 gap-2">
                 <Stat label="费用" value={formatShort(s!.expense)} />
                 <Stat label="出差补贴" value={formatShort(s!.subsidy)} />
+                <Stat label="车补" value={formatShort(s!.car_amount)} testId="home-car" />
                 <Stat label="发票" value={`${s!.invoice_count} 张`} />
               </div>
               <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
-                报销单共 {s!.row_count} 行（上限 21 行，超了会拆成第二张）
                 {s!.car_km !== '0' && (
-                  <span className="block" data-testid="home-car">
-                    另有车补 {s!.car_km} 公里 {formatMoney(s!.car_amount)}，单独出车补单
+                  <span className="block" data-testid="home-split">
+                    报销单 {formatMoney(s!.total)}，车补单 {formatMoney(s!.car_amount)}（{s!.car_km} 公里）
                   </span>
                 )}
+                报销单共 {s!.row_count} 行（上限 21 行，超了会拆成第二张）
               </p>
               {s!.pending_count > 0 && (
                 <Link to={`/settle/${s!.month}`} className="mt-2 block rounded-xl bg-[#fef3c7] px-3 py-2 text-[14px] font-semibold text-[#78350f]" data-testid="home-pending">
@@ -76,31 +81,13 @@ export function HomePage({ me }: { me: Me }) {
                 全部 ›
               </Link>
             </div>
-            {s!.recent.length === 0 ? (
+            {recent.length === 0 ? (
               <p className="py-4 text-center text-[15px] text-muted-foreground">还没有记过账，点下面的「记一笔」开始。</p>
             ) : (
-              <ul>
-                {s!.recent.map((e) => (
-                  <li key={e.id} className="border-t border-[#f0f1f3] first:border-t-0">
-                    <Link to={`/entries/${e.id}`} className="flex items-center gap-3 py-3">
-                      <span className={cn('flex size-[42px] flex-none items-center justify-center rounded-[10px]', e.mode === 'trip' ? 'bg-accent text-primary' : 'bg-[#f1f2f4] text-[#4b5563]')}>
-                        <Icon name={e.mode === 'trip' ? 'plane' : 'shop'} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <EntryTitle e={e} />
-                        <span className="block truncate text-[13.5px] text-muted-foreground">
-                          {[shortDate(e.date), e.description, e.invoice_count ? `${e.invoice_count} 张发票` : '还没有发票'].filter(Boolean).join(' · ')}
-                        </span>
-                      </span>
-                      {e.pending ? (
-                        <span className="flex flex-none items-center gap-1.5">
-                          <PendingTag />
-                          <b className="text-[15px] text-[#b45309]">{e.pending_reason === 'no_amount' || !e.pending_reason ? '待补金额' : pendingReasonText(e.pending_reason, e.unpriced_count)}</b>
-                        </span>
-                      ) : (
-                        <b className="flex-none text-base tabular-nums">{formatMoney(e.total)}</b>
-                      )}
-                    </Link>
+              <ul data-testid="recent">
+                {recent.map((x) => (
+                  <li key={x.kind === 'car' ? x.car.id : x.entry.id} className="border-t border-[#f0f1f3] first:border-t-0">
+                    {x.kind === 'car' ? <CarRow c={x.car} /> : <EntryRow e={x.entry} />}
                   </li>
                 ))}
               </ul>
@@ -170,6 +157,47 @@ function Quick({ to, icon, title, sub, gray, disabled }: { to?: string; icon: Ic
   return (
     <Link to={to} className={cls}>
       {body}
+    </Link>
+  )
+}
+
+/** 最近记的一笔账 */
+function EntryRow({ e }: { e: Entry }) {
+  return (
+    <Link to={`/entries/${e.id}`} className="flex items-center gap-3 py-3">
+      <span className={cn('flex size-[42px] flex-none items-center justify-center rounded-[10px]', e.mode === 'trip' ? 'bg-accent text-primary' : 'bg-[#f1f2f4] text-[#4b5563]')}>
+        <Icon name={e.mode === 'trip' ? 'plane' : 'shop'} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <EntryTitle e={e} />
+        <span className="block truncate text-[13.5px] text-muted-foreground">
+          {[shortDate(e.date), e.description, e.invoice_count ? `${e.invoice_count} 张发票` : '还没有发票'].filter(Boolean).join(' · ')}
+        </span>
+      </span>
+      {e.pending ? (
+        <span className="flex flex-none items-center gap-1.5">
+          <PendingTag />
+          <b className="text-[15px] text-[#b45309]">{e.pending_reason === 'no_amount' || !e.pending_reason ? '待补金额' : pendingReasonText(e.pending_reason, e.unpriced_count)}</b>
+        </span>
+      ) : (
+        <b className="flex-none text-base tabular-nums">{formatMoney(e.total)}</b>
+      )}
+    </Link>
+  )
+}
+
+/** 最近记的一条车补 */
+function CarRow({ c }: { c: CarTrip }) {
+  return (
+    <Link to={`/car/${c.id}`} className="flex items-center gap-3 py-3" data-testid="recent-car">
+      <span className="flex size-[42px] flex-none items-center justify-center rounded-[10px] bg-[#f1f2f4] text-[#4b5563]">
+        <Icon name="car" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <b className="block truncate text-base">{placeText(c.origin, c.destination, c.round_trip)}</b>
+        <span className="block truncate text-[13.5px] text-muted-foreground">{[shortDate(c.end_date), '车补', `${c.km} 公里`, c.work_content].filter(Boolean).join(' · ')}</span>
+      </span>
+      <b className="flex-none text-base tabular-nums">{formatMoney(c.amount)}</b>
     </Link>
   )
 }
