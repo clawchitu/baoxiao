@@ -174,9 +174,9 @@ test('新建出差 → 记两笔（带附件）→ 按天列账 → 改返回日
   await page.goto('/')
   await expect(page.getByTestId('month-total')).toHaveText(yuan(expenseCents + subsidyCents))
   await expect(page.getByTestId('overview')).toContainText('2 张')
-  // 没有车补：那一格写 0，不出「报销单多少、车补单多少」那句
+  // 没有车补：那一格写 0，不出「不含车补」那句
   await expect(page.getByTestId('home-car')).toHaveText(/^车补0$/)
-  await expect(page.getByTestId('home-split')).toHaveCount(0)
+  await expect(page.getByTestId('home-car-note')).toHaveCount(0)
   await expect(page.getByTestId('ongoing-trip')).toContainText('南京江宁')
   await page.screenshot({ path: `${shots}-home.png`, fullPage: true })
 

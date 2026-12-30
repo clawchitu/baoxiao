@@ -1,5 +1,5 @@
 /*
- * 首页（设计稿 02）：本月概览（合计 = 费用 + 补贴 + 车补，和发票张数一起全部来自 /api/summary，用 PR3 的规则算）、
+ * 首页（设计稿 02）：本月概览（合计 = 费用 + 补贴，车补另列一格、不算进合计；全部来自 /api/summary，用 PR3 的规则算）、
  * 进行中的行程卡 →「记今天的账」、快捷入口、最近记的 5 笔（记账和车补）。
  */
 import { Link } from 'react-router-dom'
@@ -43,8 +43,13 @@ export function HomePage({ me }: { me: Me }) {
             <Card className="mb-3" data-testid="overview">
               <div className="text-sm text-muted-foreground">本月可报销合计</div>
               <div className="text-[34px] font-bold tabular-nums tracking-wide" data-testid="month-total">
-                {formatMoney(s!.grand_total)}
+                {formatMoney(s!.total)}
               </div>
+              {s!.car_km !== '0' && (
+                <p className="mt-0.5 text-[14px] leading-relaxed text-muted-foreground" data-testid="home-car-note">
+                  不含车补 {formatMoney(s!.car_amount)}（{s!.car_km} 公里），<span className="inline-block">单独出车补单</span>
+                </p>
+              )}
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <Stat label="费用" value={formatShort(s!.expense)} />
                 <Stat label="出差补贴" value={formatShort(s!.subsidy)} />
@@ -52,11 +57,6 @@ export function HomePage({ me }: { me: Me }) {
                 <Stat label="发票" value={`${s!.invoice_count} 张`} />
               </div>
               <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">
-                {s!.car_km !== '0' && (
-                  <span className="block" data-testid="home-split">
-                    报销单 {formatMoney(s!.total)}，车补单 {formatMoney(s!.car_amount)}（{s!.car_km} 公里）
-                  </span>
-                )}
                 报销单共 {s!.row_count} 行（上限 21 行，超了会拆成第二张）
               </p>
               {s!.pending_count > 0 && (

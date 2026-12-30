@@ -116,11 +116,11 @@ test('记往返车补带过路费 → 账本出现「来自车补」的交通费
   await expect(page.getByText('这个月还没有本地费用。')).toBeVisible()
   await expect(page.getByText('来自车补')).toHaveCount(0)
 
-  // 6. 首页：大数含车补，车补单独一格，小字写清两张单各多少；最近记的里有这条车补
+  // 6. 首页：大数不含车补，车补单独一格，小字写清另有多少车补；最近记的里有这条车补
   await page.goto('/')
-  await expect(page.getByTestId('month-total')).toHaveText('¥418.50')
+  await expect(page.getByTestId('month-total')).toHaveText('¥0.00')
   await expect(page.getByTestId('home-car')).toContainText('418.50')
-  await expect(page.getByTestId('home-split')).toHaveText('报销单 ¥0.00，车补单 ¥418.50（279 公里）')
+  await expect(page.getByTestId('home-car-note')).toHaveText('不含车补 ¥418.50（279 公里），单独出车补单')
   await expect(page.getByTestId('recent-car')).toContainText('279 公里')
   await expect(page.getByTestId('recent-car')).toContainText('¥418.50')
   await page.screenshot({ path: `${shots}-car-home.png`, fullPage: true })
@@ -136,7 +136,7 @@ test('记往返车补带过路费 → 账本出现「来自车补」的交通费
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   }
 
-  // 7. 不重载页面：从首页点进这条车补删掉，回首页大数、最近记的都跟着变
+  // 7. 不重载页面：从首页点进这条车补删掉，回首页车补那格、小字、最近记的都跟着变
   await page.getByTestId('recent-car').click()
   await page.getByRole('button', { name: '删除这条车补' }).click()
   await page.getByRole('dialog').getByRole('button', { name: /删除/ }).click()
@@ -144,7 +144,7 @@ test('记往返车补带过路费 → 账本出现「来自车补」的交通费
   await page.getByRole('link', { name: '首页' }).first().click()
   await expect(page.getByTestId('month-total')).toHaveText('¥0.00')
   await expect(page.getByTestId('home-car')).toHaveText(/^车补0$/)
-  await expect(page.getByTestId('home-split')).toHaveCount(0)
+  await expect(page.getByTestId('home-car-note')).toHaveCount(0)
   await expect(page.getByTestId('recent-car')).toHaveCount(0)
 })
 

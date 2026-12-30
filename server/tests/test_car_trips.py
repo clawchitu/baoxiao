@@ -424,8 +424,7 @@ def test_list_totals_round_on_total(user_a, admin):
     assert js["amount"] == "310.31"  # 200.2 × 1.55 = 310.31，不是 155.16 × 2 = 310.32
     s = c.get("/api/summary?month=2026-11").json()
     assert (s["car_km"], s["car_amount"], s["car_rate"]) == ("200.2", "310.31", "1.55")
-    # 首页大数 = 报销单 + 车补单，车补用月总额（310.31），不是逐条加（310.32）
-    assert (s["total"], s["grand_total"]) == ("0.00", "310.31")
+    assert s["total"] == s["grand_total"] == "0.00"  # 首页大数不含车补
     assert {x["id"] for x in s["recent_cars"]} == {a2["id"], a1["id"]}
 
 
