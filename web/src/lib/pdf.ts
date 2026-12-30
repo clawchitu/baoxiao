@@ -15,7 +15,11 @@ export type { PDFDocumentProxy }
 /** 最多显示的页数：发票、行程单一般 1–2 页；页数太多的手机内存扛不住 */
 export const MAX_PAGES = 20
 
-export type PdfOpened = { doc: PDFDocumentProxy; sizes: { w: number; h: number }[]; total: number }
+/** lazy：长文件（发票打印版），滚到哪页画哪页；不是 lazy 的全部画出来 */
+export type PdfOpened = { doc: PDFDocumentProxy; sizes: { w: number; h: number }[]; total: number; lazy: boolean }
+
+/** lazy 时同时画着的大约这么多页（屏幕里的加上下各一屏），分摊像素上限用 */
+export const LAZY_PAGES = 8
 
 /**
  * PDF 里单张图片最多这么多像素（解码前按图片字典的宽高判断）：超了 pdf.js 跳过这张图（只告警），页面其余照画。
@@ -27,11 +31,15 @@ export const MAX_IMAGE_PIXELS = 4096 * 4096
 /**
  * 打开 PDF，先把要显示的每页尺寸（缩放 1 时，单位 pt）都取到：版面一次排好，放大缩小时不跳。
  * signal 一中止（关了预览）就 destroy 加载任务，连 worker 里正在做的解析一起停；打开失败也 destroy。
+ *
+ * 给的是地址（发票打印版）时按需取：只下载正在看的那几页要的字节，多大、多少页都能从头看到尾，手机内存不跟着文件涨。
+ * 这种文件是我们自己排的，每页都是 A4 横向，尺寸取第 1 页的就行，不用把每页都读一遍。
  */
-export async function openPdf(data: Uint8Array, signal: AbortSignal): Promise<PdfOpened> {
+export async function openPdf(from: Uint8Array | { url: string }, signal: AbortSignal): Promise<PdfOpened> {
+  const lazy = 'url' in from
   // cMapUrl：没嵌字体的中文 PDF 要用内置 CMap，构建时拷到这里（vite.config.ts 的 pdfjsCmaps）
   const task = getDocument({
-    data,
+    ...(lazy ? { url: from.url, disableAutoFetch: true, disableStream: true } : { data: from }),
     cMapUrl: '/assets/pdfjs-cmaps/',
     cMapPacked: true,
     maxImageSize: MAX_IMAGE_PIXELS,
@@ -44,15 +52,19 @@ export async function openPdf(data: Uint8Array, signal: AbortSignal): Promise<Pd
   try {
     if (signal.aborted) throw new Error('aborted')
     const doc = await task.promise
-    const n = Math.min(doc.numPages, MAX_PAGES)
-    const sizes = []
+    const n = lazy ? doc.numPages : Math.min(doc.numPages, MAX_PAGES)
+    const sizes: PdfOpened['sizes'] = []
     for (let i = 1; i <= n; i++) {
+      if (lazy && i > 1) {
+        sizes.push(sizes[0])
+        continue
+      }
       const vp = (await doc.getPage(i)).getViewport({ scale: 1 })
       sizes.push({ w: vp.width, h: vp.height })
     }
     if (!sizes.length) throw new Error('no pages')
     if (signal.aborted) throw new Error('aborted')
-    return { doc, sizes, total: doc.numPages }
+    return { doc, sizes, total: doc.numPages, lazy }
   } catch (e) {
     signal.removeEventListener('abort', destroy)
     destroy()
@@ -94,4 +106,13 @@ export function renderPage(doc: PDFDocumentProxy, pageNo: number, pages: number,
     cancelled = true
     task?.cancel()
   }
+}
+
+/** 这一页滚远了：画布清空，pdf.js 里给它解开的图片、字体也放掉 */
+export function releasePage(doc: PDFDocumentProxy, pageNo: number, canvas: HTMLCanvasElement) {
+  canvas.width = canvas.height = 0
+  void doc.getPage(pageNo).then(
+    (p) => void p.cleanup(),
+    () => {},
+  )
 }

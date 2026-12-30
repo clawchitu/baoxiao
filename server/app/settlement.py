@@ -32,7 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from . import car, clock, db, ledger, rules, storage
 from .errors import ApiError
-from .export import package, templates
+from .export import invoice_print, package, templates
 from .export.docx import fill_car_docx, note_text, place_text, plain_number, time_text
 from .export.rmb import upper_car_form, upper_xlsx_template
 from .export.xlsx import OFFICE_DEFAULT, fill_xlsx
@@ -42,11 +42,12 @@ from .routes.attachments import EXT_OF_MIME
 log = logging.getLogger(__name__)
 ZERO = Decimal("0")
 REMARK_MAX = 100
-LINK_FILES_RE = r"^(zip|docx|xlsx([2-9]|[1-9][0-9])?)$"
+LINK_FILES_RE = r"^(zip|docx|pdf|xlsx([2-9]|[1-9][0-9])?)$"
 MEDIA = {
     "zip": "application/zip",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pdf": "application/pdf",
 }
 s_t = db.settlements
 
@@ -312,7 +313,8 @@ def _s(v) -> str | None:
 # v5（PR-X）：导出的字号调大一号
 # v6（PR-Z）：车补单恢复成调大之前的样子
 # v7（PR-AA）：报销单里字体字号统一
-HASH_VERSION = 7
+# v8（PR-Y）：多一份发票打印版 PDF
+HASH_VERSION = 8
 
 
 def data_hash(data: MonthData, header: Header) -> str:
@@ -576,6 +578,8 @@ def files_of(row) -> list[tuple[str, str, str]]:
         out.append(("xlsx" if i == 1 else f"xlsx{i}", sheet.filename, key))
     if row.docx_key:
         out.append(("docx", package.docx_name(row.month), row.docx_key))
+    if row.print_key:
+        out.append(("pdf", package.print_name(row.month), row.print_key))
     return out
 
 
@@ -673,6 +677,7 @@ def _entry_files(data: MonthData) -> list[package.EntryFiles]:
                     label=label,
                     date=e.date,
                     files=tuple((str(a.id), a.kind, EXT_OF_MIME[a.mime], a.storage_key, a.sha256) for a in atts),
+                    note=e.description or "",
                 )
             )
     return out
@@ -693,6 +698,43 @@ def _car_files(data: MonthData) -> list[package.CarFiles]:
         for c in data.car_trips
         if c.id in by_car
     ]
+
+
+PRINT_GROUPS = {
+    package.INVOICE_DIR: invoice_print.INVOICE,
+    package.OTHER_DIR: invoice_print.OTHER,
+    package.NAV_DIR: invoice_print.NAV,
+}
+
+
+def _print_items(st: storage.DiskStorage, layout: list[package.PackFile]) -> list[invoice_print.PrintItem]:
+    out = []
+    for f in layout:
+        group = PRINT_GROUPS[f.arcname.split("/", 1)[0]]
+        ext = f.key.rsplit(".", 1)[-1]
+        out.append(invoice_print.PrintItem(group, str(st.get(f.key)), ext, f.arcname, f.no, f.label))
+    return out
+
+
+def _make_print(st: storage.DiskStorage, layout: list[package.PackFile], key: str) -> dict:
+    """排发票打印版，存到 `key`（PR-Y）。返回记进存档的 {"pages", "skipped"}；没排出来、没存上时返回
+    {"failed": True, "reason"}，`key` 那里不留文件：报销包照常生成（发票原件都在 zip 里），
+    结果页写明要自己打印，不因为一张怪文件卡住报销。"""
+    items = _print_items(st, layout)  # 附件文件不见了是另一回事，照常报错
+    tmp = None
+    try:
+        tmp = st.temp_path()
+        info = invoice_print.make(items, tmp, tmp.parent)
+        _fsync(tmp)
+        st.put(key, tmp)
+        return info
+    except (invoice_print.PrintFailed, OSError) as e:
+        log.error("发票打印版没排出来：%s", e)
+        storage.remove_files([key])  # 改名成功、目录没落盘时，文件已经在正式位置了
+        return {"failed": True, "reason": getattr(e, "reason", "")}
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _fsync(path: Path) -> None:
@@ -720,6 +762,10 @@ class _LabelConflict(Exception):
     """可重复读的快照之后，这个月的列名被别的请求（比如同时发出的失焦保存）改过：这一轮写不进去，整轮重来。"""
 
 
+class _PrintBusy(Exception):
+    """别人正在排打印版：先把事务退掉（不占着数据库连接等），等到位子再整轮重来。"""
+
+
 LABEL_RETRIES = 3
 
 
@@ -741,11 +787,15 @@ def generate(
 
     不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy；
     这个月有待补的记账而没带 pending_ack 时抛 409 pending_entries（不能悄悄漏掉）。"""
-    for _ in range(LABEL_RETRIES):
-        try:
-            return _generate(user_id, month, settlement_id, remark, pending_ack, office_label)
-        except _LabelConflict:
-            continue
+    conflicts = 0
+    with invoice_print.Slot() as slot:
+        while conflicts < LABEL_RETRIES:
+            try:
+                return _generate(user_id, month, settlement_id, remark, pending_ack, office_label, slot)
+            except _LabelConflict:
+                conflicts += 1
+            except _PrintBusy:
+                slot.wait()  # 等到了或者放弃了，都不会再抛 _PrintBusy
     raise ApiError(409, "label_conflict", "这个月的列名刚在别处改过，请再点一次生成")
 
 
@@ -756,6 +806,7 @@ def _generate(
     remark: str,
     pending_ack: bool,
     office_label: str | None,
+    slot: invoice_print.Slot,
 ) -> tuple[sa.Row, bool]:
     """generate 的一轮（见 generate）。"""
     st = storage.storage()
@@ -792,6 +843,9 @@ def _generate(
             probs = problems(data, header)
             if probs:
                 raise ApiError(422, "cannot_generate", probs[0]["message"], problems=probs)
+            layout = package.attachment_layout(_entry_files(data), _car_files(data))
+            if layout and not slot.ready() and not slot.gave_up:
+                raise _PrintBusy  # 还没写任何文件
             version = (
                 conn.execute(
                     sa.select(sa.func.coalesce(sa.func.max(s_t.c.version), 0)).where(
@@ -824,11 +878,25 @@ def _generate(
                 stored.append(docx_key)
                 documents.append((package.docx_name(month), st.get(docx_key)))
 
-            layout = package.attachment_layout(_entry_files(data), _car_files(data))
             zip_key = storage.new_key(user_id, now, "zip")
+            print_key = None
+            print_info = None
             tmp = st.temp_path()
             try:
                 try:
+                    if layout and slot.held:
+                        key = storage.new_key(user_id, now, "pdf")
+                        stored.append(key)
+                        print_info = _make_print(st, layout, key)
+                        if "failed" not in print_info:
+                            print_key = key
+                            documents.append((package.print_name(month), st.get(key)))
+                    elif layout:
+                        log.error("发票打印版没排：等了 %s 秒还没轮到", invoice_print.SLOT_WAIT)
+                        print_info = {
+                            "failed": True,
+                            "reason": f"别人也在生成，等了 {invoice_print.SLOT_WAIT} 秒没轮到",
+                        }
                     package.write_zip(tmp, documents, layout, st.get, now, nav=data.has_car)
                 except FileNotFoundError:
                     raise ApiError(
@@ -845,6 +913,7 @@ def _generate(
                 {"index": x["index"], "row_count": x["row_count"], "invoice_count": x["invoice_count"]}
                 for x in sheets_json(data)
             ]
+            totals["print"] = print_info
             totals["files"] = [{"name": f.arcname, "sha256": f.sha256} for f in layout]
             row = conn.execute(
                 sa.insert(s_t)
@@ -863,6 +932,7 @@ def _generate(
                     xlsx_keys=xlsx_keys,
                     docx_key=docx_key,
                     zip_key=zip_key,
+                    print_key=print_key,
                     overflow=t.sheet_count > 1,
                     created_at=now,
                 )
@@ -894,7 +964,7 @@ def _keys_in_db(user_id: uuid.UUID, settlement_id: uuid.UUID) -> set[str] | None
     try:
         with db.tx() as conn:
             row = conn.execute(
-                sa.select(s_t.c.xlsx_keys, s_t.c.docx_key, s_t.c.zip_key).where(
+                sa.select(s_t.c.xlsx_keys, s_t.c.docx_key, s_t.c.zip_key, s_t.c.print_key).where(
                     s_t.c.user_id == user_id, s_t.c.id == settlement_id
                 )
             ).first()
@@ -903,7 +973,7 @@ def _keys_in_db(user_id: uuid.UUID, settlement_id: uuid.UUID) -> set[str] | None
         return None
     if row is None:
         return set()
-    return {*row.xlsx_keys, row.docx_key, row.zip_key} - {None}
+    return {*row.xlsx_keys, row.docx_key, row.zip_key, row.print_key} - {None}
 
 
 def _id_taken(settlement_id: uuid.UUID) -> bool:

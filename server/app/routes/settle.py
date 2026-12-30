@@ -8,7 +8,7 @@
 - `GET  /api/settle/{YYYY-MM}/versions`：这个月的全部版本（新的在前）和「有改动」标记。
 - `GET  /api/settlements`：历史月份（每月最新一版）。
 - `GET  /api/settlements/{id}`：一版存档的详情和能下的文件。
-- `GET  /api/settlements/{id}/download?file=zip|xlsx|xlsx2…|docx`：下载原存档（字节不变，不重算）。
+- `GET  /api/settlements/{id}/download?file=zip|xlsx|xlsx2…|docx|pdf`：下载原存档（字节不变，不重算）。
 - `POST /api/settlements/{id}/link {file}`：24 小时免登录下载链接 `/d/<令牌>`，只能下这一个文件。
 - `GET  /d/<令牌>`：免登录下载；错的、过期的、账号停用的一律给友好页面。
 
@@ -169,7 +169,7 @@ def detail(sid: str, user: Me) -> dict:
 
 def _ascii_name(file: str, month: str) -> str:
     """不认 filename* 的老客户端用的 ASCII 名字。"""
-    base = {"zip": "baoxiao", "docx": "chebu"}.get(file, "baoxiaodan")
+    base = {"zip": "baoxiao", "docx": "chebu", "pdf": "fapiao"}.get(file, "baoxiaodan")
     suffix = file[4:] if file.startswith("xlsx") and len(file) > 4 else ""
     ext = "xlsx" if file.startswith("xlsx") else file
     return f"{base}_{month}{'_' + suffix if suffix else ''}.{ext}"

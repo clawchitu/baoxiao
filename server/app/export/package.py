@@ -3,6 +3,7 @@
 zip 里：
     科希家报销单_YYYY-MM.xlsx（多张时 _2、_3 …）
     车补报销单_YYYY-MM.docx            （有车补才有）
+    发票打印版_YYYY-MM.pdf             （有附件才有，PR-Y：见 invoice_print）
     发票/NN_<地区或客户>_<日期>_<本笔第几张>.<扩展名>
     其他凭证/NN_<地区或客户>_<日期>_<本笔第几张>.<扩展名>
     导航截图/NN_<起点>-<终点>_<日期>.<扩展名>
@@ -44,6 +45,10 @@ def zip_name(month: str) -> str:
     return f"报销包_{month}.zip"
 
 
+def print_name(month: str) -> str:
+    return f"发票打印版_{month}.pdf"
+
+
 def docx_name(month: str) -> str:
     return f"车补报销单_{month}.docx"
 
@@ -56,6 +61,8 @@ class PackFile:
     key: str
     attachment_id: str
     sha256: str
+    no: str = ""  # 文件夹里的编号
+    label: str = ""  # 是哪一笔：地区或客户、日期、摘要（打印版上的小字，PR-Y）
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,7 @@ class EntryFiles:
     label: str
     date: dt.date
     files: tuple[tuple[str, str, str, str, str], ...]  # (附件 id, kind, ext, key, sha256)
+    note: str = ""  # 这笔的摘要
 
 
 @dataclass(frozen=True)
@@ -85,12 +93,15 @@ def attachment_layout(entries: Iterable[EntryFiles], cars: Iterable[CarFiles]) -
             folder = OTHER_DIR if kind == "other" else INVOICE_DIR
             n[folder] += 1
             name = f"{n[folder]:02d}_{label}_{e.date.isoformat()}_{j}.{ext}"
-            out.append(PackFile(f"{folder}/{name}", key, aid, sha))
+            who = " ".join(x for x in (e.label.strip(), e.date.isoformat(), e.note.strip()) if x)
+            out.append(PackFile(f"{folder}/{name}", key, aid, sha, f"{n[folder]:02d}", who))
     for c in cars:
         route = f"{safe_part(c.origin)}-{safe_part(c.destination)}"
         for aid, ext, key, sha in c.files:
             n[NAV_DIR] += 1
-            out.append(PackFile(f"{NAV_DIR}/{n[NAV_DIR]:02d}_{route}_{c.start_date.isoformat()}.{ext}", key, aid, sha))
+            no, day = f"{n[NAV_DIR]:02d}", c.start_date.isoformat()
+            who = f"{c.origin.strip()}-{c.destination.strip()} {day}"
+            out.append(PackFile(f"{NAV_DIR}/{no}_{route}_{day}.{ext}", key, aid, sha, no, who))
     return out
 
 

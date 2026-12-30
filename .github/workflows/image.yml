@@ -87,6 +87,17 @@ jobs:
           echo "memory.peak: $((peak / 1024 / 1024)) MB"
           test "$peak" -lt $((200 * 1024 * 1024))
           docker rm -f bxi >/dev/null
+      - name: 发票打印版自检（PR-Y）：256 MB 的容器里排 60 张照片加 60 个 PDF，不被杀；子进程内存 < 130 MB；中文标注的字体嵌进去了
+        run: |
+          docker run -d --name bxp --memory 256m --memory-swap 256m local/baoxiao/app:${{ github.sha }} >/dev/null
+          docker cp server/tests/fixtures/invoice_synthetic.pdf bxp:/tmp/inv.pdf
+          docker cp server/tests/tools/print_selfcheck.py bxp:/tmp/print_selfcheck.py
+          docker exec -e PYTHONPATH=/app/server bxp python /tmp/print_selfcheck.py
+          docker exec bxp pdffonts /tmp/print.pdf | tee /tmp/fonts.txt
+          grep -qi 'wenquanyi.*yes yes' /tmp/fonts.txt
+          echo "memory.peak: $(( $(docker exec bxp cat /sys/fs/cgroup/memory.peak) / 1024 / 1024 )) MB（含文件缓存）"
+          test "$(docker inspect -f '{{.State.OOMKilled}}' bxp)" = false
+          docker rm -f bxp >/dev/null
       - name: 登录压测：40 并发、400 次登录（不存在的手机号），容器内存峰值 < 200 MB
         run: |
           IMG=local/baoxiao/app:${{ github.sha }}

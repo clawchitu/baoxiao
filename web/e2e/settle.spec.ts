@@ -99,7 +99,7 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   await dl.saveAs(saved)
   const files = zipListing(saved)
   // 文件夹条目照原版（PR-N，对齐黄总 11 月样例）：发票 / 其他凭证总是有
-  expect(Object.keys(files)).toEqual([`科希家报销单_${month}.xlsx`, '发票/', '其他凭证/', `发票/01_南京江宁_${today}_1.jpg`])
+  expect(Object.keys(files)).toEqual([`科希家报销单_${month}.xlsx`, `发票打印版_${month}.pdf`, '发票/', '其他凭证/', `发票/01_南京江宁_${today}_1.jpg`])
   expect(files[`发票/01_南京江宁_${today}_1.jpg`]).toBe(createHash('sha256').update(JPEG).digest('hex'))
   if (isMobile) await expect(page.getByTestId('download-hint')).toContainText('「文件」App')
   // 单独下载的 xlsx 和 zip 里的是同一份
@@ -108,6 +108,20 @@ test('结算：预览 → 生成 → 结果页下载 zip 并解开校验 → 历
   const xlsxPath = test.info().outputPath('single.xlsx')
   await dx.saveAs(xlsxPath)
   expect(createHash('sha256').update(readFileSync(xlsxPath)).digest('hex')).toBe(files[`科希家报销单_${month}.xlsx`])
+  // 发票打印版（PR-Y）：能在页面里预览、能单独下；这张 JPEG 是坏的，要写明是哪一笔
+  const card = page.getByTestId('print-card')
+  await expect(card).toContainText('共 1 页')
+  await expect(page.getByTestId('print-skipped')).toContainText(`南京江宁 ${today} 高铁：图片打不开`)
+  await page.getByTestId('print-preview').click()
+  await expect(page.getByTestId('full-viewer').locator('canvas').first()).toBeVisible()
+  await page.getByTestId('viewer-close').click()
+  await expect(page.getByTestId('full-viewer')).toHaveCount(0)
+  const [dp] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download-pdf').click()])
+  expect(dp.suggestedFilename()).toBe(`发票打印版_${month}.pdf`)
+  const pdfPath = test.info().outputPath('print.pdf')
+  await dp.saveAs(pdfPath)
+  expect(createHash('sha256').update(readFileSync(pdfPath)).digest('hex')).toBe(files[`发票打印版_${month}.pdf`])
+  await card.screenshot({ path: `${shots}-print-card.png` })
 
   // 5. 电脑：复制下载链接 → 不登录也能下
   if (!isMobile) {
@@ -301,4 +315,93 @@ test('结算：待补确认框开着时别处改了名，确认生成后存档�
   expect(detail.changed).toBe(false)
   const preview = await (await page.request.get(`/api/settle/${month}/preview`)).json()
   expect(preview.office_label).toBe('快递费')
+})
+
+/** n 页 A4 横向的 PDF，每页写着页码（按需取、滚到哪画哪的预览用） */
+function longPdf(n: number): Buffer {
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${n} /Kids [${Array.from({ length: n }, (_, i) => `${4 + i * 2} 0 R`).join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+  for (let i = 0; i < n; i++) {
+    const s = `BT /F1 200 Tf 200 200 Td (${i + 1}) Tj ET`
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`, `<< /Length ${s.length} >>\nstream\n${s}\nendstream`)
+  }
+  // 后面垫 16 MB：比单个附件预览的上限（15 MB）大
+  objs.push(`<< /Length ${16 << 20} >>\nstream\n${' '.repeat(16 << 20)}\nendstream`)
+  let out = '%PDF-1.4\n'
+  const at = objs.map((o, i) => {
+    const p = out.length
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return p
+  })
+  const xref = out.length
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
+  return Buffer.from(out, 'latin1')
+}
+
+/** 录一笔带附件的账，生成一版 */
+async function archiveWithPrint(page: Page, phone: string): Promise<string> {
+  await signUp(page, phone)
+  const today = shanghaiToday()
+  const e = await (await page.request.post('/api/entries', { headers: W, data: { id: randomUUID(), mode: 'local', client: '无锡测试公司', date: today, amt_entertain: '200' } })).json()
+  await page.request.post(`/api/entries/${e.id}/attachments?id=${randomUUID()}&kind=invoice&name=fp.jpg`, { headers: { ...W, 'Content-Type': 'image/jpeg' }, data: JPEG })
+  const g = await page.request.post(`/api/settle/${today.slice(0, 7)}/generate`, { headers: W, data: { id: randomUUID(), remark: '' } })
+  expect(g.status()).toBe(201)
+  return (await g.json()).id
+}
+
+test('发票打印版很长（30 页、16 MB）：按需取，能滚到最后一页，滚远的页放掉画布', async ({ page }, info) => {
+  const id = await archiveWithPrint(page, info.project.name.startsWith('mobile') ? '13800000957' : '13800001057')
+  const pdf = longPdf(30)
+  let sent = 0
+  await page.route(/\/download\?file=pdf/, async (r) => {
+    const m = /bytes=(\d+)-(\d+)/.exec((await r.request().allHeaders()).range ?? '')
+    const head = { 'Accept-Ranges': 'bytes', 'Content-Type': 'application/pdf' }
+    if (!m) return r.fulfill({ status: 200, headers: { ...head, 'Content-Length': String(pdf.length) }, body: pdf })
+    const body = pdf.subarray(+m[1], +m[2] + 1)
+    sent += body.length
+    return r.fulfill({ status: 206, headers: { ...head, 'Content-Length': String(body.length), 'Content-Range': `bytes ${m[1]}-${+m[1] + body.length - 1}/${pdf.length}` }, body })
+  })
+  await page.goto(`/settlements/${id}`)
+  await page.getByTestId('print-preview').click()
+  await expect(page.getByTestId('pdf-page-count')).toHaveText('共 30 页')
+  const pages = page.getByTestId('pdf-page')
+  await expect(pages).toHaveCount(30)
+  await expect(pages.first()).toHaveAttribute('data-rendered', 'ok')
+  expect(await pages.last().getAttribute('data-rendered')).toBe('')
+  await pages.last().scrollIntoViewIfNeeded()
+  await expect(pages.last()).toHaveAttribute('data-rendered', 'ok')
+  await expect.poll(() => pages.first().evaluate((c: HTMLCanvasElement) => c.width)).toBe(0)
+  await pages.first().scrollIntoViewIfNeeded() // 滚回来重新画
+  await expect(pages.first()).toHaveAttribute('data-rendered', 'ok')
+  expect(sent).toBeLessThan(4 << 20)
+})
+
+test('加到主屏的独立窗口：「保存 PDF」分享那份 PDF；没取到时提示「复制 PDF 链接」，链接下到的就是这份 PDF', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('mobile'), '独立窗口只在 iOS 上有')
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'standalone', { get: () => true, configurable: true })
+    const w = window as unknown as { __shared: string[] }
+    w.__shared = []
+    Object.defineProperty(Navigator.prototype, 'canShare', { value: (d: ShareData) => !!d.files?.length, configurable: true })
+    Object.defineProperty(Navigator.prototype, 'share', { configurable: true, value: async (d: ShareData) => void w.__shared.push(...(d.files ?? []).map((f) => `${f.name} ${f.type}`)) })
+  })
+  const id = await archiveWithPrint(page, '13800000958')
+  const month = shanghaiToday().slice(0, 7)
+  await page.goto(`/settlements/${id}`)
+  const save = page.getByTestId('download-pdf')
+  await expect(save).toHaveText('保存 PDF')
+  await save.click()
+  expect(await page.evaluate(() => (window as unknown as { __shared: string[] }).__shared)).toEqual([`发票打印版_${month}.pdf application/pdf`])
+
+  await page.route(/\/download\?file=pdf/, (r) => r.fulfill({ status: 500, body: 'x' }))
+  await page.reload()
+  await expect(save).toHaveText('保存 PDF')
+  await save.click()
+  await expect(page.getByRole('alert').filter({ hasText: '没取到' })).toContainText('复制 PDF 链接')
+  const made = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/link'))
+  await page.getByTestId('copy-link-pdf').click()
+  const { url } = await (await made).json()
+  const got = await page.request.get(new URL(url).pathname)
+  expect(got.headers()['content-type']).toBe('application/pdf')
+  expect((await got.body()).subarray(0, 5).toString()).toBe('%PDF-')
+  await page.getByTestId('print-card').screenshot({ path: `e2e-screenshots/${info.project.name}-print-standalone.png` })
 })
