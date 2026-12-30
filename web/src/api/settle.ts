@@ -64,7 +64,7 @@ export interface SettleTotals {
   car_amount: string
   car_amount_upper: string
   /** 发票打印版（PR-Y）：页数、没排进来的附件；failed = 整份没排出来。没有附件的月份、以前的存档没有 */
-  print?: { pages?: number; skipped?: { name: string; label: string; reason: string }[]; unchecked?: number; failed?: boolean } | null
+  print?: { pages?: number; skipped?: { name: string; label: string; reason: string }[]; unchecked?: number; failed?: boolean; reason?: string } | null
 }
 
 export interface CarRow {

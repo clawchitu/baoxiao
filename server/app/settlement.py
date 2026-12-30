@@ -717,8 +717,9 @@ def _print_items(st: storage.DiskStorage, layout: list[package.PackFile]) -> lis
 
 
 def _make_print(st: storage.DiskStorage, layout: list[package.PackFile], key: str) -> dict:
-    """排发票打印版，存到 `key`（PR-Y）。返回记进存档的 {"pages", "skipped"}；没排出来、没存上时返回 {"failed": True}，
-    `key` 那里不留文件：报销包照常生成（发票原件都在 zip 里），结果页写明要自己打印，不因为一张怪文件卡住报销。"""
+    """排发票打印版，存到 `key`（PR-Y）。返回记进存档的 {"pages", "skipped"}；没排出来、没存上时返回
+    {"failed": True, "reason"}，`key` 那里不留文件：报销包照常生成（发票原件都在 zip 里），
+    结果页写明要自己打印，不因为一张怪文件卡住报销。"""
     items = _print_items(st, layout)  # 附件文件不见了是另一回事，照常报错
     tmp = None
     try:
@@ -730,7 +731,7 @@ def _make_print(st: storage.DiskStorage, layout: list[package.PackFile], key: st
     except (invoice_print.PrintFailed, OSError) as e:
         log.error("发票打印版没排出来：%s", e)
         storage.remove_files([key])  # 改名成功、目录没落盘时，文件已经在正式位置了
-        return {"failed": True}
+        return {"failed": True, "reason": getattr(e, "reason", "")}
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
@@ -892,7 +893,10 @@ def _generate(
                             documents.append((package.print_name(month), st.get(key)))
                     elif layout:
                         log.error("发票打印版没排：等了 %s 秒还没轮到", invoice_print.SLOT_WAIT)
-                        print_info = {"failed": True}
+                        print_info = {
+                            "failed": True,
+                            "reason": f"别人也在生成，等了 {invoice_print.SLOT_WAIT} 秒没轮到",
+                        }
                     package.write_zip(tmp, documents, layout, st.get, now, nav=data.has_car)
                 except FileNotFoundError:
                     raise ApiError(

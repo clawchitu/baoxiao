@@ -20,6 +20,7 @@ import gc
 import io
 import json
 import os
+import re
 import resource
 import signal
 import subprocess
@@ -74,7 +75,11 @@ class PrintItem:
 
 
 class PrintFailed(Exception):
-    pass
+    """整份没排出来。`reason` 是给人看的原因，说不清的留空。"""
+
+    def __init__(self, detail: str, reason: str = "") -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 _ONE = threading.Lock()  # 同一时刻只排一份：几个人同时生成时，子进程的内存不叠在一起
@@ -137,7 +142,9 @@ def make(items: Sequence[PrintItem], out: Path, workdir: Path) -> dict:
             if code != 0:
                 raise PrintFailed(f"exit {code}: {_tail(err)}")
             return json.loads(result.read_text(encoding="utf-8"))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        raise PrintFailed(repr(e)[:400], f"附件太多或者太大，{TIMEOUT} 秒没排完") from None
+    except (OSError, ValueError) as e:
         raise PrintFailed(repr(e)[:400]) from None
 
 
@@ -270,22 +277,47 @@ def _page_size(page) -> tuple[float, float]:
     return (h, w) if int(page.obj.get("/Rotate", 0)) % 180 else (w, h)
 
 
+# 不往里走的：指回上级的、不会画出来的
+NOT_DRAWN = {"/Parent", "/P", "/A", "/AA", "/Dest", "/Popup", "/Metadata", "/ToUnicode", "/CIDSet", "/CIDToGIDMap",
+             "/FontFile", "/FontFile2", "/FontFile3"}  # fmt: skip
+INLINE = re.compile(rb"\bBI\b(.{0,600}?)\bID\b", re.S)
+
+
 def _biggest_image(page) -> int:
-    """这一页用到的最大一张图有多少像素（表单对象里的也算）。"""
-    best, todo, seen = 0, [page.obj.get("/Resources")], set()
+    """画这一页会用到的最大一张图有多少像素。从页面内容、资源、批注出发，凡是够得着的都看：普通图片、表单和
+    底纹里的、批注外观里的（嵌进去之前会并进页面）、直接写在内容流里的内联图。"""
+    import pikepdf
+
+    best, seen = 0, set()
+    todo = [page.obj.get("/Contents"), page.resources, page.obj.get("/Annots")]
     while todo:
-        res = todo.pop()
-        if res is None or "/XObject" not in res:
+        x = todo.pop()
+        if not isinstance(x, pikepdf.Object) or (x.is_indirect and x.objgen in seen):
             continue
-        for x in res.XObject.values():
-            if x.objgen in seen:
-                continue
+        if x.is_indirect:
             seen.add(x.objgen)
-            with contextlib.suppress(Exception):  # 写得不规矩的对象跳过，不因为它判整个 PDF 打不开
-                if x.get("/Subtype") == "/Image":
-                    best = max(best, int(x.get("/Width", 0)) * int(x.get("/Height", 0)))
-                else:
-                    todo.append(x.get("/Resources"))
+        try:
+            if isinstance(x, pikepdf.Array):
+                todo.extend(x)
+                continue
+            if not isinstance(x, (pikepdf.Dictionary, pikepdf.Stream)):
+                continue
+            # 资源表里的名字是随便起的（底纹也可以叫 /P），只有正经对象才按键名跳过
+            real = any(k in x for k in ("/Type", "/Subtype", "/Rect"))
+            todo.extend(v for k, v in x.items() if not (real and k in NOT_DRAWN))
+            if not isinstance(x, pikepdf.Stream):
+                continue
+            if x.get("/Subtype") == "/Image":
+                best = max(best, int(x.get("/Width", 0)) * int(x.get("/Height", 0)))
+                continue
+            for m in INLINE.finditer(x.read_bytes()):
+                side = [re.search(rb"/%b\s+(\d+)" % k, m[1]) for k in (rb"W(?:idth)?", rb"H(?:eight)?")]
+                if all(side):
+                    best = max(best, int(side[0][1]) * int(side[1][1]))
+        except MemoryError:
+            return PIXELS_MAX * 100  # 解开都装不下：当成大图
+        except Exception:  # noqa: BLE001 —— 写得不规矩的对象跳过，不因为它判整个 PDF 打不开
+            continue
     return best
 
 
@@ -301,7 +333,7 @@ def _page_image(path: str, page: int, w: float, h: float, dst: Path) -> None:
             timeout=RENDER_TIMEOUT * 3, check=True, preexec_fn=lambda: _limit(resource.RLIMIT_DATA, RENDER_DATA),
         )  # fmt: skip
     except (OSError, subprocess.SubprocessError):
-        raise _Bad("PDF 里的图片太大") from None
+        raise _Bad("里面的图片太大") from None
 
 
 def _limit(what: int, v: int) -> None:
@@ -338,31 +370,38 @@ class _Budget:
     unchecked: int = 0  # 没来得及看朝向的发票页
 
 
+def _pdf_page(pdf, it: PrintItem, i: int, note: str, tmp: Path, left: _Budget) -> _Piece:
+    w, h = _page_size(pdf.pages[i])
+    p = _Piece(it, "pdf", w, h, page=i, note=note)
+    if it.group == INVOICE and time.monotonic() >= left.turn_until:
+        left.unchecked += 1
+    elif it.group == INVOICE:
+        p.turn = _pdf_turn(it.path, i, tmp)
+        if p.turn % 180:
+            p.w, p.h = h, w
+    if _biggest_image(pdf.pages[i]) > PIXELS_PREVIEW:
+        p.kind, p.data = "image", str(tmp.with_name(f"{tmp.stem}-{i}.jpg"))
+        _page_image(it.path, i, w, h, Path(p.data))
+    return p
+
+
 def _pdf_pieces(it: PrintItem, tmp: Path, left: _Budget) -> list[_Piece]:
     out = []
     with _open_pdf(it.path) as pdf:
         try:
             n = len(pdf.pages)
-            fits = min(n, left.pages)
-            for i in range(fits):
-                w, h = _page_size(pdf.pages[i])
-                p = _Piece(it, "pdf", w, h, page=i, note=f"第 {i + 1}/{n} 页" if n > 1 else "")
-                if it.group == INVOICE and time.monotonic() >= left.turn_until:
-                    left.unchecked += 1
-                elif it.group == INVOICE:
-                    p.turn = _pdf_turn(it.path, i, tmp)
-                    if p.turn % 180:
-                        p.w, p.h = h, w
-                if _biggest_image(pdf.pages[i]) > PIXELS_PREVIEW:
-                    p.kind, p.data = "image", str(tmp.with_name(f"{tmp.stem}-{i}.jpg"))
-                    _page_image(it.path, i, w, h, Path(p.data))
-                out.append(p)
-        except _Bad:
-            raise
         except Exception:  # noqa: BLE001
             raise _Bad("PDF 打不开，可能传坏了") from None
-    if not n:
-        raise _Bad("PDF 里没有页面")
+        if not n:
+            raise _Bad("PDF 里没有页面")
+        fits = min(n, left.pages)
+        for i in range(fits):
+            note = f"第 {i + 1}/{n} 页" if n > 1 else ""
+            try:
+                out.append(_pdf_page(pdf, it, i, note, tmp, left))
+            except Exception as e:  # noqa: BLE001 —— 一页有问题只写明这一页，别的页照排
+                why = str(e) if isinstance(e, _Bad) else "PDF 打不开，可能传坏了"
+                out.append(_Piece(it, "bad", note=f"{note} {why}".strip()))
     left.pages -= fits
     if n > fits:
         why = f"PDF 有 {n} 页，只排了前 {fits} 页" if fits else "附件的总页数太多，排不下了"
@@ -572,7 +611,7 @@ def _render_pages(pages: list[Placed], font: str, tmp: Path) -> list[Path]:
                     _draw_page([(_grid(1, 1)[0], p)], font, dst, opened)
                 except Exception:  # noqa: BLE001
                     _close(opened)
-                    p.kind, p.note = "bad", "文件内容有问题，排版时出错"
+                    p.kind, p.note = "bad", f"{p.note} 文件内容有问题，排版时出错".strip()
             _draw_page(placed, font, dst, opened)
         out.append(dst)
         gc.collect()  # reportlab 的画布互相引用，不主动收会攒着

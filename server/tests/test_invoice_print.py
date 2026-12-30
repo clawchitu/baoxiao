@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+import zlib
 
 import pikepdf
 import pytest
@@ -279,6 +280,74 @@ def test_huge_scan_in_pdf_can_be_previewed(tmp_path, turn):
         assert 3_000_000 < max(sizes) <= ip.PIXELS_PREVIEW
 
 
+def _hidden_scan(where: str) -> bytes:
+    """一张 5100×6600 的图，藏在不同的地方：内容流里的内联图、批注外观、底纹、共用（继承）的资源。中间一个黑方块。"""
+    w, h = 5100, 6600
+    im = Image.new("L", (w, h), 255)
+    im.paste(0, (w // 4, h // 4, w * 3 // 4, h * 3 // 4))
+    data = zlib.compress(im.tobytes(), 1)
+    N, D = pikepdf.Name, pikepdf.Dictionary
+    pdf = pikepdf.new()
+    pdf.add_blank_page(page_size=(595, 842))
+    page = pdf.pages[0].obj
+    pic = pdf.make_stream(data, Type=N.XObject, Subtype=N.Image, Width=w, Height=h, ColorSpace=N.DeviceGray,
+                          BitsPerComponent=8, Filter=N.FlateDecode)  # fmt: skip
+    use = D(XObject=D(I=pic))
+    if where == "inline":
+        head = b"q 595 0 0 842 0 0 cm BI /W %d /H %d /CS /G /BPC 8 /F /Fl ID " % (w, h)
+        page.Contents = pdf.make_stream(head + data + b" EI Q")
+    elif where == "annot":
+        ap = pdf.make_stream(b"595 0 0 842 0 0 cm /I Do", Type=N.XObject, Subtype=N.Form, Resources=use)
+        ap.BBox = [0, 0, 595, 842]
+        page.Annots = [D(Type=N.Annot, Subtype=N.Stamp, F=4, Rect=[0, 0, 595, 842], AP=D(N=ap))]
+    elif where == "pattern":
+        pat = pdf.make_stream(b"595 0 0 842 0 0 cm /I Do", PatternType=1, PaintType=1, TilingType=1, XStep=595,
+                              YStep=842, Resources=use)  # fmt: skip
+        pat.BBox = [0, 0, 595, 842]
+        page.Resources = D(Pattern=D(P=pdf.make_indirect(pat)))
+        page.Contents = pdf.make_stream(b"/Pattern cs /P scn 0 0 595 842 re f")
+    else:
+        page.Contents = pdf.make_stream(b"595 0 0 842 0 0 cm /I Do")
+        del page["/Resources"]
+        pdf.Root.Pages.Resources = use
+    b = io.BytesIO()
+    pdf.save(b)
+    return b.getvalue()
+
+
+@pytest.mark.parametrize("where", ["inline", "annot", "pattern", "inherited"])
+def test_huge_image_anywhere_in_page_can_be_previewed(tmp_path, where):
+    """大图不管写在 PDF 的哪里，排出来的都没有预览会跳过的图，内容也还在（PR #32 Codex 第 3 轮）。"""
+    info, [img], _ = run(tmp_path, [item(tmp_path, 1, _hidden_scan(where), "pdf")])
+    assert info["skipped"] == []
+    with pikepdf.open(tmp_path / "out.pdf") as pdf:
+        assert 1_000_000 < ip._biggest_image(pdf.pages[0]) <= ip.PIXELS_PREVIEW
+    x0, y0, x1, y1 = Image.eval(img.convert("L").crop((0, 60, *img.size)), lambda v: 255 if v < 90 else 0).getbbox()
+    assert x1 - x0 > 400 and y1 - y0 > 600  # 黑方块
+
+
+def test_one_bad_page_does_not_drop_the_others(tmp_path, monkeypatch):
+    """三页的 PDF，第 2 页转换失败：只写明第 2 页，第 1、3 页照排。"""
+    real = ip._biggest_image
+    seen = []
+
+    def big_second(page):
+        seen.append(1)
+        return 10**9 if len(seen) == 2 else real(page)
+
+    def fail(*a):
+        raise ip._Bad("里面的图片太大")
+
+    monkeypatch.setattr(ip, "_biggest_image", big_second)
+    monkeypatch.setattr(ip, "_page_image", fail)
+    work = tmp_path / "w"
+    work.mkdir()
+    info = ip.build([item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=3), "pdf")], tmp_path / "o.pdf", work)
+    assert [x["reason"] for x in info["skipped"]] == ["第 2/3 页 里面的图片太大"]
+    text = subprocess.run(["pdftotext", str(tmp_path / "o.pdf"), "-"], capture_output=True, text=True).stdout
+    assert NO.format(1) in text and NO.format(3) in text and NO.format(2) not in text
+
+
 def test_pages_not_checked_for_direction_are_counted(tmp_path, monkeypatch):
     monkeypatch.setattr(ip, "TURN_SECONDS", -1)
     work = tmp_path / "w"
@@ -369,7 +438,7 @@ def test_print_failure_does_not_block_the_package(user_a, monkeypatch, files_dir
     uploaded(c, local_entry(c)["id"], fx.invoice_pdf(NO.format(1)), name="a.pdf")
     monkeypatch.setattr(ip, "TIMEOUT", 0.01)
     s = generated(c)
-    assert s["totals"]["print"] == {"failed": True}
+    assert s["totals"]["print"] == {"failed": True, "reason": "附件太多或者太大，0.01 秒没排完"}
     assert "pdf" not in [f["file"] for f in s["files"]]
     with zipfile.ZipFile(io.BytesIO(download(c, s["id"]).content)) as z:
         assert not [n for n in z.namelist() if "打印版" in n]
@@ -418,7 +487,10 @@ def test_waiting_for_the_slot_holds_no_connection(user_a, monkeypatch):
         assert other.ready()
         s = generated(c)
     assert used == [0]
-    assert (s["version"], s["totals"]["print"]) == (1, {"failed": True})
+    assert (s["version"], s["totals"]["print"]) == (
+        1,
+        {"failed": True, "reason": "别人也在生成，等了 0.05 秒没轮到"},
+    )
     s = generated(c)
     assert (s["version"], s["totals"]["print"]["pages"]) == (2, 1)
     assert not ip._ONE.locked()
@@ -439,7 +511,7 @@ def test_print_publish_failure_leaves_no_file(user_a, monkeypatch, files_dir):
 
     monkeypatch.setattr(storage.DiskStorage, "put", put)
     s = generated(c)
-    assert s["totals"]["print"] == {"failed": True}
+    assert s["totals"]["print"] == {"failed": True, "reason": ""}
     assert set(files_dir.rglob("*.pdf")) == before and not list((files_dir / "tmp").iterdir())
     assert not [n for n in unzip(download(c, s["id"]).content) if "打印版" in n]
 
