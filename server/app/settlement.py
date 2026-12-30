@@ -716,14 +716,24 @@ def _print_items(st: storage.DiskStorage, layout: list[package.PackFile]) -> lis
     return out
 
 
-def _make_print(st: storage.DiskStorage, layout: list[package.PackFile], tmp: Path) -> dict:
-    """排发票打印版到 `tmp`（PR-Y）。返回记进存档的 {"pages", "skipped"}；整份没排出来时返回 {"failed": True}：
-    报销包照常生成（发票原件都在 zip 里），结果页写明要自己打印，不因为一张怪文件卡住报销。"""
+def _make_print(st: storage.DiskStorage, layout: list[package.PackFile], key: str) -> dict:
+    """排发票打印版，存到 `key`（PR-Y）。返回记进存档的 {"pages", "skipped"}；没排出来、没存上时返回 {"failed": True}，
+    `key` 那里不留文件：报销包照常生成（发票原件都在 zip 里），结果页写明要自己打印，不因为一张怪文件卡住报销。"""
+    items = _print_items(st, layout)  # 附件文件不见了是另一回事，照常报错
+    tmp = None
     try:
-        return invoice_print.make(_print_items(st, layout), tmp, tmp.parent)
-    except invoice_print.PrintFailed as e:
+        tmp = st.temp_path()
+        info = invoice_print.make(items, tmp, tmp.parent)
+        _fsync(tmp)
+        st.put(key, tmp)
+        return info
+    except (invoice_print.PrintFailed, OSError) as e:
         log.error("发票打印版没排出来：%s", e)
+        storage.remove_files([key])  # 改名成功、目录没落盘时，文件已经在正式位置了
         return {"failed": True}
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _fsync(path: Path) -> None:
@@ -751,6 +761,10 @@ class _LabelConflict(Exception):
     """可重复读的快照之后，这个月的列名被别的请求（比如同时发出的失焦保存）改过：这一轮写不进去，整轮重来。"""
 
 
+class _PrintBusy(Exception):
+    """别人正在排打印版：先把事务退掉（不占着数据库连接等），等到位子再整轮重来。"""
+
+
 LABEL_RETRIES = 3
 
 
@@ -772,11 +786,15 @@ def generate(
 
     不能生成时抛 422（problems 带全部原因）；同一个人同一个月已有一次生成在跑时抛 409 busy；
     这个月有待补的记账而没带 pending_ack 时抛 409 pending_entries（不能悄悄漏掉）。"""
-    for _ in range(LABEL_RETRIES):
-        try:
-            return _generate(user_id, month, settlement_id, remark, pending_ack, office_label)
-        except _LabelConflict:
-            continue
+    conflicts = 0
+    with invoice_print.Slot() as slot:
+        while conflicts < LABEL_RETRIES:
+            try:
+                return _generate(user_id, month, settlement_id, remark, pending_ack, office_label, slot)
+            except _LabelConflict:
+                conflicts += 1
+            except _PrintBusy:
+                slot.wait()  # 等到了或者放弃了，都不会再抛 _PrintBusy
     raise ApiError(409, "label_conflict", "这个月的列名刚在别处改过，请再点一次生成")
 
 
@@ -787,6 +805,7 @@ def _generate(
     remark: str,
     pending_ack: bool,
     office_label: str | None,
+    slot: invoice_print.Slot,
 ) -> tuple[sa.Row, bool]:
     """generate 的一轮（见 generate）。"""
     st = storage.storage()
@@ -823,6 +842,9 @@ def _generate(
             probs = problems(data, header)
             if probs:
                 raise ApiError(422, "cannot_generate", probs[0]["message"], problems=probs)
+            layout = package.attachment_layout(_entry_files(data), _car_files(data))
+            if layout and not slot.ready() and not slot.gave_up:
+                raise _PrintBusy  # 还没写任何文件
             version = (
                 conn.execute(
                     sa.select(sa.func.coalesce(sa.func.max(s_t.c.version), 0)).where(
@@ -855,25 +877,22 @@ def _generate(
                 stored.append(docx_key)
                 documents.append((package.docx_name(month), st.get(docx_key)))
 
-            layout = package.attachment_layout(_entry_files(data), _car_files(data))
             zip_key = storage.new_key(user_id, now, "zip")
             print_key = None
             print_info = None
             tmp = st.temp_path()
             try:
                 try:
-                    if layout:
-                        ptmp = st.temp_path()
-                        try:
-                            print_info = _make_print(st, layout, ptmp)
-                            if "failed" not in print_info:
-                                _fsync(ptmp)
-                                print_key = storage.new_key(user_id, now, "pdf")
-                                st.put(print_key, ptmp)
-                                stored.append(print_key)
-                                documents.append((package.print_name(month), st.get(print_key)))
-                        finally:
-                            ptmp.unlink(missing_ok=True)
+                    if layout and slot.held:
+                        key = storage.new_key(user_id, now, "pdf")
+                        stored.append(key)
+                        print_info = _make_print(st, layout, key)
+                        if "failed" not in print_info:
+                            print_key = key
+                            documents.append((package.print_name(month), st.get(key)))
+                    elif layout:
+                        log.error("发票打印版没排：等了 %s 秒还没轮到", invoice_print.SLOT_WAIT)
+                        print_info = {"failed": True}
                     package.write_zip(tmp, documents, layout, st.get, now, nav=data.has_car)
                 except FileNotFoundError:
                     raise ApiError(

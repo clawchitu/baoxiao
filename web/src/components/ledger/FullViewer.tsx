@@ -16,7 +16,8 @@ import { MAX_UPLOAD_BYTES } from '@/lib/uploadQueue'
 import type { PdfOpened } from '@/lib/pdf'
 
 /** ofd：按类型 application/ofd 或扩展名认出来的 OFD（没扩展名的已存附件也认） */
-export type ViewerSource = { name: string; doc: boolean; ofd?: boolean } & ({ url: string } | { file: File; unsaved: true })
+/** long：我们自己排的长 PDF（发票打印版）：按需取、滚到哪页画哪页，不受 15 MB、20 页的限制 */
+export type ViewerSource = { name: string; doc: boolean; ofd?: boolean } & ({ url: string; long?: boolean } | { file: File; unsaved: true })
 
 const MAX_SCALE = 5
 
@@ -94,10 +95,24 @@ function PdfView({ source }: { source: ViewerSource }) {
     const ctl = new AbortController()
     const fail = (msg: string) => !cancelled && setSt({ s: 'failed', msg })
     const tooBig = '文件太大，不能预览。'
+    const open = async (mod: PdfModule, from: Uint8Array | { url: string }) => {
+      try {
+        const opened = await mod.openPdf(from, ctl.signal)
+        if (!cancelled) setSt({ s: 'ok', mod, opened })
+      } catch {
+        fail('这份 PDF 打不开。')
+      }
+    }
     void (async () => {
-      let buf: ArrayBuffer
+      let from: Uint8Array | { url: string }
       let mod: PdfModule
       try {
+        if ('url' in source && source.long) {
+          from = { url: new URL(source.url, window.location.href).href }
+          mod = await import('@/lib/pdf')
+          if (!cancelled) await open(mod, from)
+          return
+        }
         // 读进内存前先看大小：本机文件还没过上传的 15 MB 检查（PR #16 Codex 必须修）；已存的服务端已封顶，取回后再核一次
         if ('file' in source && source.file.size > MAX_UPLOAD_BYTES) return fail(tooBig)
         const blob =
@@ -109,18 +124,12 @@ function PdfView({ source }: { source: ViewerSource }) {
                 return r.blob()
               })
         if (blob.size > MAX_UPLOAD_BYTES) return fail(tooBig)
-        buf = await blob.arrayBuffer()
+        from = new Uint8Array(await blob.arrayBuffer())
         mod = await import('@/lib/pdf')
       } catch (e) {
         return fail((e as { tooBig?: boolean }).tooBig ? tooBig : '没打开，请稍后再试。')
       }
-      if (cancelled) return
-      try {
-        const opened = await mod.openPdf(new Uint8Array(buf), ctl.signal)
-        if (!cancelled) setSt({ s: 'ok', mod, opened })
-      } catch {
-        fail('这份 PDF 打不开。')
-      }
+      if (!cancelled) await open(mod, from)
     })()
     return () => {
       cancelled = true
@@ -238,7 +247,7 @@ function PdfPages({ mod, opened }: { mod: PdfModule; opened: PdfOpened }) {
       <div ref={box} className="absolute inset-0 overflow-auto overscroll-contain" data-testid="pdf-scroll" data-zoom={zoom}>
         <div ref={inner} className="flex w-max min-w-full flex-col items-center gap-3 p-3">
           {pageW > 0 &&
-            opened.sizes.map((s, i) => <PdfPage key={i} mod={mod} doc={opened.doc} pageNo={i + 1} pages={opened.sizes.length} width={pageW} height={Math.round((pageW * s.h) / s.w)} />)}
+            opened.sizes.map((s, i) => <PdfPage key={i} mod={mod} doc={opened.doc} pageNo={i + 1} pages={opened.lazy ? Math.min(mod.LAZY_PAGES, opened.sizes.length) : opened.sizes.length} lazy={opened.lazy} width={pageW} height={Math.round((pageW * s.h) / s.w)} />)}
           {opened.total > opened.sizes.length && (
             <p className="py-2 text-[14px] text-white/80">
               只显示前 {opened.sizes.length} 页（共 {opened.total} 页），其余请在电脑上看。
@@ -275,15 +284,32 @@ function PdfPages({ mod, opened }: { mod: PdfModule; opened: PdfOpened }) {
   )
 }
 
-function PdfPage({ mod, doc, pageNo, pages, width, height }: { mod: PdfModule; doc: PdfOpened['doc']; pageNo: number; pages: number; width: number; height: number }) {
+function PdfPage({ mod, doc, pageNo, pages, lazy, width, height }: { mod: PdfModule; doc: PdfOpened['doc']; pageNo: number; pages: number; lazy: boolean; width: number; height: number }) {
   const ref = useRef<HTMLCanvasElement>(null)
   // 记的是哪个宽度画完了：放大后重画期间不算「画好了」
   const [done, setDone] = useState<{ width: number; ok: boolean } | null>(null)
+  // lazy：离屏幕上下一屏以内才画，滚远了就放掉
+  const [near, setNear] = useState(!lazy)
   useEffect(() => {
     const c = ref.current
-    if (!c) return
-    return mod.renderPage(doc, pageNo, pages, c, width, (ok) => setDone({ width, ok }))
-  }, [mod, doc, pageNo, pages, width])
+    if (!lazy || !c) return
+    const io = new IntersectionObserver((es) => setNear(es[es.length - 1].isIntersecting), { root: c.closest('[data-testid="pdf-scroll"]'), rootMargin: '100% 0px' })
+    io.observe(c)
+    return () => io.disconnect()
+  }, [lazy])
+  useEffect(() => {
+    const c = ref.current
+    if (!c || !near) return
+    const cancel = mod.renderPage(doc, pageNo, pages, c, width, (ok) => setDone({ width, ok }))
+    return () => {
+      cancel()
+      if (lazy) setDone(null)
+    }
+  }, [mod, doc, pageNo, pages, width, near, lazy])
+  useEffect(() => {
+    const c = ref.current
+    if (lazy && !near && c?.width) mod.releasePage(doc, pageNo, c)
+  }, [mod, doc, pageNo, lazy, near])
   const state = done?.width !== width ? '' : done.ok ? 'ok' : 'failed'
   // 关掉时把画布清空：iOS Safari 不及时回收画布内存
   useEffect(() => {

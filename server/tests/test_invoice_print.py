@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import shutil
 import subprocess
+import time
 import zipfile
 
 import pikepdf
@@ -13,6 +15,7 @@ import pytest
 import zxingcpp
 from PIL import Image
 
+from app import db, storage
 from app.export import invoice_print as ip
 
 from . import print_fixtures as fx
@@ -137,6 +140,35 @@ def test_sideways_scan_pdf(tmp_path):
     assert (no, o, quadrant(x, y)) == (NO.format(1), 0, 0)
 
 
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_sideways_invoice_on_landscape_paper(tmp_path, turn):
+    """纸是横的、票在上面侧着或倒着（扫描时放歪了）：也按二维码转正（PR #32 Codex 第 1 轮）。"""
+    im = fx._raster(fx.invoice_pdf(NO.format(1))).rotate(turn, expand=True)
+    paper = Image.new("RGB", (1900, 1330), "white")
+    im.thumbnail((1800, 1280))
+    paper.paste(im, ((1900 - im.width) // 2, 25))
+    b = io.BytesIO()
+    paper.save(b, "PDF", resolution=150)
+    _, [img], _ = run(tmp_path, [item(tmp_path, 1, b.getvalue(), "pdf")])
+    [(no, o, *_)] = codes(img)
+    assert (no, o) == (NO.format(1), 0)
+
+
+def test_long_pdf_is_laid_out_in_full(tmp_path, monkeypatch):
+    """61 页的 PDF 每页都排；整份的总页数超了上限才停，后面的写明。"""
+    items = [
+        item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=61), "pdf"),
+        item(tmp_path, 2, fx.invoice_pdf(NO.format(99)), "pdf"),
+    ]
+    assert ip.make(items, tmp_path / "o.pdf", tmp_path) == {"pages": 16, "skipped": []}
+    monkeypatch.setattr(ip, "PDF_PAGES_MAX", 5)
+    work = tmp_path / "w"
+    work.mkdir()
+    info = ip.build(items, tmp_path / "o.pdf", work)
+    assert info["pages"] == 2
+    assert [x["reason"] for x in info["skipped"]] == ["PDF 有 61 页，只排了前 5 页", "附件的总页数太多，排不下了"]
+
+
 def test_every_page_of_multipage_pdf(tmp_path):
     items = [
         item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=3), "pdf"),
@@ -208,6 +240,27 @@ def test_unreadable_files_are_named_in_place(tmp_path):
     for i, b in zip(items[1:6], bad, strict=True):
         assert i.name in text and b[2] in text and text.count(i.label) == 2  # 上方标注一次、框里一次
     assert {no for im in imgs for no, *_ in codes(im)} == {NO.format(1), NO.format(9)}
+
+
+def test_big_images_are_shrunk_or_named(tmp_path):
+    """大图：4800 万像素的 JPEG 缩着解、照排；1200 万像素带透明的 PNG 缩一半；只能整张解的超大图写明。"""
+    src = fx._raster(fx.invoice_pdf(NO.format(1)))
+    big, png, prog = io.BytesIO(), io.BytesIO(), io.BytesIO()
+    src.resize((8800, 5400)).save(big, "JPEG", quality=60)
+    src.resize((4300, 2800)).convert("RGBA").save(png, "PNG", compress_level=1)
+    src.resize((4600, 3000)).save(prog, "JPEG", quality=60, progressive=True)
+    items = [
+        item(tmp_path, 1, big.getvalue(), "jpg"),
+        item(tmp_path, 2, png.getvalue(), "png"),
+        item(tmp_path, 3, prog.getvalue(), "jpg"),
+    ]
+    info, [img], _ = run(tmp_path, items)
+    assert [quadrant(x, y) for *_, x, y in sorted(codes(img), key=lambda c: c[2])] == [0, 1]
+    assert [(x["name"], x["reason"]) for x in info["skipped"]] == [("invoice/03.jpg", "图片太大")]
+    with pikepdf.open(tmp_path / "out.pdf") as pdf:  # 手机预览单张图最多 1600 万像素
+        for o in pdf.objects:
+            if isinstance(o, pikepdf.Stream) and o.get("/Subtype") == "/Image":
+                assert int(o.Width) * int(o.Height) <= ip.PIXELS_FULL
 
 
 def test_page_that_breaks_while_drawing_is_reported(tmp_path, monkeypatch):
@@ -297,3 +350,83 @@ def test_print_failure_does_not_block_the_package(user_a, monkeypatch, files_dir
     with zipfile.ZipFile(io.BytesIO(download(c, s["id"]).content)) as z:
         assert not [n for n in z.namelist() if "打印版" in n]
     assert not list((files_dir / "tmp").iterdir())
+
+
+def test_timeout_kills_the_whole_process_group(tmp_path, monkeypatch):
+    """超时：子进程连同它起的 pdftoppm（这里用 sleep 代替）一起杀掉。"""
+    pid = tmp_path / "pid"
+    fake = tmp_path / "python"
+    fake.write_text(f"#!/bin/sh\nsleep 60 &\necho $! > {pid}\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(ip.sys, "executable", str(fake))
+    monkeypatch.setattr(ip, "TIMEOUT", 1)
+    with pytest.raises(ip.PrintFailed):
+        ip.make([], tmp_path / "o.pdf", tmp_path)
+    for _ in range(50):
+        st = subprocess.run(["ps", "-o", "stat=", "-p", pid.read_text().strip()], capture_output=True, text=True).stdout
+        if not st.strip() or st.strip().startswith("Z"):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("孙进程还活着")
+
+
+def test_job_file_error_is_a_print_failure(tmp_path):
+    with pytest.raises(ip.PrintFailed):
+        ip.make([], tmp_path / "o.pdf", tmp_path / "没有这个目录")
+
+
+def test_waiting_for_the_slot_holds_no_connection(user_a, monkeypatch):
+    """别人正在排：等的时候数据库连接是还回去的；等不到就先出报销包，写明没排；位子空出来再生成就有。"""
+    c = user_a.client
+    set_header(c)
+    uploaded(c, local_entry(c)["id"], fx.invoice_pdf(NO.format(1)), name="a.pdf")
+    used = []
+    real = ip.Slot.wait
+
+    def wait(self):
+        used.append(db.engine().pool.checkedout())
+        real(self)
+
+    monkeypatch.setattr(ip.Slot, "wait", wait)
+    monkeypatch.setattr(ip, "SLOT_WAIT", 0.05)
+    with ip.Slot() as other:
+        assert other.ready()
+        s = generated(c)
+    assert used == [0]
+    assert (s["version"], s["totals"]["print"]) == (1, {"failed": True})
+    s = generated(c)
+    assert (s["version"], s["totals"]["print"]["pages"]) == (2, 1)
+    assert not ip._ONE.locked()
+
+
+def test_print_publish_failure_leaves_no_file(user_a, monkeypatch, files_dir):
+    """PDF 已经改名到正式位置、目录却没落盘：不留孤儿文件，报销包照常生成。"""
+    c = user_a.client
+    set_header(c)
+    uploaded(c, local_entry(c)["id"], fx.invoice_pdf(NO.format(1)), name="a.pdf")
+    before = set(files_dir.rglob("*.pdf"))
+    real = storage.DiskStorage.put
+
+    def put(self, key, src):
+        real(self, key, src)
+        if key.endswith(".pdf"):
+            raise OSError("fsync")
+
+    monkeypatch.setattr(storage.DiskStorage, "put", put)
+    s = generated(c)
+    assert s["totals"]["print"] == {"failed": True}
+    assert set(files_dir.rglob("*.pdf")) == before and not list((files_dir / "tmp").iterdir())
+    assert not [n for n in unzip(download(c, s["id"]).content) if "打印版" in n]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/oom_score_adj"), reason="只有 Linux 有")
+def test_child_limits_itself():
+    code = (
+        "import resource as r; from app.export import invoice_print as ip; ip._guard();"
+        "print(r.getrlimit(r.RLIMIT_DATA)[0], open('/proc/self/oom_score_adj').read().strip());"
+        "bytearray(ip.CHILD_DATA)"
+    )
+    r = subprocess.run([ip.sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.stdout.split() == [str(ip.CHILD_DATA), "1000"]
+    assert r.returncode != 0 and "MemoryError" in r.stderr

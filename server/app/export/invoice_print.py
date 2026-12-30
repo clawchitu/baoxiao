@@ -5,8 +5,8 @@
 
 - 一律等比缩放、居中，不裁、不变形，纸边留 8 毫米。
 - PDF 发票整页矢量嵌入（字和二维码不变糊），每一页都排；电子签章常是「签名」批注，先并进页面再嵌，不然章会丢。
-- 转正：PDF 按 /Rotate，照片按 EXIF；发票再看二维码的朝向（票上的二维码总是正着印的）。竖着的页面（A4 竖版发票、
-  行程单）放进四分之一格会缩到三成，所以占左半页或右半页。
+- 转正：PDF 按 /Rotate，照片按 EXIF；发票再看二维码的朝向（票上的二维码总是正着印的，横竖的纸都看）。
+  竖着的页面（A4 竖版发票、行程单）放进四分之一格会缩到三成，所以占左半页或右半页。
 - OFD、打不开的文件：原位置放一个框，写明是哪一笔、哪个文件、为什么，同时在结果里列出来给页面显示。
 
 内存：容器上限 256 MB，所以在子进程里跑（`make` → `python -m app.export.invoice_print`），一页存一个文件，最后按引用
@@ -15,32 +15,44 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import io
 import json
+import os
 import resource
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 INVOICE, OTHER, NAV = "invoice", "other", "nav"
 
+MB = 1024 * 1024
 TIMEOUT = 120
-CHILD_AS = 1024 * 1024 * 1024  # 地址空间上限（虚拟内存，不是实际占用）
-CHILD_FSIZE = 200 * 1024 * 1024
+SLOT_WAIT = 30
+# 容器一共 256 MB，服务自己常驻约 85 MB。私有内存（RLIMIT_DATA，Linux 上堆和匿名映射都算）各限一个数，
+# 超了申请不到内存，按「这一张排不进来」处理；真撞到容器上限时，内核先杀 oom_score_adj 高的，也就是这里，不是服务
+CHILD_DATA = 140 * MB
+RENDER_DATA = 80 * MB
+CHILD_FSIZE = 200 * MB
 RENDER_TIMEOUT = 10
+TURN_SECONDS = 45  # 看 PDF 页朝向一共最多花这么久，超了后面的按原样放（文件不会少）
 
 PAGE_W, PAGE_H = 841.89, 595.28  # A4 横向，单位磅
 MARGIN = 22.7  # 8 毫米：一般打印机印得到
 GAP = 11.3  # 格子之间 4 毫米
 LABEL_H = 11  # 每格上方标注的高度
 LABEL_SIZE = 7.5
-PDF_PAGES_MAX = 60  # 单个 PDF 最多排这么多页，再多写明
-PIXELS_MAX = 50_000_000
+PDF_PAGES_MAX = 300  # 一份里 PDF 总共最多排这么多页，再多写明
+PIXELS_MAX = 50_000_000  # JPEG 能边解边缩，放宽到这么大
+PIXELS_FULL = 12_500_000  # 只能整张解开的（PNG、渐进式 JPEG），也是原样嵌进去的上限（手机预览单张最多 1600 万）
+PIXELS_KEEP = 6_000_000  # 要重新压的图超过这么大就缩一半
 TALL = 1.2  # 高 / 宽超过它算竖版
 
 FONTS = (  # 标注用的中文字体（嵌进 PDF）；都没有时退回 PDF 阅读器自带的宋体
@@ -66,35 +78,64 @@ class PrintFailed(Exception):
 _ONE = threading.Lock()  # 同一时刻只排一份：几个人同时生成时，子进程的内存不叠在一起
 
 
+class Slot:
+    """排版的位子（`_ONE`）。要等的时候不能占着数据库连接（一共 5 条）：`ready()` 不等；拿不到时调用方先把事务退掉，
+    再 `wait()`，最多等 SLOT_WAIT 秒；还等不到就算了（`gave_up`），这一版不带打印版。用 with，出来就让位。"""
+
+    def __init__(self) -> None:
+        self.held = self.gave_up = False
+
+    def ready(self) -> bool:
+        self.held = self.held or _ONE.acquire(blocking=False)
+        return self.held
+
+    def wait(self) -> None:
+        self.held = self.held or _ONE.acquire(timeout=SLOT_WAIT)
+        self.gave_up = not self.held
+
+    def __enter__(self) -> Slot:
+        return self
+
+    def __exit__(self, *_) -> None:
+        if self.held:
+            self.held = False
+            _ONE.release()
+
+
+def _tail(path: Path, n: int = 800) -> str:
+    with open(path, "rb") as f:
+        f.seek(max(0, path.stat().st_size - n))
+        return f.read().decode("utf-8", "replace")
+
+
 def make(items: Sequence[PrintItem], out: Path, workdir: Path) -> dict:
-    """排好写到 `out`，返回 {"pages": 页数, "skipped": [{"name", "label", "reason"}]}。整个失败抛 PrintFailed。"""
+    """排好写到 `out`，返回 {"pages": 页数, "skipped": [{"name", "label", "reason"}]}。整个失败抛 PrintFailed。
 
-    def limits() -> None:  # 子进程里、exec 之前
-        for what, v in ((resource.RLIMIT_AS, CHILD_AS), (resource.RLIMIT_FSIZE, CHILD_FSIZE)):
+    调用方先占好 `Slot`。子进程自成一个进程组，超时、出错都整组杀掉（里面可能正跑着 pdftoppm）。"""
+    try:
+        with tempfile.TemporaryDirectory(dir=workdir) as d:
+            job, result, err = Path(d) / "job.json", Path(d) / "result.json", Path(d) / "err.txt"
+            job.write_text(json.dumps([asdict(x) for x in items], ensure_ascii=False), encoding="utf-8")
+            with open(err, "wb") as e:
+                p = subprocess.Popen(
+                    [sys.executable, "-m", "app.export.invoice_print", str(job), str(out), str(result), d],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=e,
+                    cwd=Path(__file__).resolve().parents[2],
+                    start_new_session=True,
+                )
             try:
-                resource.setrlimit(what, (v, v))
-            except (ValueError, OSError):  # macOS 不支持
-                pass
-
-    with _ONE, tempfile.TemporaryDirectory(dir=workdir) as d:
-        job, result = Path(d) / "job.json", Path(d) / "result.json"
-        job.write_text(json.dumps([asdict(x) for x in items], ensure_ascii=False), encoding="utf-8")
-        try:
-            r = subprocess.run(
-                [sys.executable, "-m", "app.export.invoice_print", str(job), str(out), str(result), d],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                timeout=TIMEOUT,
-                check=False,
-                preexec_fn=limits,
-                cwd=Path(__file__).resolve().parents[2],
-            )
-            if r.returncode != 0:
-                raise PrintFailed(f"exit {r.returncode}: {r.stderr[-800:].decode('utf-8', 'replace')}")
+                code = p.wait(TIMEOUT)
+            finally:
+                with contextlib.suppress(OSError):  # 组里已经没有进程了
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            if code != 0:
+                raise PrintFailed(f"exit {code}: {_tail(err)}")
             return json.loads(result.read_text(encoding="utf-8"))
-        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-            raise PrintFailed(repr(e)[:400]) from None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        raise PrintFailed(repr(e)[:400]) from None
 
 
 # ---------------------------------------------------------------------------
@@ -139,36 +180,66 @@ def _qr_turn(img) -> int | None:
     return (-turns.pop()) % 360 if len(turns) == 1 else None
 
 
+def _on_white(im):
+    """转成 RGB，透明的地方垫白。"""
+    from PIL import Image
+
+    if im.mode not in ("RGBA", "LA", "PA", "P"):
+        return im.convert("RGB")
+    im = im.convert("RGBA")
+    white = Image.new("RGB", im.size, "white")
+    white.paste(im, mask=im.getchannel("A"))
+    return white
+
+
+def _rgb(im):
+    """重新压之前的样子：RGB、不透明。大图缩一半，一条一条地转，不把整张图复制好几份。"""
+    from PIL import Image
+
+    if im.width * im.height <= PIXELS_KEEP:
+        return _on_white(im)
+    out = Image.new("RGB", ((im.width + 1) // 2, (im.height + 1) // 2))
+    for y in range(0, im.height, 512):
+        out.paste(_on_white(im.crop((0, y, im.width, min(y + 512, im.height)))).reduce(2), (0, y // 2))
+    return out
+
+
 def _image_piece(it: PrintItem, tmp: Path) -> _Piece:
-    from PIL import Image, ImageOps
+    from PIL import Image
 
     try:
         with Image.open(it.path) as im:
-            if im.width * im.height > PIXELS_MAX:
+            w, h = im.size
+            jpeg = im.format in ("JPEG", "MPO")
+            if w * h > (PIXELS_MAX if jpeg and not im.info.get("progressive") else PIXELS_FULL):
                 raise _Bad("图片太大")
-            turn = {3: 180, 6: 90, 8: 270}.get(im.getexif().get(0x0112, 1))
-            plain = im.format == "JPEG" and im.mode in ("L", "RGB")
-            if plain and (turn is not None or im.getexif().get(0x0112, 1) == 1):
-                # JPEG 原样嵌进去，不重新压；这里整张解一遍，坏的、半截的在这一步就发现
-                turn, data = turn or 0, it.path
+            exif = im.getexif().get(0x0112, 1)
+            turn = {1: 0, 3: 180, 6: 90, 8: 270}.get(exif)
+            if im.format == "JPEG" and im.mode in ("L", "RGB") and turn is not None and w * h <= PIXELS_FULL:
+                # JPEG 原样嵌进去，不重新压；这里整张解一遍（只要灰度），坏的、半截的在这一步就发现
+                data = it.path
+                im.draft("L", im.size)
                 gray = im.convert("L")
             else:
-                im = ImageOps.exif_transpose(im)
-                if im.mode in ("RGBA", "LA", "P"):
-                    im = im.convert("RGBA")
-                    white = Image.new("RGB", im.size, "white")
-                    white.paste(im, mask=im.getchannel("A"))
-                    im = white
+                if jpeg:
+                    k = next(k for k in (1, 2, 4) if w * h <= PIXELS_FULL * k * k)
+                    im.draft(im.mode, (w // k, h // k))
+                T = Image.Transpose
+                flip = {2: T.FLIP_LEFT_RIGHT, 3: T.ROTATE_180, 4: T.FLIP_TOP_BOTTOM, 5: T.TRANSPOSE,
+                        6: T.ROTATE_270, 7: T.TRANSVERSE, 8: T.ROTATE_90}.get(exif)  # fmt: skip
+                rgb = _rgb(im)
+                rgb = rgb if flip is None else rgb.transpose(flip)
                 turn, data = 0, str(tmp)
-                im = im.convert("RGB")
-                im.save(tmp, "JPEG", quality=92)
-                gray = im.convert("L")
-            w, h = gray.size
+                rgb.save(tmp, "JPEG", quality=92)
+                gray = rgb.convert("L")
+                w, h = rgb.size
             if it.group == INVOICE:
                 qr = _qr_turn(gray)  # 按没转过的像素量的，比 EXIF 可信（EXIF 可能是乱写的）
                 turn = turn if qr is None else qr
     except _Bad:
         raise
+    except MemoryError:
+        raise _Bad("图片太大") from None
     except Exception:  # noqa: BLE001 —— 坏图什么错都可能抛
         raise _Bad("图片打不开，可能传坏了") from None
     if turn % 180:
@@ -196,8 +267,13 @@ def _page_size(page) -> tuple[float, float]:
     return (h, w) if int(page.obj.get("/Rotate", 0)) % 180 else (w, h)
 
 
+def _limit(what: int, v: int) -> None:
+    with contextlib.suppress(ValueError, OSError):  # macOS 有的不支持
+        resource.setrlimit(what, (v, v))
+
+
 def _pdf_turn(path: str, page: int, tmp: Path) -> int:
-    """竖着的 PDF 页：画成一张灰度图看二维码朝向（扫描件横着放的，PDF 自己不说）。"""
+    """把一页 PDF 画成灰度图看二维码朝向：扫描件横着、倒着放的，PDF 自己不说，纸是横的竖的都可能。"""
     from PIL import Image
 
     out = tmp.with_suffix("")
@@ -206,7 +282,7 @@ def _pdf_turn(path: str, page: int, tmp: Path) -> int:
         subprocess.run(
             ["pdftoppm", "-gray", "-r", "110", "-f", n, "-l", n, "-singlefile", path, str(out)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=RENDER_TIMEOUT, check=True,
+            timeout=RENDER_TIMEOUT, check=True, preexec_fn=lambda: _limit(resource.RLIMIT_DATA, RENDER_DATA),
         )  # fmt: skip
         with Image.open(out.with_suffix(".pgm")) as im:
             return _qr_turn(im.convert("L")) or 0
@@ -216,33 +292,44 @@ def _pdf_turn(path: str, page: int, tmp: Path) -> int:
         out.with_suffix(".pgm").unlink(missing_ok=True)
 
 
-def _pdf_pieces(it: PrintItem, tmp: Path) -> list[_Piece]:
+@dataclass
+class _Budget:
+    """整份任务里 PDF 还能排几页、看朝向到几点为止。"""
+
+    pages: int
+    turn_until: float
+
+
+def _pdf_pieces(it: PrintItem, tmp: Path, left: _Budget) -> list[_Piece]:
     out = []
     with _open_pdf(it.path) as pdf:
         try:
             n = len(pdf.pages)
-            for i in range(min(n, PDF_PAGES_MAX)):
+            fits = min(n, left.pages)
+            for i in range(fits):
                 w, h = _page_size(pdf.pages[i])
                 p = _Piece(it, "pdf", w, h, page=i, note=f"第 {i + 1}/{n} 页" if n > 1 else "")
-                if it.group == INVOICE and h > w * TALL:
+                if it.group == INVOICE and time.monotonic() < left.turn_until:
                     p.turn = _pdf_turn(it.path, i, tmp)
                     if p.turn % 180:
                         p.w, p.h = h, w
                 out.append(p)
         except Exception:  # noqa: BLE001
             raise _Bad("PDF 打不开，可能传坏了") from None
-    if not out:
+    if not n:
         raise _Bad("PDF 里没有页面")
-    if n > PDF_PAGES_MAX:
-        out.append(_Piece(it, "bad", note=f"PDF 有 {n} 页，只排了前 {PDF_PAGES_MAX} 页"))
+    left.pages -= fits
+    if n > fits:
+        why = f"PDF 有 {n} 页，只排了前 {fits} 页" if fits else "附件的总页数太多，排不下了"
+        out.append(_Piece(it, "bad", note=why))
     return out
 
 
-def pieces_of(it: PrintItem, tmp: Path) -> list[_Piece]:
+def pieces_of(it: PrintItem, tmp: Path, left: _Budget) -> list[_Piece]:
     try:
         if it.ext == "ofd":
             raise _Bad("OFD 格式排不进来")
-        return _pdf_pieces(it, tmp) if it.ext == "pdf" else [_image_piece(it, tmp)]
+        return _pdf_pieces(it, tmp, left) if it.ext == "pdf" else [_image_piece(it, tmp)]
     except _Bad as e:
         return [_Piece(it, "bad", note=str(e))]
 
@@ -443,8 +530,9 @@ def build(items: Sequence[PrintItem], out: Path, tmp: Path) -> dict:
     import pikepdf
 
     pieces: dict[str, list[_Piece]] = {INVOICE: [], OTHER: [], NAV: []}
+    left = _Budget(PDF_PAGES_MAX, time.monotonic() + TURN_SECONDS)
     for i, it in enumerate(items):
-        pieces[it.group].extend(pieces_of(it, tmp / f"i{i:04d}.jpg"))
+        pieces[it.group].extend(pieces_of(it, tmp / f"i{i:04d}.jpg", left))
     pages = layout_invoices(pieces[INVOICE]) + layout_others(pieces[OTHER]) + layout_others(pieces[NAV])
     files = _render_pages(pages, _font(), tmp)
     with pikepdf.new() as pdf:
@@ -461,7 +549,16 @@ def build(items: Sequence[PrintItem], out: Path, tmp: Path) -> dict:
     return {"pages": len(pages), "skipped": skipped}
 
 
+def _guard() -> None:
+    """子进程自己先套上限额。不用 preexec_fn：服务是多线程的，fork 之后、exec 之前跑 Python 代码可能卡死。"""
+    _limit(resource.RLIMIT_DATA, CHILD_DATA)
+    _limit(resource.RLIMIT_FSIZE, CHILD_FSIZE)
+    with contextlib.suppress(OSError):  # 只有 Linux 有；往高里调不用特权，pdftoppm 会继承
+        Path("/proc/self/oom_score_adj").write_text("1000")
+
+
 def main(argv: list[str]) -> None:
+    _guard()
     job, out, result, tmp = argv
     items = [PrintItem(**x) for x in json.loads(Path(job).read_text(encoding="utf-8"))]
     Path(result).write_text(json.dumps(build(items, Path(out), Path(tmp)), ensure_ascii=False), encoding="utf-8")

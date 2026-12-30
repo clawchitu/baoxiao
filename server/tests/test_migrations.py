@@ -10,10 +10,13 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 
-from app import cli, db
+from app import cli, db, settlement
 from app.cli import alembic_config
 
 from .conftest import make_user, truncate_all
+from .ledger_helpers import local_entry, uploaded
+from .print_fixtures import invoice_pdf
+from .test_settle import download, generated, set_header
 
 ALL_TABLES = {
     "users",
@@ -55,6 +58,28 @@ def test_downgrade_and_upgrade_again(db_url):
     command.upgrade(alembic_config(), "head")
     assert _tables() == ALL_TABLES
     truncate_all()
+
+
+def test_0007_keeps_old_archives(user_a):
+    """PR-Y：升级前的存档原样能下（字节不变）、旧的免登录链接还能用；没有打印版；标「有改动」，重新生成就有。"""
+    c = user_a.client
+    set_header(c)
+    uploaded(c, local_entry(c)["id"], invoice_pdf("26320000000000000001"), name="a.pdf")
+    with pytest.MonkeyPatch.context() as mp:  # 0006 那一版：指纹是 v7，没有 print_key
+        mp.setattr(settlement, "HASH_VERSION", 7)
+        s = generated(c)
+    old = download(c, s["id"]).content
+    link = c.post(f"/api/settlements/{s['id']}/link", json={"file": "zip"}).json()["url"]
+    db.reset_engine()
+    command.downgrade(alembic_config(), "0006")
+    command.upgrade(alembic_config(), "head")
+    d = c.get(f"/api/settlements/{s['id']}").json()
+    assert d["changed"] is True and "pdf" not in [f["file"] for f in d["files"]]
+    assert download(c, s["id"]).content == old
+    assert c.get("/d/" + link.rsplit("/", 1)[-1]).content == old
+    assert download(c, s["id"], "pdf").status_code == 404
+    new = generated(c)
+    assert new["version"] == 2 and "pdf" in [f["file"] for f in new["files"]]
 
 
 def test_schema_matches_table_definitions(db_url):

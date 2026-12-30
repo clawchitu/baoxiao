@@ -1,4 +1,5 @@
-"""镜像自检：在容器里排一份发票打印版（60 张 1600×1200 的照片、60 个 PDF），看页数、耗时和子进程内存（PR-Y）。
+"""镜像自检：在容器里排一份发票打印版（60 张 1600×1200 的照片、60 个 PDF），
+看页数、耗时和子进程内存；再排几个特别大的（PR-Y）。
 
 由 .github/workflows/image.yml 拷进容器跑，只用镜像里有的东西。要有 /tmp/inv.pdf（合成发票）。
 """
@@ -9,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+import pikepdf
 from PIL import Image
 
 from app.export.invoice_print import PrintItem, make
@@ -24,13 +26,33 @@ for i in range(N):
     items.append(
         PrintItem("invoice", str(tmp / "inv.pdf"), "pdf", f"发票/{i:02d}.pdf", f"{i:02d}", "测试客户 2026-12-09")
     )
+
+
+def peak() -> float:
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / (1024 if sys.platform == "linux" else 1024 * 1024)
+
+
 t = time.monotonic()
 info = make(items, tmp / "print.pdf", tmp)
 took = time.monotonic() - t
-peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / (1024 if sys.platform == "linux" else 1024 * 1024)
 print(
     info,
-    f"照片每张约 {(tmp / 'photo0.jpg').stat().st_size // 1024} KB，用时 {took:.1f} 秒，子进程内存峰值 {peak:.0f} MB",
+    f"照片每张约 {(tmp / 'photo0.jpg').stat().st_size // 1024} KB，用时 {took:.1f} 秒，子进程内存峰值 {peak():.0f} MB",
 )
 assert info["skipped"] == [] and info["pages"] >= 2 * N / 4
-assert peak < 130 and took < 60
+assert peak() < 130 and took < 60
+
+# 很大的图、画出来很大的 PDF：排得进来或者写明，子进程内存不越过上限，别的照排（PR #32 Codex 第 1 轮）。
+big = [("a.jpg", "jpg"), ("b.png", "png"), ("c.png", "png"), ("d.pdf", "pdf")]
+Image.new("L", (8000, 6000), 200).save(tmp / "a.jpg", "JPEG")
+Image.new("L", (4000, 3000), 200).convert("P").save(tmp / "b.png", "PNG", transparency=3)
+Image.new("L", (9000, 5500), 200).save(tmp / "c.png", "PNG")
+with pikepdf.open(tmp / "inv.pdf") as pdf:
+    pdf.pages[0].mediabox = [0, 0, 14400, 14400]
+    pdf.save(tmp / "d.pdf")
+items = [PrintItem("invoice", str(tmp / n), e, f"发票/{n}", "01", "大文件") for n, e in big]
+items.append(PrintItem("invoice", str(tmp / "inv.pdf"), "pdf", "发票/ok.pdf", "05", "正常的"))
+info = make(items, tmp / "big.pdf", tmp)
+print(info, f"子进程内存峰值 {peak():.0f} MB")
+assert [x["name"] for x in info["skipped"]] == ["发票/c.png"]
+assert peak() < 170

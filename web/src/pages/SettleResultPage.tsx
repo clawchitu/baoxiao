@@ -190,7 +190,7 @@ function Result({ s }: { s: SettlementDetail }) {
       <PrintCard s={s}>
         {print &&
           (saveMode ? (
-            <SaveButton state={pre.pdf} kind="ghost" testId="download-pdf" onSaved={() => setHint(SAVED_HINT)}>
+            <SaveButton state={pre.pdf} kind="ghost" testId="download-pdf" copy={COPY_PDF} onSaved={() => setHint(SAVED_HINT)}>
               <Icon name="dl" size={18} />
               保存 PDF
             </SaveButton>
@@ -200,6 +200,11 @@ function Result({ s }: { s: SettlementDetail }) {
               下载 PDF
             </DlLink>
           ))}
+        {print && saveMode && (
+          <div className="col-span-2">
+            <CopyLink s={s} file="pdf" label={COPY_PDF} testId="copy-link-pdf" />
+          </div>
+        )}
       </PrintCard>
       <CardHint className="text-center">
         报销包 ＝ 报销单.xlsx{s.has_docx ? ' ＋ 车补报销单.docx' : ''}{print ? ' ＋ 发票打印版.pdf' : ''} ＋ 发票/ ＋ 其他凭证/{s.has_docx ? ' ＋ 导航截图/' : ''}。
@@ -224,7 +229,7 @@ function PrintCard({ s, children }: { s: SettlementDetail; children: ReactNode }
   const close = useCallback(() => setOpen(false), [])
   const file = s.files.find((f) => f.file === 'pdf')
   const p = s.totals.print
-  const source = useMemo(() => (file ? { name: file.name, doc: true, url: downloadUrl(s.id, 'pdf') } : null), [file, s.id])
+  const source = useMemo(() => (file ? { name: file.name, doc: true, url: downloadUrl(s.id, 'pdf'), long: true } : null), [file, s.id])
   if (!p) return null
   return (
     <Card className="mb-3" data-testid="print-card">
@@ -245,7 +250,7 @@ function PrintCard({ s, children }: { s: SettlementDetail; children: ReactNode }
         </>
       ) : (
         <p role="alert" className="mt-1.5 rounded-lg bg-[#fffbeb] px-3 py-2 text-[14.5px] text-[#92400e]" data-testid="print-failed">
-          这次没排出来，发票原件都在报销包的「发票」文件夹里，请单独打印。
+          这次没排出来，可以再生成一次试试。原件都在报销包的「发票」「其他凭证」「导航截图」文件夹里，也可以单独打印。
         </p>
       )}
       {!!p.skipped?.length && (
@@ -316,7 +321,7 @@ type ShareState = { status: 'loading' } | { status: 'ready'; file: File } | { st
 
 /** 存到「文件」或发出去以后的提示（独立窗口） */
 const SAVED_HINT = '好了。存到「文件」的，打开「文件」App 就能看到；zip 在「文件」里点一下就能解压。'
-const NOT_READY = '这个文件没取到。请点「复制下载链接」，粘贴到 Safari 里打开下载。'
+const notReady = (copy: string) => `这个文件没取到。请点「${copy}」，粘贴到 Safari 里打开下载。`
 
 const TYPES: Record<string, string> = {
   zip: 'application/zip',
@@ -366,20 +371,20 @@ function shareFile(file: File): Promise<void> {
 }
 
 /** 独立窗口里的「保存」按钮：点了弹分享面板；没取好就说怎么办，不去开下载链接（那边是空白页） */
-function SaveButton({ state, kind, testId, onSaved, children }: { state: ShareState | undefined; kind: 'primary' | 'ghost'; testId: string; onSaved: () => void; children: ReactNode }) {
+function SaveButton({ state, kind, testId, onSaved, copy = '复制下载链接', children }: { state: ShareState | undefined; kind: 'primary' | 'ghost'; testId: string; onSaved: () => void; copy?: string; children: ReactNode }) {
   const [err, setErr] = useState<string | null>(null)
   // 分享面板开着时不让再点：iOS 会拒绝第二次 share（InvalidStateError），别把这个当失败报出来
   const [sharing, setSharing] = useState(false)
   const loading = state?.status === 'loading'
   const onClick = () => {
     setErr(null)
-    if (!state || state.status === 'none') return setErr(NOT_READY)
+    if (!state || state.status === 'none') return setErr(notReady(copy))
     if (state.status !== 'ready' || sharing) return
     setSharing(true)
     shareFile(state.file)
       .then(onSaved, (e: unknown) => {
         if (e instanceof DOMException && (e.name === 'AbortError' || e.name === 'InvalidStateError')) return // 用户自己取消 / 面板已经开着
-        setErr(`没能打开分享。${NOT_READY.slice(NOT_READY.indexOf('请'))}`)
+        setErr(notReady(copy).replace('这个文件没取到', '没能打开分享'))
       })
       .finally(() => setSharing(false))
   }
@@ -428,13 +433,15 @@ function ShareButton({ state, env, fallbackHref }: { state: ShareState | undefin
 
 type CopyState = { status: 'idle' } | { status: 'working' } | { status: 'copied'; url: string } | { status: 'manual'; url: string } | { status: 'error'; message: string }
 
-function CopyLink({ s, primary }: { s: SettlementDetail; primary?: boolean }) {
+const COPY_PDF = '复制 PDF 链接'
+
+function CopyLink({ s, primary, file = 'zip', label = '复制下载链接', testId = 'copy-link' }: { s: SettlementDetail; primary?: boolean; file?: string; label?: string; testId?: string }) {
   const [st, setSt] = useState<CopyState>({ status: 'idle' })
   const box = useRef<HTMLTextAreaElement>(null)
   const onClick = async () => {
     setSt({ status: 'working' })
     // 点按的这一刻就调剪贴板（链接还在路上），iOS 才认；拿不到链接时两边都失败
-    const link = createLink(s.id, 'zip')
+    const link = createLink(s.id, file)
     const linkUrl = link.then((l) => l.url)
     linkUrl.catch(() => {})
     const ok = await copyFromPromise(linkUrl)
@@ -450,9 +457,9 @@ function CopyLink({ s, primary }: { s: SettlementDetail; primary?: boolean }) {
   }, [st.status])
   return (
     <div className={cn(primary && 'mb-1')}>
-      <Button variant={primary ? 'default' : 'ghost'} size={primary ? 'default' : 'sm'} block onClick={onClick} disabled={st.status === 'working'} data-testid="copy-link">
+      <Button variant={primary ? 'default' : 'ghost'} size={primary ? 'default' : 'sm'} block onClick={onClick} disabled={st.status === 'working'} data-testid={testId}>
         <Icon name="link" size={18} />
-        {st.status === 'working' ? '正在生成链接…' : st.status === 'copied' ? '已复制，再复制一次' : '复制下载链接'}
+        {st.status === 'working' ? '正在生成链接…' : st.status === 'copied' ? '已复制，再复制一次' : label}
       </Button>
       {st.status === 'copied' && (
         <p role="status" className="mt-1.5 text-[13.5px] text-primary-dark" data-testid="copied">
