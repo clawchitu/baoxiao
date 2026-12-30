@@ -42,17 +42,19 @@ CHILD_DATA = 140 * MB
 RENDER_DATA = 80 * MB
 CHILD_FSIZE = 200 * MB
 RENDER_TIMEOUT = 10
-TURN_SECONDS = 45  # 看 PDF 页朝向一共最多花这么久，超了后面的按原样放（文件不会少）
+TURN_SECONDS = 45  # 看 PDF 页朝向一共最多花这么久，超了后面的按原样放（文件不会少），结果里写明几页没看
 
 PAGE_W, PAGE_H = 841.89, 595.28  # A4 横向，单位磅
 MARGIN = 22.7  # 8 毫米：一般打印机印得到
 GAP = 11.3  # 格子之间 4 毫米
 LABEL_H = 11  # 每格上方标注的高度
 LABEL_SIZE = 7.5
-PDF_PAGES_MAX = 300  # 一份里 PDF 总共最多排这么多页，再多写明
+PDF_PAGES_MAX = 2000  # 一份里 PDF 总共最多排这么多页，再多写明
 PIXELS_MAX = 50_000_000  # JPEG 能边解边缩，放宽到这么大
 PIXELS_FULL = 12_500_000  # 只能整张解开的（PNG、渐进式 JPEG），也是原样嵌进去的上限（手机预览单张最多 1600 万）
 PIXELS_KEEP = 6_000_000  # 要重新压的图超过这么大就缩一半
+PIXELS_PREVIEW = 16_000_000  # PDF 里单张图超过它，手机预览（web/src/lib/pdf.ts 的 MAX_IMAGE_PIXELS）会跳过不画
+PIXELS_PAGE = 8_000_000  # 上面那种页改成画好的一张图，最多这么多像素（A4 约 290 dpi）
 TALL = 1.2  # 高 / 宽超过它算竖版
 
 FONTS = (  # 标注用的中文字体（嵌进 PDF）；都没有时退回 PDF 阅读器自带的宋体
@@ -109,7 +111,8 @@ def _tail(path: Path, n: int = 800) -> str:
 
 
 def make(items: Sequence[PrintItem], out: Path, workdir: Path) -> dict:
-    """排好写到 `out`，返回 {"pages": 页数, "skipped": [{"name", "label", "reason"}]}。整个失败抛 PrintFailed。
+    """排好写到 `out`，返回 {"pages": 页数, "skipped": [{"name", "label", "reason"}]}，
+    有没来得及看朝向的页时多一个 "unchecked": 几页。整个失败抛 PrintFailed。
 
     调用方先占好 `Slot`。子进程自成一个进程组，超时、出错都整组杀掉（里面可能正跑着 pdftoppm）。"""
     try:
@@ -267,6 +270,40 @@ def _page_size(page) -> tuple[float, float]:
     return (h, w) if int(page.obj.get("/Rotate", 0)) % 180 else (w, h)
 
 
+def _biggest_image(page) -> int:
+    """这一页用到的最大一张图有多少像素（表单对象里的也算）。"""
+    best, todo, seen = 0, [page.obj.get("/Resources")], set()
+    while todo:
+        res = todo.pop()
+        if res is None or "/XObject" not in res:
+            continue
+        for x in res.XObject.values():
+            if x.objgen in seen:
+                continue
+            seen.add(x.objgen)
+            with contextlib.suppress(Exception):  # 写得不规矩的对象跳过，不因为它判整个 PDF 打不开
+                if x.get("/Subtype") == "/Image":
+                    best = max(best, int(x.get("/Width", 0)) * int(x.get("/Height", 0)))
+                else:
+                    todo.append(x.get("/Resources"))
+    return best
+
+
+def _page_image(path: str, page: int, w: float, h: float, dst: Path) -> None:
+    """把一页 PDF 画成 JPEG（带批注里的章，按 /Rotate 转好）。"""
+    dpi = min(300, int((PIXELS_PAGE / (w * h)) ** 0.5 * 72))
+    n = str(page + 1)
+    try:
+        subprocess.run(
+            ["pdftoppm", "-jpeg", "-jpegopt", "quality=90", "-cropbox", "-r", str(dpi), "-f", n, "-l", n, "-singlefile",
+             path, str(dst.with_suffix(""))],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=RENDER_TIMEOUT * 3, check=True, preexec_fn=lambda: _limit(resource.RLIMIT_DATA, RENDER_DATA),
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        raise _Bad("PDF 里的图片太大") from None
+
+
 def _limit(what: int, v: int) -> None:
     with contextlib.suppress(ValueError, OSError):  # macOS 有的不支持
         resource.setrlimit(what, (v, v))
@@ -298,6 +335,7 @@ class _Budget:
 
     pages: int
     turn_until: float
+    unchecked: int = 0  # 没来得及看朝向的发票页
 
 
 def _pdf_pieces(it: PrintItem, tmp: Path, left: _Budget) -> list[_Piece]:
@@ -309,11 +347,18 @@ def _pdf_pieces(it: PrintItem, tmp: Path, left: _Budget) -> list[_Piece]:
             for i in range(fits):
                 w, h = _page_size(pdf.pages[i])
                 p = _Piece(it, "pdf", w, h, page=i, note=f"第 {i + 1}/{n} 页" if n > 1 else "")
-                if it.group == INVOICE and time.monotonic() < left.turn_until:
+                if it.group == INVOICE and time.monotonic() >= left.turn_until:
+                    left.unchecked += 1
+                elif it.group == INVOICE:
                     p.turn = _pdf_turn(it.path, i, tmp)
                     if p.turn % 180:
                         p.w, p.h = h, w
+                if _biggest_image(pdf.pages[i]) > PIXELS_PREVIEW:
+                    p.kind, p.data = "image", str(tmp.with_name(f"{tmp.stem}-{i}.jpg"))
+                    _page_image(it.path, i, w, h, Path(p.data))
                 out.append(p)
+        except _Bad:
+            raise
         except Exception:  # noqa: BLE001
             raise _Bad("PDF 打不开，可能传坏了") from None
     if not n:
@@ -378,7 +423,7 @@ def layout_others(pieces: Sequence[_Piece]) -> list[Placed]:
         ratio = p.h / p.w
         if p.kind == "bad" or ratio <= 1:
             k = "wide"
-        elif p.kind == "pdf":
+        elif p.item.ext == "pdf":
             k = "doc"
         else:
             k = "long" if ratio >= 1.6 else "photo"
@@ -448,8 +493,10 @@ def _embed_jpeg(pdf, r: _Box, p: _Piece) -> None:
     page.contents_add(f"q {cm} cm {name} Do Q".encode())
 
 
-def _draw_page(placed: Placed, font: str, dst: Path) -> None:
-    """一页：标注和「没排进来」的框用 reportlab 画，照片和 PDF 页再放上去。"""
+def _draw_page(placed: Placed, font: str, dst: Path, opened: dict) -> None:
+    """一页：标注和「没排进来」的框用 reportlab 画，照片和 PDF 页再放上去。
+
+    `opened`：上一页留下来的、还开着的 PDF（路径 → 文件）：几百页的 PDF 不用每页重开一遍；这一页没用到的关掉。"""
     import pikepdf
     from reportlab.lib.utils import simpleSplit
     from reportlab.pdfgen.canvas import Canvas
@@ -460,7 +507,7 @@ def _draw_page(placed: Placed, font: str, dst: Path) -> None:
         it = p.item
         c.setFillGray(0.35)
         c.setFont(font, LABEL_SIZE)
-        label = " ".join(x for x in (f"{KIND[it.group]} {it.no}", it.label, p.note if p.kind == "pdf" else "") if x)
+        label = " ".join(x for x in (f"{KIND[it.group]} {it.no}", it.label, p.note if p.kind != "bad" else "") if x)
         c.drawString(box.x, box.y + box.h - LABEL_SIZE, _cut(label, font, LABEL_SIZE, box.w))
         if p.kind == "bad":
             c.setStrokeGray(0.5)
@@ -482,47 +529,54 @@ def _draw_page(placed: Placed, font: str, dst: Path) -> None:
     c.save()
     base.seek(0)
     with pikepdf.open(base) as page_pdf:
-        opened: dict[str, pikepdf.Pdf] = {}
-        try:
-            for box, p in placed:
-                if p.kind == "image":
-                    _embed_jpeg(page_pdf, fit(box, p.w, p.h), p)
-                if p.kind != "pdf":
-                    continue
-                src = opened.get(p.item.path)
-                if src is None:
-                    src = opened[p.item.path] = _open_pdf(p.item.path)
-                    src.flatten_annotations("all")
-                page = src.pages[p.page]
-                page.trimbox = page.cropbox  # 嵌入时按 TrimBox 裁：和阅读器看到的（CropBox）对齐
-                if p.turn:
-                    page.rotate(p.turn, relative=True)
-                r = fit(box, p.w, p.h)
-                page_pdf.pages[0].add_overlay(page, pikepdf.Rectangle(r.x, r.y, r.x + r.w, r.y + r.h))
-            page_pdf.save(dst)
-        finally:
-            for src in opened.values():
-                src.close()
+        _close(opened, keep={p.item.path for _, p in placed if p.kind == "pdf"})
+        for box, p in placed:
+            if p.kind == "image":
+                _embed_jpeg(page_pdf, fit(box, p.w, p.h), p)
+            if p.kind != "pdf":
+                continue
+            src = opened.get(p.item.path)
+            if src is None:
+                src = opened[p.item.path] = _open_pdf(p.item.path)
+                src.flatten_annotations("all")
+            page = src.pages[p.page]
+            page.trimbox = page.cropbox  # 嵌入时按 TrimBox 裁：和阅读器看到的（CropBox）对齐
+            turned = page.obj.get("/Rotate", 0)
+            if p.turn:
+                page.rotate(p.turn, relative=True)
+            r = fit(box, p.w, p.h)
+            page_pdf.pages[0].add_overlay(page, pikepdf.Rectangle(r.x, r.y, r.x + r.w, r.y + r.h))
+            page.obj.Rotate = turned  # 文件还要接着用：这一页万一重画，不能转两次
+        page_pdf.save(dst)
+
+
+def _close(opened: dict, keep: set[str] = frozenset()) -> None:
+    for path in [x for x in opened if x not in keep]:
+        opened.pop(path).close()
 
 
 def _render_pages(pages: list[Placed], font: str, tmp: Path) -> list[Path]:
     """逐页画。哪个 PDF 页看着能打开、真嵌的时候却出错，就把它换成「没排进来」重画这一页。"""
     out = []
+    opened: dict = {}
     for i, placed in enumerate(pages):
         dst = tmp / f"p{i:04d}.pdf"
         try:
-            _draw_page(placed, font, dst)
+            _draw_page(placed, font, dst, opened)
         except Exception:  # noqa: BLE001
+            _close(opened)
             for _, p in placed:  # 一张一张试，找出是哪张
                 if p.kind == "bad":
                     continue
                 try:
-                    _draw_page([(_grid(1, 1)[0], p)], font, dst)
+                    _draw_page([(_grid(1, 1)[0], p)], font, dst, opened)
                 except Exception:  # noqa: BLE001
+                    _close(opened)
                     p.kind, p.note = "bad", "文件内容有问题，排版时出错"
-            _draw_page(placed, font, dst)
+            _draw_page(placed, font, dst, opened)
         out.append(dst)
         gc.collect()  # reportlab 的画布互相引用，不主动收会攒着
+    _close(opened)
     return out
 
 
@@ -546,7 +600,8 @@ def build(items: Sequence[PrintItem], out: Path, tmp: Path) -> dict:
         for p in pieces[g]
         if p.kind == "bad"
     ]
-    return {"pages": len(pages), "skipped": skipped}
+    info = {"pages": len(pages), "skipped": skipped}
+    return {**info, "unchecked": left.unchecked} if left.unchecked else info
 
 
 def _guard() -> None:

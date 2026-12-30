@@ -155,18 +155,18 @@ def test_sideways_invoice_on_landscape_paper(tmp_path, turn):
 
 
 def test_long_pdf_is_laid_out_in_full(tmp_path, monkeypatch):
-    """61 页的 PDF 每页都排；整份的总页数超了上限才停，后面的写明。"""
+    """301 页的 PDF 每页都排；整份的总页数超了上限才停，后面的写明。"""
     items = [
-        item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=61), "pdf"),
+        item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=301), "pdf"),
         item(tmp_path, 2, fx.invoice_pdf(NO.format(99)), "pdf"),
     ]
-    assert ip.make(items, tmp_path / "o.pdf", tmp_path) == {"pages": 16, "skipped": []}
+    assert ip.make(items, tmp_path / "o.pdf", tmp_path) == {"pages": 76, "skipped": []}
     monkeypatch.setattr(ip, "PDF_PAGES_MAX", 5)
     work = tmp_path / "w"
     work.mkdir()
     info = ip.build(items, tmp_path / "o.pdf", work)
     assert info["pages"] == 2
-    assert [x["reason"] for x in info["skipped"]] == ["PDF 有 61 页，只排了前 5 页", "附件的总页数太多，排不下了"]
+    assert [x["reason"] for x in info["skipped"]] == ["PDF 有 301 页，只排了前 5 页", "附件的总页数太多，排不下了"]
 
 
 def test_every_page_of_multipage_pdf(tmp_path):
@@ -261,6 +261,30 @@ def test_big_images_are_shrunk_or_named(tmp_path):
         for o in pdf.objects:
             if isinstance(o, pikepdf.Stream) and o.get("/Subtype") == "/Image":
                 assert int(o.Width) * int(o.Height) <= ip.PIXELS_FULL
+
+
+@pytest.mark.parametrize("turn", [0, 90])
+def test_huge_scan_in_pdf_can_be_previewed(tmp_path, turn):
+    """600 dpi 的扫描件：手机预览会跳过超过 1600 万像素的图，所以换成画好的一张小一点的图；照样转正、扫得出。"""
+    im = fx._raster(fx.invoice_pdf(NO.format(1))).convert("L").resize((5600, 3640)).rotate(turn, expand=True)
+    b = io.BytesIO()
+    im.save(b, "PDF", resolution=600)
+    items = [item(tmp_path, 1, b.getvalue(), "pdf"), item(tmp_path, 2, fx.invoice_pdf(NO.format(2)), "pdf")]
+    info, [img], [text] = run(tmp_path, items)
+    assert info["skipped"] == [] and "发票 01" in text
+    assert {quadrant(x, y): (no, o) for no, o, x, y in codes(img)} == {0: (NO.format(1), 0), 1: (NO.format(2), 0)}
+    with pikepdf.open(tmp_path / "out.pdf") as pdf:
+        sizes = [int(o.Width) * int(o.Height) for o in pdf.objects
+                 if isinstance(o, pikepdf.Stream) and o.get("/Subtype") == "/Image"]  # fmt: skip
+        assert 3_000_000 < max(sizes) <= ip.PIXELS_PREVIEW
+
+
+def test_pages_not_checked_for_direction_are_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(ip, "TURN_SECONDS", -1)
+    work = tmp_path / "w"
+    work.mkdir()
+    info = ip.build([item(tmp_path, 1, fx.invoice_pdf(NO.format(1), pages=3), "pdf")], tmp_path / "o.pdf", work)
+    assert info == {"pages": 1, "skipped": [], "unchecked": 3}
 
 
 def test_page_that_breaks_while_drawing_is_reported(tmp_path, monkeypatch):

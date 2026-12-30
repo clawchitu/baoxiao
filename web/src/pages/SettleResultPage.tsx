@@ -253,6 +253,7 @@ function PrintCard({ s, children }: { s: SettlementDetail; children: ReactNode }
           这次没排出来，可以再生成一次试试。原件都在报销包的「发票」「其他凭证」「导航截图」文件夹里，也可以单独打印。
         </p>
       )}
+      {!!p.unchecked && <p className="mt-2 text-[14.5px] text-[#92400e]">页数太多，有 {p.unchecked} 页没检查是不是放正了，打印前翻一遍。</p>}
       {!!p.skipped?.length && (
         <div className="mt-2.5 rounded-lg bg-[#fffbeb] px-3 py-2 text-[14.5px] leading-relaxed text-[#92400e]" data-testid="print-skipped">
           这 {p.skipped.length} 个没排进来，请从报销包里单独打印：

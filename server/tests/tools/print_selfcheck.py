@@ -43,16 +43,22 @@ assert info["skipped"] == [] and info["pages"] >= 2 * N / 4
 assert peak() < 130 and took < 60
 
 # 很大的图、画出来很大的 PDF：排得进来或者写明，子进程内存不越过上限，别的照排（PR #32 Codex 第 1 轮）。
-big = [("a.jpg", "jpg"), ("b.png", "png"), ("c.png", "png"), ("d.pdf", "pdf")]
+big = [("a.jpg", "jpg"), ("b.png", "png"), ("c.png", "png"), ("d.pdf", "pdf"), ("e.pdf", "pdf"), ("f.pdf", "pdf")]
 Image.new("L", (8000, 6000), 200).save(tmp / "a.jpg", "JPEG")
 Image.new("L", (4000, 3000), 200).convert("P").save(tmp / "b.png", "PNG", transparency=3)
 Image.new("L", (9000, 5500), 200).save(tmp / "c.png", "PNG")
 with pikepdf.open(tmp / "inv.pdf") as pdf:
     pdf.pages[0].mediabox = [0, 0, 14400, 14400]
     pdf.save(tmp / "d.pdf")
+Image.new("L", (5100, 6600), 200).save(tmp / "e.pdf", "PDF", resolution=600)
+with pikepdf.open(tmp / "inv.pdf") as pdf:  # 1000 页
+    for _ in range(999):
+        pdf.pages.append(pdf.pages[0])
+    pdf.save(tmp / "f.pdf")
 items = [PrintItem("invoice", str(tmp / n), e, f"发票/{n}", "01", "大文件") for n, e in big]
 items.append(PrintItem("invoice", str(tmp / "inv.pdf"), "pdf", "发票/ok.pdf", "05", "正常的"))
+t = time.monotonic()
 info = make(items, tmp / "big.pdf", tmp)
-print(info, f"子进程内存峰值 {peak():.0f} MB")
+print(info, f"用时 {time.monotonic() - t:.1f} 秒，子进程内存峰值 {peak():.0f} MB")
 assert [x["name"] for x in info["skipped"]] == ["发票/c.png"]
 assert peak() < 170

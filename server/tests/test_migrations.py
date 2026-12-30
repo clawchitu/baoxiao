@@ -16,7 +16,7 @@ from app.cli import alembic_config
 from .conftest import make_user, truncate_all
 from .ledger_helpers import local_entry, uploaded
 from .print_fixtures import invoice_pdf
-from .test_settle import download, generated, set_header
+from .test_settle import download, generated, set_header, unzip
 
 ALL_TABLES = {
     "users",
@@ -65,15 +65,20 @@ def test_0007_keeps_old_archives(user_a):
     c = user_a.client
     set_header(c)
     uploaded(c, local_entry(c)["id"], invoice_pdf("26320000000000000001"), name="a.pdf")
-    with pytest.MonkeyPatch.context() as mp:  # 0006 那一版：指纹是 v7，没有 print_key
+    with pytest.MonkeyPatch.context() as mp:  # 0006 那一版：指纹是 v7；zip 里、存档里都没有打印版
         mp.setattr(settlement, "HASH_VERSION", 7)
+        mp.setattr(settlement, "_make_print", lambda *a: {"failed": True})
         s = generated(c)
+    with db.tx() as conn:
+        conn.execute(sa.text("update settlements set totals = totals - 'print'"))
     old = download(c, s["id"]).content
+    assert not [n for n in unzip(old) if "打印版" in n]
     link = c.post(f"/api/settlements/{s['id']}/link", json={"file": "zip"}).json()["url"]
     db.reset_engine()
     command.downgrade(alembic_config(), "0006")
     command.upgrade(alembic_config(), "head")
     d = c.get(f"/api/settlements/{s['id']}").json()
+    assert d["totals"].get("print") is None
     assert d["changed"] is True and "pdf" not in [f["file"] for f in d["files"]]
     assert download(c, s["id"]).content == old
     assert c.get("/d/" + link.rsplit("/", 1)[-1]).content == old
